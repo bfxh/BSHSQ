@@ -25,10 +25,34 @@
 > `None`/`OFF` ⇒ 与常量风**逐位一致**）· 判据 `tests/gust_envelope.rs`（5 条，含"关掉阵风必红"的反证）·
 > 金样 `examples/w1_gust_envelope.rs`（进 `scripts/gate_gold.sh`，位模式峰/谷/峰时刻 + 关档对照 + ±5%）·
 > 代价台架 `examples/w1_gust_cost.rs`（§5.4 的开/关读数）。
-> ⚠️ **未接线（W1.1b，待拍板）**：门面 `world_step/aero.rs` 的 `aero_pass` 仍走常量风 ——
-> **`World` 没有仿真时钟**（全仓无 `sim_time`/`elapsed`），而阵风是 `t` 的函数。引入时钟要动 `World`
-> 结构体与四冻结哈希口径 ⇒ 属拍板题，不在本项内顺手做。消费方（渲染侧雨丝斜率）走公开 API
-> `WindGust::wind_at(base, t)` 即可，不依赖这条接线。
+> ✅ **W1.1b 接线已落地（2026-12-08）**：门面 `world_step/aero.rs` 的 `aero_pass` 现在**自己吃阵风**。
+> - **仿真时钟** `World::sim_time() = tick · config.dt`（新文件 `crates/vxl-phys/src/world_time.rs`）。
+>   刻意**不是字段**：`World` 的成员数在 god 基线上只准减（实测 23 字段 / 22 方法，而 `world_struct.rs`
+>   的 `max_fn_lines` 基线是 0 ⇒ 连"合法交换"的预算都没有），且再存一个"每步 `+= dt`"的累加器等于给
+>   同一件事设第二个真源（`config.dt` 与 `substeps` 运行时可改 ⇒ 必然与 `tick` 漂移）。
+>   两条边界如实登记：`tick as f32` 的整数表示精确到 2^24（60 Hz ≈ 3.2 天连续仿真），之后相邻 tick
+>   折到同一个 f32 ⇒ 时钟不再前进；改 `dt` 即整体缩放日历（**不是**时间膨胀）。
+> - **每子步一个标量**：`AeroState` 带 `gust`（模型）+ `gust_delta`（`set_sim_time` 预算的那一个 f32），
+>   全域只有 `aero_pass` 一处付 `sin` ⇒ 实测 **+20%**（见 `examples/w1_gust_cost.rs` 的"接线档"两行）
+>   而不是把 `t` 塞进面元循环的 15×。`AeroConfig` 的字段账仍一字未动。
+> - **三条腿都吃到**：面元（`AeroState::wind_at`）、液（`MediumField::sample` 与它同源）、
+>   布（`world_step/wind.rs::config_cloths` 用同一个标量调制下发给布的 `cfg.wind` 的**幅值**，不改风向）。
+> - **门面 API**：`AeroExt::set_aero_gust(gust) -> bool`（未 `set_aero` ⇒ 返回 `false` 不生效）；
+>   `set_aero` 会把阵风清回 `WindGust::OFF` ⇒ 要阵风就在其后调。时钟 `sim_time` 是 `World` 的**固有方法**
+>   （不属任何域），是"新域不往 `World` 添方法"那条判据的**登记例外**。
+> - **默认档零代际**：不调 `set_aero_gust` 或传 `WindGust::OFF` ⇒ `gust_delta` 恒 `0` ⇒ `apply_delta`
+>   原样返回基准风。判据 `crates/vxl-phys/tests/w11b_gust_wiring.rs`（5 条）：时钟口径（含"与 `substeps` 无关"）·
+>   OFF 档与"不调 `set_aero_gust`"**逐位**相等 · 面元腿逐位 = 把 `cfg.wind` 设成 `wind_at(base, k·dt)` 的常量风档 ·
+>   **反证**（同一读数与常量基准风必须不等）· 布腿与对外读数 `aero_wind_at` 同源且只调幅值。
+>   变异实测：删掉 `st.set_sim_time(t_s)` 那一行 ⇒ 5 条红 4 条（只剩纯时钟那条）。
+> - **默认档代际对账（本机 2026-12-08，`gate_all.sh` 静态 15 步 + 行为/金样段全跑）**：
+>   `determinism` = `FINAL_HASH=0x6b578a3730000f5aeb4c00cee0a7e249`（= 基线，10 轮 bit 级一致）·
+>   `m0_gates` = `M0 门槛 PASS` 且压力哈希 `0xa50eaa7229f1b39dada0741822795627`（= 基线）·
+>   `m1_islands` 串/并末态哈希**逐位一致**（扩展比 2.42× 是 report-only，本机饱和 ~2.5×，见 OPEN-PROBLEMS T4）·
+>   `scale` 确定性量逐项一致 · **金样 15 项逐项 PASS**（含 `w1_gust_envelope` / `m4_flag` / `m6_float_sail`）
+>   ⇒ **四冻结哈希一字未换**。静态侧：`cargo test --release --workspace --exclude vxl-phys-gpu` =
+>   769 passed / 0 failed / 21 ignored（新增 5 条在内）。
+> 消费方（渲染侧雨丝斜率）仍走公开 API `WindGust::wind_at(base, t)`，不依赖这条接线。
 
 ## 2. 降水与积水
 

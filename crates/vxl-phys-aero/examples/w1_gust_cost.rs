@@ -2,35 +2,40 @@
 //!
 //! 跑法：`cargo run --release -q -p vxl-phys-aero --example w1_gust_cost`
 //!
-//! ⚠️ **测量层级要说清**：门面 `World` 目前**没有仿真时钟**（全仓 `grep` 无 `sim_time`/`elapsed`），
-//! 而阵风是**时间**的函数 ⇒ `world_step/aero.rs` 的 `aero_pass` 仍走常量风（`wind_at`）。
-//! 所以本台架量的是**风场采样路径本身**（`wind_at_time`，即接线后每面元每子步要付的那一笔），
-//! **不是** world 级 ms/tick —— world 级的开/关切差**当前恒为 0**（未接线 ⇒ 没有代码可差）。
+//! **测量层级（W1.1b 接线后）**：门面 `World` 有仿真时钟了（`World::sim_time = tick · config.dt`），
+//! `world_step/aero.rs` 的 `aero_pass` 每子步先 `AeroState::set_sim_time` **一次**，面元循环只走
+//! `AeroState::wind_at`（= `steady_wind_at` + 已预算标量的 `apply_delta`）。所以本台架分三档：
+//! ① **接线档** `sweep_wired` —— 接线后的真实热路径，`sin` 每子步一次；② `sweep` 走 `wind_at_time`
+//! （同一个 `t` 喂全部面元 ⇒ LLVM 能把阵风提出面元循环）；③ `sweep_no_hoist`（逐面元不同 `t`，
+//! 提不动 = W1.2 空间相位风的下界）。
+//! ⚠️ 本文件量的是**风场采样路径**，不是 world 级 ms/tick（那要 `vxl-phys` 侧的台架，本 crate 不能吃自己）。
 //!
 //! 口径同 `vxl-phys/examples/s2_cost_probe.rs`：warmup 20 + 600 tick + 3 跑取最小。
 //! 场景：`4096` 个面心（`64×64` 铺开）每 tick 逐面元采一次风。
 //! 另有一档**只算风速增量**（`speed_delta_at`）⇒ 把 `sin` + 周期除法那一份从矢量调制里摘出来，
 //! 才知道那 35 ns 花在哪。`t` 用 `black_box` 过一道 ⇒ 不许 LLVM 把环不变量提出循环（否则量到空转）。
 //!
-//! **实测（release / `lto = "thin"` / `codegen-units = 1`，本机 windows-gnu，2026-12-07）**：
+//! **实测（release / `lto = "thin"` / `codegen-units = 1`，本机 windows-gnu，2026-12-08 = W1.1b 接线后）**：
 //!
 //! | 档 | ms/tick | ns/面元 | 相对关档 |
 //! |---|---|---|---|
-//! | 关档 `None`（= 旧 `wind_at`） | 0.0094 | 2.30 | — |
-//! | 正弦（LLVM 能把阵风提出面元循环） | 0.0114 | 2.79 | **+21%** |
-//! | 正弦 + 1/f（4 阶，同上） | 0.0114 | 2.78 | +21% |
-//! | 只算 `speed_delta_at`（逐面元不同 `t`） | 0.1443 | 35.23 | +1429% |
-//! | 正弦（逐面元不同 `t` ⇒ 不可 hoist） | 0.1551 | 37.86 | +1543% |
-//! | 正弦 + 1/f（4 阶，不可 hoist） | 0.2054 | 50.15 | +2076% |
+//! | 关档 `None`（= 旧 `wind_at`） | 0.0098 | 2.38 | — |
+//! | **接线档**：正弦（`aero_pass` 真实走的路径） | 0.0117 | 2.86 | **+20%** |
+//! | **接线档**：正弦 + 1/f（4 阶） | 0.0117 | 2.85 | +20% |
+//! | 正弦（全路径 `wind_at_time`，LLVM 能 hoist） | 0.0116 | 2.83 | +19% |
+//! | 正弦 + 1/f（4 阶，同上） | 0.0117 | 2.85 | +20% |
+//! | 只算 `speed_delta_at`（逐面元不同 `t`） | 0.1463 | 35.73 | +1400% |
+//! | 正弦（逐面元不同 `t` ⇒ 不可 hoist） | 0.1530 | 37.34 | +1468% |
+//! | 正弦 + 1/f（不可 hoist） | 0.2631 | 64.23 | +2596% |
 //!
-//! ⇒ **省的是指令，不是带宽**：阵风是**每 tick 一个标量**，面元循环里只剩乘除。交叉验证对得上——
-//! "不可 hoist 正弦" − "关档" = 35.6 ns ≈ "只算 delta" 的 35.2 ns ⇒ **每面元的代价就是那一次
-//! `speed_delta_at`**，矢量调制本身 ≈ 0.3 ns（`sqrt` + 一次乘除）。
-//! ⇒ **接线口径（给 W1.1b 的硬约束）**：`aero_pass` 每子步**先算一次** `speed_delta_at(t)` 再进
-//! 面元循环。现在 LLVM 提得动（面元同 `t`）⇒ +21%；W1.2 的空间相位一进来（逐面元不同 `t`）就提不动
-//! ⇒ **16×**。所以 W1.2 开工前必须把风速增量做成**每子步预算一次的标量**，别顺手把 `t` 塞进面元循环。
-//! ⚠️ 绝对值**机器相关**：本机 windows-gnu 的 `f32::sin` 走 CRT 实现（35 ns 一支，明显慢于 glibc），
-//! Linux CI 上"不可 hoist"两档应显著更便宜 —— 未实测，**别照抄绝对值**，比例口径（+21% vs 16×）才是结论。
+//! ⇒ **省的是指令，不是带宽**：接线档与"可 hoist 全路径"同价（+20%），且交叉验证对得上——
+//! "不可 hoist 正弦" − "关档" = 35.0 ns ≈ "只算 delta" 的 35.7 ns ⇒ 把 `t` 塞进面元循环就是每面元
+//! 多付一次 `speed_delta_at`；而接线后循环里只剩 `apply_delta` ≈ **+0.47 ns/面元**（`sqrt` + 一次乘除）。
+//! ⇒ **接线口径（W1.1b 已按此落地）**：`aero_pass` 每子步**先算一次** `set_sim_time(t)` 再进面元循环
+//! ⇒ **+20% 而不是 15×**。W1.2 的空间相位（逐面元不同风相）一进来，也不许把 `t`/相位塞进循环，
+//! 要按桶预算标量。
+//! ⚠️ 绝对值**机器相关且跑间抖动**：本机 windows-gnu 的 `f32::sin` 走 CRT 实现（35 ns 一支，明显慢于
+//! glibc），且"不可 hoist + 1/f"档两轮实测 50 → 64 ns —— **别照抄绝对值**，比例口径（+20% vs 15×）才是结论。
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -99,6 +104,18 @@ fn sweep_no_hoist(st: &AeroState, pts: &[Vec3], gust: Option<WindGust>, t: f32) 
     sink
 }
 
+/// **接线档（W1.1b 的真实热路径）**：`aero_pass` 每子步调一次 `set_sim_time`（那一次 `sin`），
+/// 面元循环只剩 `steady_wind_at` + 已预算标量的 `apply_delta` ⇒ 这一行才是接线后付的账。
+fn sweep_wired(st: &mut AeroState, pts: &[Vec3], t: f32) -> f32 {
+    st.set_sim_time(black_box(t));
+    let mut sink = 0.0f32;
+    for p in pts {
+        let w = st.wind_at(*p);
+        sink += black_box(w.x) * 0.5 + w.y + black_box(w.z) * 0.25;
+    }
+    sink
+}
+
 /// warmup + 3 跑取最小 ⇒ **每 tick 毫秒数**（`tick` 收到的是本 tick 的时刻）。
 fn bench(mut tick: impl FnMut(f32) -> f32) -> f64 {
     let mut best = f64::INFINITY;
@@ -133,10 +150,23 @@ fn main() {
         base_cell_s: 0.25,
         seed: 0x5EED,
     };
+    // 接线档的两份状态：阵风装在 `AeroState` 里，`set_sim_time` 每 tick 被调一次（= `aero_pass` 的口径）。
+    let mut st_sine = air();
+    st_sine.set_gust(sine);
+    let mut st_mixed = air();
+    st_mixed.set_gust(mixed);
     let rows = [
         (
             "关档 None（= 旧 `wind_at`）",
             bench(|t| sweep(&st, &pts, None, t)),
+        ),
+        (
+            "接线档：正弦",
+            bench(|t| sweep_wired(&mut st_sine, &pts, t)),
+        ),
+        (
+            "接线档：正弦 + 1/f（4 阶）",
+            bench(|t| sweep_wired(&mut st_mixed, &pts, t)),
         ),
         (
             "正弦阵风（全路径）",
@@ -166,7 +196,10 @@ fn main() {
             (ms - off) / off * 100.0
         );
     }
+    let wired = rows[1].1;
     println!(
-        "  world 级 aero_pass 开/关切差 = 0.0000 ms/tick（**未接线**：`World` 无仿真时钟，见本文件头注）"
+        "  接线口径（W1.1b）：`aero_pass` 每子步 **1 次** `set_sim_time`，面元循环只吃预算好的标量\n  \
+         ⇒ 真实热路径见「接线档」两行（每面元 {:+.2} ns）；「不可 hoist」两行是 W1.2 空间相位风的下界。",
+        (wired - off) * 1.0e6 / FACES as f64
     );
 }
