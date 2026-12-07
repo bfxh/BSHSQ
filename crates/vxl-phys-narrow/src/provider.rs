@@ -126,8 +126,8 @@ fn hull_provider_contacts(
     }
     let mut supported = false;
     np.probe.prov_samples += np.ws.hull_pts[side].len() as u64;
-    for k in 0..np.ws.hull_pts[side].len() {
-        supported |= providers.contacts_point(id, np.ws.hull_pts[side][k], band, buf);
+    for &p in &np.ws.hull_pts[side] {
+        supported |= providers.contacts_point(id, p, band, buf);
     }
     supported
 }

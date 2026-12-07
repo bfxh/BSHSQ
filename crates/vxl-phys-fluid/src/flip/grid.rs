@@ -205,8 +205,8 @@ impl FlipScratch {
             }
         }
         // ② 流体：三线性权重散射（与 P2G 同一模板）⇒ 权重和 > 0 的**非固体**单元是流体。
-        for i in 0..sys.n_fluid {
-            let g = self.coord(sys.dom.ps.pos[i]);
+        for pos in &sys.dom.ps.pos[..sys.n_fluid] {
+            let g = self.coord(*pos);
             let (i0, ux) = cell_axis(g.x);
             let (j0, uy) = cell_axis(g.y);
             let (k0, uz) = cell_axis(g.z);
