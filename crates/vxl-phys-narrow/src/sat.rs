@@ -149,9 +149,8 @@ fn collect_incident(np: &mut DefaultNarrowPhase, box_axes: BoxAxes, ref_is_a: bo
                     p.face_start[inc_face + 1] as usize,
                 )
             };
-            for k in is_..ie {
-                let v = inc_poly.verts[k];
-                np.ws.clip_in.push((v, side_bit | (k as u32)));
+            for (off, &v) in inc_poly.verts[is_..ie].iter().enumerate() {
+                np.ws.clip_in.push((v, side_bit | ((is_ + off) as u32)));
             }
         }
     }
