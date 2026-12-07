@@ -81,8 +81,8 @@ fn run(s: &mut ClothSheet, ticks: usize) {
 fn friction_on_stays_finite() {
     let mut s = scene(Some(0.5));
     run(&mut s, TICKS);
-    for i in 0..s.pos.len() {
-        assert!(s.pos[i].is_finite(), "粒子 {i} 出现非有限值");
+    for (i, &p) in s.pos.iter().enumerate() {
+        assert!(p.is_finite(), "粒子 {i} 出现非有限值");
     }
 }
 

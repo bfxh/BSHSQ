@@ -59,8 +59,8 @@ fn run_case(compound: bool) -> (u64, u64, u64, usize, usize) {
         w.step();
     }
     let mut awake = 0;
-    for i in 0..w.bodies.len() {
-        if w.bodies.awake[i] {
+    for &a in &w.bodies.awake[..w.bodies.len()] {
+        if a {
             awake += 1;
         }
     }

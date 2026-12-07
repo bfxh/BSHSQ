@@ -105,8 +105,8 @@ impl Bvh8 {
     pub(crate) fn union_of_children(&self, idx: usize) -> Aabb {
         let n = self.nodes[idx].count as usize;
         let mut u = self.nodes[idx].aabb[0];
-        for k in 1..n {
-            u = union(&u, &self.nodes[idx].aabb[k]);
+        for a in &self.nodes[idx].aabb[1..n] {
+            u = union(&u, a);
         }
         u
     }
@@ -470,8 +470,8 @@ impl Bvh8 {
     pub(crate) fn set_slot_box(&mut self, parent: u32, child: u32) {
         let n = self.nodes[parent as usize].count as usize;
         let mut slot = usize::MAX;
-        for k in 0..n {
-            if self.nodes[parent as usize].child[k] == child {
+        for (k, &c) in self.nodes[parent as usize].child[..n].iter().enumerate() {
+            if c == child {
                 slot = k;
                 break;
             }
@@ -551,9 +551,7 @@ impl Bvh8 {
 
     #[inline]
     pub(crate) fn emit(&self, l: &Leaf8, out: &mut Vec<u32>) {
-        for k in 0..l.count as usize {
-            out.push(l.body[k]);
-        }
+        out.extend_from_slice(&l.body[..l.count as usize]);
     }
 
     /// 遍历统计（与 `wide::WideBvh::traversal_stats` 同口径）：(访问节点数, 访问叶数)。
@@ -630,8 +628,8 @@ impl Bvh8 {
             same_box(&n8.box_union, &self.union_of_children(id as usize)),
             "box_union ≠ 子盒并集 @ {id}"
         );
-        for k in 0..n8.count as usize {
-            self.check(n8.child[k], Some(b));
+        for &c in &n8.child[..n8.count as usize] {
+            self.check(c, Some(b));
         }
     }
 }

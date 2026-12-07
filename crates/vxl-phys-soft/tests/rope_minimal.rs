@@ -409,8 +409,8 @@ fn rope_rests_on_real_trimesh_provider() {
 
     let mut lo = f32::INFINITY;
     let mut hi = f32::NEG_INFINITY;
-    for i in 0..r.nodes() {
-        let clearance = r.pos[i].y - RADIUS;
+    for p in &r.pos[..r.nodes()] {
+        let clearance = p.y - RADIUS;
         lo = lo.min(clearance);
         hi = hi.max(clearance);
     }
