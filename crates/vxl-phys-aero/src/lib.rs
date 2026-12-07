@@ -38,12 +38,15 @@ impl Default for AeroConfig {
 }
 
 mod face;
+/// **时变风（阵风）**（`gust.rs`）：W1.1。`None` / `WindGust::OFF` ⇒ 与常量风逐位一致。
+mod gust;
 /// **空气作为 `MediumField`**（`medium.rs`）：气动域既能对面元施力，也能被介质消费者采样。
 mod medium;
 /// **空间尾流**（`wake.rs`）：障碍物下游的速度亏损区；`wakes` 为空 ⇒ 逐位等同均匀风场。
 mod wake;
 
 pub use face::{face_force, face_force_tri, face_force_with_lift};
+pub use gust::WindGust;
 pub use wake::WakeSource;
 
 /// **气动域的运行态**（门面 `World` 的 `Option` 槽内容）：配置 + **逐体力/力矩快照**

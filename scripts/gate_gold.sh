@@ -155,5 +155,11 @@ run_vxl_gold m6_float_sail 720
 # M6 车：厚板斜坡 + 车身 + 两个球轮（转动关节）—— 球是解析接触，纯滚动有闭式解。
 run_vxl_gold m6_wheeled_car 180
 
-echo "✅ 金样门全绿（fmt / clippy / col45 / pile5 / tower25 / m3_collapse / m4_cantilever / m4_flag / m4_rope / a1_acoustic_gold / m7_splat_gold / m5_dam_break / m5_float_box / m6_float_mooring / m6_float_sail / m6_wheeled_car 全 0）"
+# W1.1 阵风（气动 × 时变风；无配方参数）：静止平板（法线 ⊥ 风 ⇒ 升力项精确短路）在
+# `U=8 / A=3 / T=12` 正弦阵风下一整个周期的**力矩包络**。判据 = 峰/谷/峰时刻 + 关阵风对照
+# 四项 `f32` 位模式逐位，**外加**与解析包络 `½ρCd·A_face·(Σr_y)·(U±A)²` 的 ±5% 相对误差
+# ——位级防"数值漂了"，±5% 防"公式错了但一直自洽地错"。采样数写死在 example（4096）⇒ 纯函数。
+run_vxl_gold w1_gust_envelope --pkg vxl-phys-aero
+
+echo "✅ 金样门全绿（fmt / clippy / col45 / pile5 / tower25 / m3_collapse / m4_cantilever / m4_flag / m4_rope / a1_acoustic_gold / m7_splat_gold / m5_dam_break / m5_float_box / m6_float_mooring / m6_float_sail / m6_wheeled_car / w1_gust_envelope 全 0）"
 exit 0
