@@ -14,8 +14,8 @@
 //! 引入一个可调、可对拍、逐位确定的唯象亏损区，比"假装解了 N–S"诚实（口径同 `SURVEY` 里
 //! 对"空间尾流"的登记）。多源叠加取**逐源亏损之和**（按 `wakes` 注册序 ⇒ 确定）。
 //!
-//! **默认零换代**：`wakes` 为空 ⇒ `wind_at` 直接返回 `base`（与旧 `sample` 逐位一致）。
-use super::AeroState;
+//! **默认零换代**：`wakes` 为空且 `gust` 关 ⇒ `wind_at` 直接返回 `base`（与旧 `sample` 逐位一致）。
+use super::{AeroState, WindGust};
 use vxl_phys_core::Vec3;
 
 /// 一个尾流源（圆柱形亏损区，沿风向）。
@@ -59,10 +59,20 @@ pub(crate) fn deficit_of(w: &WakeSource, x: Vec3, dir: Vec3) -> f32 {
 }
 
 impl AeroState {
-    /// **空间风场**：基准风（含动量槽修正）减去所有尾流源的亏损。
+    /// **本子步风场**（W1.1b 接线后的采样入口）：常量空间风叠上**本子步预算好的**阵风增量。
     ///
-    /// `wakes` 为空 ⇒ 与旧口径逐位一致（多源按注册序求和，钳到 `[0, 1]`）。
+    /// 时间只从 `set_sim_time` 进来（每子步一次标量）⇒ 这一支**不含 `sin`**，逐面元调用是
+    /// 安全的（口径出处见 `gust.rs` 头与 `examples/w1_gust_cost.rs`）。
+    /// `gust` 关（默认）⇒ `gust_delta == 0` ⇒ 与 [`AeroState::steady_wind_at`] 逐位一致。
     pub fn wind_at(&self, x: Vec3) -> Vec3 {
+        WindGust::apply_delta(self.steady_wind_at(x), self.gust_delta)
+    }
+
+    /// **不含阵风的空间风场**：基准风（含动量槽修正）减去所有尾流源的亏损。
+    ///
+    /// 这是 W1.1b 之前 [`AeroState::wind_at`] 的本体（改名不动算法）。
+    /// `wakes` 为空 ⇒ 与旧口径逐位一致（多源按注册序求和，钳到 `[0, 1]`）。
+    pub fn steady_wind_at(&self, x: Vec3) -> Vec3 {
         let cfg = self.cfg;
         let mut base = Vec3::new(cfg.wind[0], cfg.wind[1], cfg.wind[2]);
         if cfg.air_mass > 0.0 {

@@ -64,9 +64,11 @@ pub struct AeroState {
     /// **被大气吸收的累计动量**（N·s；`MediumField::deposit` 的审计量）。
     /// 风是运动学背景（无限大气库）⇒ 吸收不改风速，只记账（见 `medium.rs`）。
     pub absorbed: Vec3,
+    pub gust: WindGust, // 阵风模型（W1.1b）：默认 `OFF` ⇒ 增量恒 `0` ⇒ 与接线前逐位一致
+    gust_delta: f32,    // 本子步的增量标量：`set_sim_time` 写、`wind_at` 读（`sin` 不进面元循环）
 }
 
 #[rustfmt::skip]
 impl AeroState {
-    pub fn new(cfg: AeroConfig) -> Self { Self { cfg, wakes: Vec::new(), forces: Vec::new(), torques: Vec::new(), absorbed: Vec3::ZERO } }
+    pub fn new(cfg: AeroConfig) -> Self { Self { cfg, wakes: Vec::new(), forces: Vec::new(), torques: Vec::new(), absorbed: Vec3::ZERO, gust: WindGust::OFF, gust_delta: 0.0 } }
 }

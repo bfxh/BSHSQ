@@ -280,7 +280,7 @@ impl World {
         self.fields.apply(&mut self.bodies);
         self.medium_pass(dt);
         // 面元气动（T4）与"高斯粒子域"（②物理代理）：都只在显式开档时跑、同段位 = 逐子步。
-        self.aero_pass(dt);
+        self.aero_pass(dt, self.sim_time());
         splat_dynamics::pass(self, dt);
         // 2b（Akinci 边界粒子）反作用：与 2a 同段位（体子步开始处、积分之前）；只对 2b 注册的流体生效 ⇒ 未开的场景零成本、逐位不变。
         self.fluid_reaction_pass();

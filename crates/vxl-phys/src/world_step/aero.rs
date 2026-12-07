@@ -12,17 +12,22 @@ use super::*;
 // 风的下发（布/液两条受体腿）单开文件：本文件受 god 门 file_lines 棘轮（只准减）。
 #[path = "wind.rs"]
 mod wind;
+// 单体面元求解（最长的 `body_aero`）同因搬出：门账要净减。
+#[path = "aero_face.rs"]
+mod aero_face;
 
 impl World {
-    pub(crate) fn aero_pass(&mut self, dt: f32) {
+    pub(crate) fn aero_pass(&mut self, dt: f32, t_s: f32) {
         let Some(st) = self.aero.as_mut() else { return }; // 未开启 ⇒ 零成本短路
+        st.set_sim_time(t_s); // 全域只有这一处付 `sin`（时钟 = `World::sim_time`，见 `world_time.rs`）
         let cfg = st.cfg; // Copy
+        let delta = st.gust_delta(); // 布那条腿调制基准风用；液那条腿走 `MediumField` 自动吃到
         st.forces.clear();
         st.torques.clear();
         for i in 0..self.bodies.len() {
             let (f_sum, t_sum) = match self.bodies.shape[i] {
                 Shape::TriMesh { mesh, .. } => {
-                    body_aero(&self.bodies, &self.narrow, mesh, i, &cfg, st)
+                    aero_face::body_aero(&self.bodies, &self.narrow, mesh, i, &cfg, st)
                 }
                 _ => (Vec3::ZERO, Vec3::ZERO),
             };
@@ -31,43 +36,7 @@ impl World {
             coupling::add_force(&mut self.bodies, i, f_sum, t_sum); // 受体门（§3.2）
         }
         // 受体腿（布 × 风 / 液 × 风）在 `wind.rs`（本文件受 god 门棘轮）。
-        wind::config_cloths(&mut self.soft.cloths, cfg);
+        wind::config_cloths(&mut self.soft.cloths, cfg, delta);
         wind::drive_liquids(&mut self.fluids, st, cfg.drag_coefficient, dt);
     }
-}
-
-/// **单个体的面元气动力/力矩**（`|n_full| = 2A`；退化三角跳过 ⇒ 与注册期过滤叠加兜底）。
-/// 从 `aero_pass` 抽出（那是本文件最长函数；god 门"合法交换"要求最长函数**严格下降**）。
-fn body_aero(
-    bodies: &BodySet,
-    narrow: &crate::world_step::narrow_tier::NarrowSlot,
-    mesh: u32,
-    i: usize,
-    cfg: &vxl_phys_aero::AeroConfig,
-    aero: &vxl_phys_aero::AeroState, // 空间尾流：逐面心 `wind_at`（`wakes` 空 ⇒ 旧口径）
-) -> (Vec3, Vec3) {
-    let pos = bodies.position[i];
-    let m = vxl_phys_core::Mat3::from_quat(bodies.rot(i));
-    let v_body = bodies.linvel[i];
-    let ang = bodies.angvel(i);
-    let (mut f_sum, mut t_sum) = (Vec3::ZERO, Vec3::ZERO);
-    let (tris, pts): (&[[u32; 3]], &[Vec3]) = (narrow.mesh_tris(mesh), narrow.mesh_points(mesh));
-    for tri in tris {
-        let (p0, p1, p2) = (
-            pos + m.mul_vec3(pts[tri[0] as usize]),
-            pos + m.mul_vec3(pts[tri[1] as usize]),
-            pos + m.mul_vec3(pts[tri[2] as usize]),
-        );
-        let two_a = (p1 - p0).cross(p2 - p0).length(); // |n_full| = 2A
-        let center = (p0 + p1 + p2) * (1.0 / 3.0);
-        if two_a <= 1e-12 {
-            continue; // 退化三角（与注册期过滤叠加兜底）
-        }
-        let v_face = v_body + ang.cross(center - pos);
-        let wind = aero.wind_at(center); // 空间尾流：逐面心（`wakes` 空 ⇒ 逐位同旧口径）
-        let f = vxl_phys_aero::face_force(wind - v_face, two_a * 0.5, cfg);
-        f_sum += f;
-        t_sum += (center - pos).cross(f);
-    }
-    (f_sum, t_sum)
 }

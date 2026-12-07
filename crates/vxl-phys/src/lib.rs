@@ -44,6 +44,7 @@ mod world_kinematic;
 mod world_soft;
 pub mod world_step;
 mod world_struct;
+mod world_time; // 仿真时钟（W1.1b）：`World::sim_time` 的唯一口径
 pub(crate) use self::props::*;
 pub use self::world_step::{conversion::VoxelConversionExt, destruction::DestructionExt};
 pub use self::{arenas::*, impact::*, providers::*, types::*, world_soft::*, world_struct::*};
