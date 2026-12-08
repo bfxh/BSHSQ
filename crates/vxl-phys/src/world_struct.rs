@@ -26,7 +26,7 @@ pub struct World {
     pub(crate) manifolds: Vec<Manifold>,
     pub(crate) ccd_manifolds: Vec<Manifold>,
     /// **解算前的冲击记录**（破坏管线消费）：接触生成后、求解之前快照。
-    pub(crate) impacts: Vec<ImpactRecord>,
+    pub(crate) impacts: ext::ImpactStream,
     pub(crate) hf_bounds: Vec<Aabb>,
     /// 外部碰撞提供者集合与其 AABB。
     pub(crate) providers: Providers,

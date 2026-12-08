@@ -129,7 +129,7 @@ impl DestructionOpsExt for World {
     fn apply_impact_destruction(&mut self, id: u32, speed_threshold: f32, density: f32) -> usize {
         // 先在只读扫描里收集「挖点」（按冲击记录序），再逐个挖 —— 保持确定性。
         let mut digs: Vec<(Vec3, f32, Vec3)> = Vec::new();
-        for rec in &self.impacts {
+        for rec in self.impacts.current() {
             if rec.provider != id || !self.bodies.is_dynamic(rec.body as usize) {
                 continue;
             }

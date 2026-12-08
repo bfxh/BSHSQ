@@ -322,7 +322,7 @@ fn record_ccd_impact(world: &mut World, i: usize, h: &Hit) {
         return;
     }
     crate::world_body::merge_impact(
-        &mut world.impacts,
+        world.impacts.current_mut(),
         crate::ImpactRecord {
             provider: prov,
             body: i as u32,
