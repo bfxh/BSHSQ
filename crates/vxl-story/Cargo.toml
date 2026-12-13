@@ -1,0 +1,9 @@
+[package]
+name = "vxl-story"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "叙事不变量层：三值门禁、图闭包、检查点回滚与缺环补救"
+
+[dependencies]

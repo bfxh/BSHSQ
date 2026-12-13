@@ -192,3 +192,14 @@
 
 分层理由、性能边界与 Lean 模型见 [`SIM-LAYER.md`](SIM-LAYER.md)。物理仍由现有
 `vxl-phys` 管线执行；这两个 crate 不复制宽相/窄相/求解/积分。
+
+## 2026-12-14 新增：叙事不变量层（实验）
+
+工作区从 25 个 crate 增至 **26 个**。`vxl-story` 不进物理依赖链，零依赖、可单独裁剪：
+
+| crate | 层 | 职责 | 依赖 | 状态 |
+|---|---|---|---|---|
+| `vxl-story` | 叙事不变量层 | `StoryGraph` 构建期校验、三值门禁 `Tri`/`Guard`、`StoryState::advance`、`StoryRunner` 日志/检查点/补演、`audit` 闭包审计；Lean 证明同构模型 | 无 | ✅ 8 单测 + 12 集成测试 + Lean 零警告 |
+
+设计口径与定理对照见 [`STORY-GUARD.md`](STORY-GUARD.md)。
+它只回答“这一步能不能走、走错了怎么办”，不接渲染、对话与存档。

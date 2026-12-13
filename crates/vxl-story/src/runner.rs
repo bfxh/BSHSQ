@@ -1,0 +1,163 @@
+//! 运行时编排：把图、状态、违规日志与检查点绑在一起。
+//!
+//! 这层是给游戏循环用的门面：`advance` 永不 panic，失败一定留下 `LogEntry`；
+//! `rollback` 可回到任一安全点；`repair_plan` 给出补演清单。
+
+use crate::audit::{self, Break};
+use crate::beat::BeatId;
+use crate::graph::{GraphError, StoryGraph};
+use crate::repair;
+use crate::state::{Checkpoint, StoryState};
+use crate::violation::{Step, Violation};
+
+/// 日志上限（防长局无限增长）。
+pub const MAX_LOG: usize = 4096;
+/// 检查点上限（超出丢最旧）。
+pub const MAX_CHECKPOINTS: usize = 16;
+
+/// 一条日志。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LogEntry {
+    /// 推进被接受。
+    Accepted {
+        /// 边下标。
+        edge: u32,
+        /// 推进结果。
+        step: Step,
+    },
+    /// 推进被拒绝；状态未变。
+    Rejected {
+        /// 边下标。
+        edge: u32,
+        /// 拒绝原因。
+        violation: Violation,
+        /// 拒绝时的 epoch。
+        epoch: u64,
+    },
+    /// 发生回滚。
+    Rolled {
+        /// 回滚后 epoch。
+        to_epoch: u64,
+    },
+}
+
+/// 叙事运行时。构造即校验图；之后所有入口都不 panic。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StoryRunner {
+    graph: StoryGraph,
+    state: StoryState,
+    log: Vec<LogEntry>,
+    checkpoints: Vec<Checkpoint>,
+    dropped: u32,
+}
+
+impl StoryRunner {
+    /// 用已校验的图构造初始状态。
+    pub fn new(graph: StoryGraph) -> Self {
+        let state = StoryState::new(&graph);
+        Self::with_state(graph, state)
+    }
+
+    /// 用图与既有状态构造（读档时用；建议先跑 [`Self::audit`]）。
+    pub fn with_state(graph: StoryGraph, state: StoryState) -> Self {
+        Self {
+            graph,
+            state,
+            log: Vec::new(),
+            checkpoints: Vec::new(),
+            dropped: 0,
+        }
+    }
+
+    /// 图。
+    pub fn graph(&self) -> &StoryGraph {
+        &self.graph
+    }
+
+    /// 状态。
+    pub fn state(&self) -> &StoryState {
+        &self.state
+    }
+
+    /// 日志。
+    pub fn log(&self) -> &[LogEntry] {
+        &self.log
+    }
+
+    /// 因超限而未记录的条数。
+    pub fn dropped(&self) -> u32 {
+        self.dropped
+    }
+
+    /// 推进一格；失败也记账。
+    pub fn advance(&mut self, edge: u32) -> Result<Step, Violation> {
+        let epoch = self.state.epoch();
+        match self.state.advance(&self.graph, edge) {
+            Ok(step) => {
+                self.push(LogEntry::Accepted { edge, step });
+                Ok(step)
+            }
+            Err(violation) => {
+                self.push(LogEntry::Rejected {
+                    edge,
+                    violation,
+                    epoch,
+                });
+                Err(violation)
+            }
+        }
+    }
+
+    /// 设置标志位；失败不记账（它不是叙事推进）。
+    pub fn set_flag(&mut self, id: u16, value: crate::tri::Tri) -> Result<(), Violation> {
+        self.state.set_flag(id, value)
+    }
+
+    /// 存一个检查点。
+    pub fn checkpoint(&mut self) {
+        if self.checkpoints.len() >= MAX_CHECKPOINTS {
+            self.checkpoints.remove(0);
+        }
+        self.checkpoints.push(self.state.checkpoint());
+    }
+
+    /// 回到最近的检查点。没有检查点则返回 `None`。
+    pub fn rollback(&mut self) -> Result<Checkpoint, Violation> {
+        let cp = match self.checkpoints.pop() {
+            Some(cp) => cp,
+            None => return Err(Violation::CheckpointShape),
+        };
+        self.state.rollback(&cp)?;
+        self.push(LogEntry::Rolled {
+            to_epoch: self.state.epoch(),
+        });
+        Ok(cp)
+    }
+
+    /// 到 `target` 的补演清单。
+    pub fn repair_plan(&self, target: BeatId) -> Vec<BeatId> {
+        repair::plan(&self.graph, &self.state, target)
+    }
+
+    /// 状态自洽性审计。
+    pub fn audit(&self) -> Vec<Break> {
+        audit::audit(&self.graph, &self.state)
+    }
+
+    fn push(&mut self, entry: LogEntry) {
+        if self.log.len() >= MAX_LOG {
+            self.log.remove(0);
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        self.log.push(entry);
+    }
+}
+
+/// 一次性构建并校验。
+pub fn build(
+    beats: Vec<crate::beat::Beat>,
+    edges: Vec<crate::graph::Edge>,
+) -> Result<StoryRunner, GraphError> {
+    let graph = StoryGraph::new(beats, edges)?;
+    Ok(StoryRunner::new(graph))
+}

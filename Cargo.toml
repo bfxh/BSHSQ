@@ -31,6 +31,7 @@ members = [
     "crates/vxl-phys-cli",
     "crates/vxl-phys-sim",
     "crates/vxl-phys-sim-runtime",
+    "crates/vxl-story",
 ]
 
 [workspace.package]

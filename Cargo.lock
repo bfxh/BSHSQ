@@ -1180,6 +1180,10 @@ name = "vxl-phys-wheeled"
 version = "0.1.0"
 
 [[package]]
+name = "vxl-story"
+version = "0.1.0"
+
+[[package]]
 name = "wasm-bindgen"
 version = "0.2.128"
 source = "registry+https://github.com/rust-lang/crates.io-index"
