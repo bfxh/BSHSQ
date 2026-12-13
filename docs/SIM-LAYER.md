@@ -115,6 +115,32 @@ cargo run --release -p vxl-phys-sim-runtime --example sim_bench -- \
 p50/p99/max；它是宽相 + 地面接触的吞吐基准，不是密堆求解基准。当前只做人工基准，
 尚未把阈值挂进 CI（机器噪声与参考硬件口径未定）。
 
+**分位只在稳态上取**（`settle` 列 = 自适应窗口：第一次连续 5 个 tick 低于 3× 中位的位置）。
+10 万体冷启要 31 tick 才全部入睡，那 31 帧每帧要同时解 10 万条地面接触 —— 混进 p99
+会把稳态读数整个盖掉，所以它单列成 `cold_max`。
+
+`--phases` 打开逐 tick 分相（`World::reset_timings` / `timings` + `island_diag` +
+`breakdown_us`），输出每段的 p50/p99/max、最慢 6 tick 的分段、求解内部
+（islands/manifolds/fill/scope/scatter）与宽相内部（aabb/tree/query/sort/树高）。
+`--substeps 1` 让每 tick 只检测一次，宽相内部细分才不会被第二个子步覆盖掉。
+
+读数（24 线程、2 子步、300 tick、各档独立进程）：
+
+| 体数 | settle | cold_max | step_p50 | step_p99 | 稳态分相主项 |
+|---|---|---|---|---|---|
+| 1k | 31 | 2.9 ms | 0.019 ms | 0.022 ms | broad 40% |
+| 10k | 31 | 150 ms | 0.18 ms | 0.20 ms | broad 24% |
+| 100k | 31 | 300 ms | 4.0 ms | 45–60 ms | broad 58%、ipos 15%、ccd 11% |
+
+**100k 的 p99 不是算法，是堆**：尖峰 tick 的宽相段能到 240 ms，而宽相内部四段
+（aabb/tree/query/sort）只有 1.2 ms —— 时间不在这四段里。第一处已定位并修掉：
+`compute_pairs(...).to_vec()` 每 tick 新建一个十万对量级的 `Vec`（≈0.8 MB），改成
+复用 `self.pairs` 的容量（`world_step.rs`）后，同一台机器 300 tick 的 p99 从 106 ms
+降到 45–60 ms。但**仍有 2–8 个 tick / 300 掉到 40–250 ms**：每 tick 还有别的分配源
+没有点名。同一二进制加 `--phases` 时曾 3 轮 0 尖峰、p99 4.2–4.5 ms —— 换一条堆路径
+就消失，进一步确认是分配器/内存而不是物理。下一步应上分配计数（`GlobalAlloc` 包装）
+逐 tick 点名，而不是继续猜。
+
 ## 4. Lean 模型
 
 目录：`crates/vxl-phys-sim/lean/`。本地 Lean 4.36，零外部库，直接：
