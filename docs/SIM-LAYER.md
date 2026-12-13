@@ -129,17 +129,25 @@ p50/p99/max；它是宽相 + 地面接触的吞吐基准，不是密堆求解基
 | 体数 | settle | cold_max | step_p50 | step_p99 | 稳态分相主项 |
 |---|---|---|---|---|---|
 | 1k | 31 | 2.9 ms | 0.019 ms | 0.022 ms | broad 40% |
-| 10k | 31 | 150 ms | 0.18 ms | 0.20 ms | broad 24% |
-| 100k | 31 | 300 ms | 4.0 ms | 45–60 ms | broad 58%、ipos 15%、ccd 11% |
+| 10k | 31 | 300 ms | 0.19 ms | 0.24 ms | broad 24% |
+| 100k | 31 | 150–520 ms | 1.87 ms | 2.41 ms | pos 29%、broad 23%、ccd 20%、vel 14% |
 
-**100k 的 p99 不是算法，是堆**：尖峰 tick 的宽相段能到 240 ms，而宽相内部四段
-（aabb/tree/query/sort）只有 1.2 ms —— 时间不在这四段里。第一处已定位并修掉：
-`compute_pairs(...).to_vec()` 每 tick 新建一个十万对量级的 `Vec`（≈0.8 MB），改成
-复用 `self.pairs` 的容量（`world_step.rs`）后，同一台机器 300 tick 的 p99 从 106 ms
-降到 45–60 ms。但**仍有 2–8 个 tick / 300 掉到 40–250 ms**：每 tick 还有别的分配源
-没有点名。同一二进制加 `--phases` 时曾 3 轮 0 尖峰、p99 4.2–4.5 ms —— 换一条堆路径
-就消失，进一步确认是分配器/内存而不是物理。下一步应上分配计数（`GlobalAlloc` 包装）
-逐 tick 点名，而不是继续猜。
+100k 的 `段和` p99（1.89 ms）与墙上 p99（2.41 ms）只差 0.5 ms，尖峰 tick = 0 ——
+稳态里没有等待、没有抖动。
+
+**100k 的 p99 原来不是算法，是两处「每 tick 一次的系统调用」**：
+
+1. `compute_pairs(...).to_vec()` —— 每 tick 新建一个十万对量级的 `Vec`（≈0.8 MB）。
+   宽相整段能到 240 ms 而内部四段（aabb/tree/query/sort）只有 1.2 ms，时间全在那次分配上。
+   已改成复用 `self.pairs` 的容量（`world_step.rs`）。
+2. `update_aabbs` 的并行 —— `for_each_chunk_mut` 走 `thread::scope` **现建线程**（不是线程池），
+   10 万体配 24 线程就是每 tick 23 次 `CreateThread`。Windows 上偶发把 AABB 段（本就 ~3 ms 的量）
+   拉到 **135 ms**。已改成「一个 spawn 至少摊 `min_parallel` 个元素」（`schedule.rs` 的块下限）、
+   并把 AABB 的并行门槛提到 13 万（`bvh_phase.rs`）——10 万体走主线程串行，反而更快。
+
+两处修完：p99 从 106 ms → **2.4 ms**，p50 从 3.98 ms → 1.87 ms。
+剩下的唯一重帧是**冷启沉降**：10 万体要 31 tick 才入睡，这 31 帧每帧同时解 10 万条地面接触
+（100–520 ms/帧），属于「场景初始化」，不在稳态口径里，尚未优化。
 
 ## 4. Lean 模型
 
