@@ -1,0 +1,190 @@
+//! # vxl-phys-sim-runtime
+//!
+//! **模拟器运行时层**：把 [`vxl_phys_sim::Scene`] 一次性映射成 BSHSQ 的
+//! `vxl_phys::World`，之后每 tick 只做 `World::step` + 读回快照。
+//!
+//! 这里不复制任何碰撞/求解逻辑：
+//! - 宽相/窄相/求解/积分/CCD 全在 BSHSQ 的管线里；
+//! - 本层只负责体号映射、固定步时钟、快照缓冲复用；
+//! - `SimId` 与 `BodyId` 分离，场景模型可以换后端而体号不变。
+//!
+//! 性能约束：正常路径每 tick 不分配（`Snapshot` 在构造期按体数预分配），
+//! 快照按场景插入序读取 SoA，顺序固定。
+
+#![forbid(unsafe_code)]
+
+use vxl_phys::{BodyBuildExt, BodyId, KinematicExt, PhysConfig, World};
+use vxl_phys_sim::{
+    BodyKind, BodyState, ClockError, FixedClock, Scene, SceneError, SimId, Snapshot,
+};
+
+/// 运行时构造/驱动错误。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeError {
+    /// 场景构建失败。
+    Scene(SceneError),
+    /// 配置的固定步长非法。
+    Clock(ClockError),
+    /// 场景里没有这个 `SimId`。
+    UnknownBody(SimId),
+    /// 该体不是运动学体，不能按运动学方式驱动。
+    NotKinematic(SimId),
+}
+
+impl From<SceneError> for RuntimeError {
+    fn from(value: SceneError) -> Self {
+        Self::Scene(value)
+    }
+}
+
+impl From<ClockError> for RuntimeError {
+    fn from(value: ClockError) -> Self {
+        Self::Clock(value)
+    }
+}
+
+impl std::fmt::Display for RuntimeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Scene(err) => write!(f, "scene error: {err}"),
+            Self::Clock(err) => write!(f, "clock error: {err}"),
+            Self::UnknownBody(id) => write!(f, "unknown body: {id:?}"),
+            Self::NotKinematic(id) => write!(f, "body is not kinematic: {id:?}"),
+        }
+    }
+}
+
+impl std::error::Error for RuntimeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Scene(err) => Some(err),
+            Self::Clock(err) => Some(err),
+            Self::UnknownBody(_) | Self::NotKinematic(_) => None,
+        }
+    }
+}
+
+/// 场景 + BSHSQ 世界 + 固定步时钟。
+pub struct Runtime {
+    world: World,
+    clock: FixedClock,
+    scene: Scene,
+    /// 按 `SimId` 稠密索引；`scene.push` 保证 `0..n`。
+    bodies: Vec<BodyId>,
+    snapshot: Snapshot,
+}
+
+impl Runtime {
+    /// 把场景一次性映射进 BSHSQ `World`。构造之后再加体请直接走 [`Self::world_mut`]。
+    pub fn new(scene: Scene) -> Result<Self, RuntimeError> {
+        let config = PhysConfig {
+            gravity: scene.gravity(),
+            ..PhysConfig::default()
+        };
+        let mut world = World::new(config);
+
+        let mut bodies = Vec::with_capacity(scene.len());
+        for spec in scene.bodies() {
+            let id = match spec.kind {
+                BodyKind::Static => world.add_static(spec.shape, spec.position, spec.rotation),
+                BodyKind::Dynamic => {
+                    world.add_dynamic(spec.shape, spec.position, spec.rotation, spec.density)
+                }
+                BodyKind::Kinematic => {
+                    world.add_kinematic(spec.shape, spec.position, spec.rotation)
+                }
+            };
+            bodies.push(id);
+        }
+
+        let clock = FixedClock::new(world.config.dt)?;
+        let snapshot = Snapshot::with_capacity(scene.len());
+        Ok(Self {
+            world,
+            clock,
+            scene,
+            bodies,
+            snapshot,
+        })
+    }
+
+    /// 推进一个固定 tick。
+    pub fn step(&mut self) {
+        self.world.step();
+        self.clock.advance();
+        debug_assert_eq!(self.clock.tick(), self.world.tick);
+    }
+
+    pub fn clock(&self) -> FixedClock {
+        self.clock
+    }
+
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
+    pub fn world_mut(&mut self) -> &mut World {
+        &mut self.world
+    }
+
+    pub fn scene(&self) -> &Scene {
+        &self.scene
+    }
+
+    /// 读取当前帧快照；内部缓冲复用，返回借用直到下一次调用。
+    pub fn snapshot(&mut self) -> &Snapshot {
+        let world = &self.world;
+        let scene = &self.scene;
+        let snapshot = &mut self.snapshot;
+        snapshot.tick = world.tick;
+        snapshot.time_s = self.clock.time_s();
+        snapshot.bodies.clear();
+        for (spec, &body) in scene.bodies().iter().zip(&self.bodies) {
+            let i = body as usize;
+            snapshot.bodies.push(BodyState {
+                id: spec.id,
+                position: world.bodies.position[i],
+                rotation: world.bodies.rot(i),
+                linvel: world.bodies.linvel[i],
+                angvel: world.bodies.angvel(i),
+            });
+        }
+        snapshot
+    }
+
+    /// 速度驱动一个运动学体；非运动学体明确拒绝。
+    pub fn set_kinematic_velocity(
+        &mut self,
+        id: SimId,
+        lin: vxl_phys::Vec3,
+        ang: vxl_phys::Vec3,
+    ) -> Result<(), RuntimeError> {
+        let body = self.body_of(id)?;
+        if self.scene.bodies()[id.0 as usize].kind != BodyKind::Kinematic {
+            return Err(RuntimeError::NotKinematic(id));
+        }
+        self.world.set_kinematic_velocity(body, lin, ang);
+        Ok(())
+    }
+
+    /// 位移驱动一个运动学体：本 tick 末落在目标处；非运动学体明确拒绝。
+    pub fn set_kinematic_target(
+        &mut self,
+        id: SimId,
+        target: vxl_phys::Vec3,
+    ) -> Result<(), RuntimeError> {
+        let body = self.body_of(id)?;
+        if self.scene.bodies()[id.0 as usize].kind != BodyKind::Kinematic {
+            return Err(RuntimeError::NotKinematic(id));
+        }
+        self.world.set_kinematic_target(body, target);
+        Ok(())
+    }
+
+    fn body_of(&self, id: SimId) -> Result<BodyId, RuntimeError> {
+        self.bodies
+            .get(id.0 as usize)
+            .copied()
+            .ok_or(RuntimeError::UnknownBody(id))
+    }
+}

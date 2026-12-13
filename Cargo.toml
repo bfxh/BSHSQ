@@ -29,6 +29,8 @@ members = [
     "crates/vxl-phys-acoustics",
     "crates/vxl-phys-sense",
     "crates/vxl-phys-cli",
+    "crates/vxl-phys-sim",
+    "crates/vxl-phys-sim-runtime",
 ]
 
 [workspace.package]
@@ -64,6 +66,8 @@ vxl-phys-sense = { version = "0.1.0", path = "crates/vxl-phys-sense" }
 vxl-phys-cli = { version = "0.1.0", path = "crates/vxl-phys-cli" }
 # 声学传播域（射线追踪音频，`docs/SURVEY-ACOUSTIC-RAYTRACING.md`）：只读消费者，依赖门面。
 vxl-phys-acoustics = { version = "0.1.0", path = "crates/vxl-phys-acoustics" }
+# 模拟器上层：场景/时钟/快照与 BSHSQ 运行时适配（不复制求解器）。
+vxl-phys-sim = { version = "0.1.0", path = "crates/vxl-phys-sim" }
 
 [profile.release]
 lto = "thin"

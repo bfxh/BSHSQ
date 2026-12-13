@@ -179,3 +179,16 @@
   粒子数 + 位置 3f32）。`examples/showcase` 升六域同场（石盆铸装水块 320 粒）；
   新 `examples/dam_break`（塌坝 504 粒）；`render_demo.py` 支持 v1–v3 解析 +
   蓝色软团渲染 + `--src/--dst/--dist/--ty/--label`。
+
+## 2026-12-13 新增：模拟器上层（实验）
+
+工作区从 23 个 crate 增至 **25 个**（本文件 §0/§2 的 23 项是 2026-10-18 快照，保留不改）。
+新增两个实验 crate，不接入默认物理管线：
+
+| crate | 层 | 职责 | 依赖 | 状态 |
+|---|---|---|---|---|
+| `vxl-phys-sim` | 模拟器场景层 | `Scene` / `BodySpec` / `FixedClock` / `Snapshot`；构建期校验 | `vxl-phys-core` | ✅ 带测试 |
+| `vxl-phys-sim-runtime` | 模拟器运行时层 | `Scene -> vxl_phys::World`、固定步、快照读回、运动学驱动 | `vxl-phys`, `vxl-phys-sim` | ✅ 带球落盒测试 |
+
+分层理由、性能边界与 Lean 模型见 [`SIM-LAYER.md`](SIM-LAYER.md)。物理仍由现有
+`vxl-phys` 管线执行；这两个 crate 不复制宽相/窄相/求解/积分。
