@@ -47,6 +47,8 @@ vxl-phys                （BSHSQ 门面：宽相/窄相/求解/积分）
   `add_static` / `add_dynamic` / `add_kinematic`；要并行或换真实度预设，用
   `Runtime::with_config(scene, RuntimeConfig)`。
 - `Runtime::step()` 只调用 `World::step()` 并推进时钟；`debug_assert` 钉住两边 tick 一致。
+- `Runtime::presettle()` 是装载后的可选一步：跑一帧拿接触集，再把已落定的体置睡
+  （见 §3「预沉降」）。默认不调用，它改变的是“初始落定”语义，不是每帧行为。
 - `Runtime::snapshot()` 从 `BodySet` 的 SoA 直接读位置/旋转/线速度/角速度，按场景插入序输出。
 - `set_kinematic_velocity` / `set_kinematic_target` 只接受 `BodyKind::Kinematic`，非运动学体明确拒绝。
 
@@ -146,8 +148,30 @@ p50/p99/max；它是宽相 + 地面接触的吞吐基准，不是密堆求解基
    并把 AABB 的并行门槛提到 13 万（`bvh_phase.rs`）——10 万体走主线程串行，反而更快。
 
 两处修完：p99 从 106 ms → **2.4 ms**，p50 从 3.98 ms → 1.87 ms。
+
 剩下的唯一重帧是**冷启沉降**：10 万体要 31 tick 才入睡，这 31 帧每帧同时解 10 万条地面接触
-（100–520 ms/帧），属于「场景初始化」，不在稳态口径里，尚未优化。
+（100–520 ms/帧，合计约 3 秒），属于「场景初始化」，不在稳态口径里。
+
+### 预沉降（`--presettle`）
+
+`Runtime::presettle()` 先 `step()` 一帧拿到接触集，再调 `World::settle_initial()` 把
+「有真实接触 + 线/角速度在睡眠阈值内」的体直接置睡，返回置睡个数。
+判据里「所在流形 `depth >= 0`」这一条是为了排除皮肤带内的预期接触，不误睡悬空体。
+
+```bash
+cargo run --release -p vxl-phys-sim-runtime --example sim_bench -- \
+  --bodies 100000 --ticks 300 --presettle
+```
+
+| 体数 | 置睡 | 耗时 | settle（预沉降前→后） | cold_max 前→后 |
+|---|---|---|---|---|
+| 1k | 1000 | 2.8 ms | 31 → **0** | 2.9 → 0 ms |
+| 10k | 10000 | 16.7 ms | 31 → **0** | 300 → 0 ms |
+| 100k | 100000 | 149–155 ms | 31 → **0** | 150–520 → 0 ms |
+
+即加载期的 ~3 秒重帧压到**一帧 150 ms**，之后 p50/p99 与自然入睡后的稳态一致（1.87 / 2.3 ms）。
+它是 **opt-in**：只适用于“场景初始已落定”的摆放型场景；落了 `drop` 高度或有初速的场景不能自动调，
+所以没放进 `with_config` 默认路径。
 
 ## 4. Lean 模型
 

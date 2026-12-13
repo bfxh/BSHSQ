@@ -97,7 +97,7 @@
 
 | crate | 职责 | 关键件 | 状态 |
 |---|---|---|---|
-| `vxl-phys` | `World` 组装（默认管线）+ **破坏/体素 API**（`add_voxel`/`carve_sphere`/`spawn_box_debris`/`apply_impact_destruction`）+ **流体 API**（`add_fluid`/`fluids`/`fluid_pass`）+ **介质通道 `medium_pass`**（喷溅场**只阻力**＝冻结行为；**流体＝浮力+阻力**，2a 施力侧 2026-09-22，见 `tests/fluid_coupling.rs`）+ CCD | `World::{step, add_*, providers, health, state_hash}` | ✅ | 
+| `vxl-phys` | `World` 组装（默认管线）+ **破坏/体素 API**（`add_voxel`/`carve_sphere`/`spawn_box_debris`/`apply_impact_destruction`）+ **流体 API**（`add_fluid`/`fluids`/`fluid_pass`）+ **介质通道 `medium_pass`**（喷溅场**只阻力**＝冻结行为；**流体＝浮力+阻力**，2a 施力侧 2026-09-22，见 `tests/fluid_coupling.rs`）+ CCD | `World::{step, add_*, providers, health, settle_initial, state_hash}` | ✅ | 
 
 ### 感官输出层（输出侧；不改物理）
 
@@ -188,7 +188,7 @@
 | crate | 层 | 职责 | 依赖 | 状态 |
 |---|---|---|---|---|
 | `vxl-phys-sim` | 模拟器场景层 | `Scene` / `BodySpec` / `FixedClock` / `Snapshot`；构建期校验 | `vxl-phys-core` | ✅ 带测试 |
-| `vxl-phys-sim-runtime` | 模拟器运行时层 | `Scene -> vxl_phys::World`、`RuntimeConfig` 配置面、固定步、快照读回、运动学驱动、叙事放行闸（`attach_story`，终态/歪档冻结玩家驱动）、`sim_bench` 基准、`story_scene` 关卡示例（接闸→拦捷径→冻结→回滚→读档门） | `vxl-phys`, `vxl-phys-sim`, `vxl-story` | ✅ 带球落盒 / 配置接线 / 叙事闸测试 + 基准 |
+| `vxl-phys-sim-runtime` | 模拟器运行时层 | `Scene -> vxl_phys::World`、`RuntimeConfig` 配置面、固定步、快照读回、运动学驱动、叙事放行闸（`attach_story`，终态/歪档冻结玩家驱动）、装载后预沉降（`presettle`，把冷启 31 帧压到 1 帧）、`sim_bench` 基准、`story_scene` 关卡示例（接闸→拦捷径→冻结→回滚→读档门） | `vxl-phys`, `vxl-phys-sim`, `vxl-story` | ✅ 带球落盒 / 配置接线 / 叙事闸测试 + 基准 |
 
 分层理由、性能边界与 Lean 模型见 [`SIM-LAYER.md`](SIM-LAYER.md)。物理仍由现有
 `vxl-phys` 管线执行；这两个 crate 不复制宽相/窄相/求解/积分。

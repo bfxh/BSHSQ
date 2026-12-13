@@ -1416,7 +1416,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/examples/sim_bench.rs": {
-   "file_lines": 519,
+   "file_lines": 531,
    "max_fn_lines": 106,
    "max_type_members": 11
   },
@@ -1431,9 +1431,9 @@
    "max_type_members": 7
   },
   "crates/vxl-phys-sim-runtime/src/lib.rs": {
-   "file_lines": 264,
+   "file_lines": 278,
    "max_fn_lines": 30,
-   "max_type_members": 17
+   "max_type_members": 18
   },
   "crates/vxl-phys-sim-runtime/src/story_link.rs": {
    "file_lines": 84,
@@ -2401,9 +2401,9 @@
    "max_type_members": 8
   },
   "crates/vxl-phys/src/world_health.rs": {
-   "file_lines": 32,
-   "max_fn_lines": 25,
-   "max_type_members": 1
+   "file_lines": 76,
+   "max_fn_lines": 30,
+   "max_type_members": 2
   },
   "crates/vxl-phys/src/world_kinematic.rs": {
    "file_lines": 64,
@@ -4132,7 +4132,7 @@
    "methods": 7
   },
   "crates/vxl-phys-sim-runtime::Args": {
-   "fields": 7,
+   "fields": 8,
    "methods": 0
   },
   "crates/vxl-phys-sim-runtime::PhaseSample": {
@@ -4141,7 +4141,7 @@
   },
   "crates/vxl-phys-sim-runtime::Runtime": {
    "fields": 6,
-   "methods": 17
+   "methods": 18
   },
   "crates/vxl-phys-sim-runtime::RuntimeConfig": {
    "fields": 1,
@@ -4665,7 +4665,7 @@
   },
   "crates/vxl-phys::World": {
    "fields": 23,
-   "methods": 23
+   "methods": 24
   },
   "crates/vxl-story::Beat": {
    "fields": 3,

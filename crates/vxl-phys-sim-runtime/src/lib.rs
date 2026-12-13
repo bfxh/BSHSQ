@@ -156,6 +156,20 @@ impl Runtime {
         debug_assert_eq!(self.clock.tick(), self.world.tick);
     }
 
+    /// **装载后预沉降**：先推进一帧拿到接触集，再把「有真实接触且速度近零」的体置睡，
+    /// 返回置睡个数。
+    ///
+    /// 用途：十万体静态摆放场景要 31 tick 才自然入睡，这 31 帧每帧都在解十万条地面接触
+    /// （100–500 ms/帧，合计约 3 秒加载期重帧）；本函数把这段压到**一帧**。
+    /// 判据与「不误睡悬空体」的理由见 `World::settle_initial`。
+    ///
+    /// **默认不调用**：只有调用方确认"场景初始已落定"时才用；落了 `drop` 高度或有初速的场景
+    /// 不该调（那些体本来就在空中）。**不取代 `presettle` 之后的正常 `step`** —— tick/时钟照常推进。
+    pub fn presettle(&mut self) -> usize {
+        self.step();
+        self.world.settle_initial()
+    }
+
     pub fn clock(&self) -> FixedClock {
         self.clock
     }

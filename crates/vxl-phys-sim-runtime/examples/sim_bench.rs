@@ -31,6 +31,7 @@ sim_bench [options]
   --spacing <m>     盒间距，默认 3.0
   --drop <m>        初始离地高度，默认 0（贴地）
   --substeps <n>    每 tick 子步数，默认跟随 RuntimeConfig；1 用于读单次宽相细分
+  --presettle       装载后预沉降（先跑一帧再把落定体置睡），压掉冷启的几十帧
   --phases          逐 tick 采分相耗时，并打印尖峰分解
   --help            打印本帮助
 ";
@@ -42,6 +43,7 @@ struct Args {
     spacing: f32,
     drop_height: f32,
     substeps: u32,
+    presettle: bool,
     phases: bool,
 }
 
@@ -91,6 +93,7 @@ fn parse_args() -> Args {
         spacing: 3.0,
         drop_height: 0.0,
         substeps: 0,
+        presettle: false,
         phases: false,
     };
     let mut it = std::env::args().skip(1);
@@ -108,6 +111,7 @@ fn parse_args() -> Args {
             "--spacing" => args.spacing = parse_value(&next_arg(&mut it, "--spacing"), "间距"),
             "--drop" => args.drop_height = parse_value(&next_arg(&mut it, "--drop"), "高度"),
             "--phases" => args.phases = true,
+            "--presettle" => args.presettle = true,
             "--substeps" => {
                 args.substeps = parse_value(&next_arg(&mut it, "--substeps"), "子步数");
                 if args.substeps == 0 {
@@ -446,6 +450,14 @@ fn run_one(n: usize, args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut runtime = Runtime::with_config(scene, cfg)?;
     let build_ms = build_start.elapsed().as_secs_f64() * 1e3;
+    if args.presettle {
+        let before = Instant::now();
+        let slept = runtime.presettle();
+        println!(
+            "  预沉降：置睡 {slept} 体，耗时 {:.1} ms",
+            before.elapsed().as_secs_f64() * 1e3
+        );
+    }
 
     let threads = runtime.world().config.threads;
     let substeps = runtime.world().config.substeps;
