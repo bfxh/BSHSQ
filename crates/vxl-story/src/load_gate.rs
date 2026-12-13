@@ -134,14 +134,14 @@ impl Damaged {
                     _ => continue,
                 };
                 if walk_path(&graph, &mut state, &path).is_err() {
-                    let _ = state.rollback(&base);
+                    let _rolled = state.rollback(&base);
                     continue;
                 }
                 moved = true;
                 break;
             }
             if !moved || state.done_count() == before {
-                let _ = state.rollback(&base);
+                let _rolled = state.rollback(&base);
                 let breaks = audit::audit(&graph, &state);
                 return Err(Damaged {
                     graph: Box::new(graph),
@@ -150,7 +150,7 @@ impl Damaged {
                 });
             }
         }
-        let _ = state.rollback(&base);
+        let _rolled = state.rollback(&base);
         let breaks = audit::audit(&graph, &state);
         Err(Damaged {
             graph: Box::new(graph),
