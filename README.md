@@ -80,17 +80,23 @@ crates/
 ├─ vxl-phys-marine      浮力采样/波浪骨架                             [骨架·M2+]
 ├─ vxl-phys-mech        齿轮/皮带/活塞/马达骨架                       [骨架·M2+]
 ├─ vxl-phys-memfind     内存子串（标量基线）
+├─ vxl-story            叙事不变量层：三值门禁 / 闭包校验 / 回滚补演      [零外部依赖]
 └─ vxl-phys-ffi         C ABI 批量接口约定
 ```
 
 > **状态标注口径（2026-10-17 实测）**：无标记 = 有实现且在树带判据；**[骨架]** = 只有参数/接口壳
 > （`mech` 34 行 / `marine` 29 / `integrate` 246 / `field` 81 / `wheeled` 92）；`[Mx]` = 计划里程碑。
 >
-> **规模**：25 个 crate，`crates/**/src` 约 **9.7 万行** Rust。最大三块是
+> **规模**：26 个 crate，`crates/**/src` 约 **9.7 万行** Rust。最大三块是
 > `narrow`（8,162）/ `gpu`（6,375）/ 门面 `vxl-phys`（6,260）。
 >
 > **模拟器分层（2026-12-13 新增）**：`vxl-phys-sim` 只放场景、固定步时钟和快照；
 > `vxl-phys-sim-runtime` 把它接到 BSHSQ `World`，不复制物理。见 [`docs/SIM-LAYER.md`](docs/SIM-LAYER.md)。
+>
+> **叙事不变量层（2026-12-14 新增）**：`vxl-story` 不做物理，管的是"剧情不许跳步、
+> 跳了能补、坏了能回滚"。门禁是三值的，只有 `Open` 放行，`Pending`/`Blocked` 都不放行；
+> 结构缺陷在构图期就拒绝。Lean 工程 `crates/vxl-story/lean` 证明了同构模型的不跳步与闭包保持。
+> 见 [`docs/STORY-GUARD.md`](docs/STORY-GUARD.md)。
 
 依赖注入：`BroadPhase` / `NarrowPhase` / `ForceField` / `StateHash` / `PhysGpuBackend`
 均为 trait，自定义实现不改核心。默认最小管线 = core+broad+narrow+solver+integrate+island。
@@ -137,12 +143,12 @@ RUSTFLAGS="--cfg loom" LOOM_MAX_PREEMPTIONS=3 cargo test -p vxl-phys-core --test
 | **静态纪律** | 「静态」×3（依赖/文档/文本）+ `棘轮门禁` | `cargo deny` + 强化 lint + 词汇禁令 + god 门棘轮（只准降） |
 | **性能** | `规模档 (10 万+10 万)` / `覆盖率` | 大场景不退化；覆盖率报告 |
 
-**本地的静态等价物**：`python -X utf8 scripts/local_gate.py`（28 道门，打印 `LOCAL_RC=0`）。
+**本地的静态等价物**：`python -X utf8 scripts/local_gate.py`（29 道门，打印 `LOCAL_RC=0`）。
 门禁脚本一律要 `python -X utf8` + `PYTHONUTF8=1`。
 
-⚠️ **它不是"全套门禁"的等价物** —— 这 28 道门**全是静态文本/结构扫描**，不编译、不跑测试、
+⚠️ **它不是"全套门禁"的等价物** —— 这 29 道门**全是静态文本/结构扫描**，不编译、不跑测试、
 不跑金样。实测过一次：往 Rust 字符串字面量里塞了嵌套双引号，代码根本编不过
-（`expected one of . ? ] or an operator`），而 28 道门**依然全绿**。
+（`expected one of . ? ] or an operator`），而 29 道门**依然全绿**。
 推之前至少再跑 `cargo fmt --all -- --check` 与
 `cargo clippy --workspace --all-targets -- -D warnings`。
 
