@@ -66,6 +66,9 @@ pub struct BvhBroadPhase {
     /// 与 K 无关的尖峰**；而 K 真正影响的是非翻转帧那部分（代理盒变化 + 真逃出自缓存盒）。
     /// 混在一起读 K 会得到"非单调"的假象（实测踩到）。
     pub last_escape_split: (usize, usize),
+    /// 诊断：**整 tick 累加**的四段耗时（µs）—— 口径见 `trait_phase::breakdown_us_tick`
+    /// （`last_breakdown_us` 是"上一子步快照"，多子步时只看得到最后一拍）。
+    pub tick_breakdown_us: (u64, u64, u64, u64),
 }
 
 impl BvhBroadPhase {
@@ -88,6 +91,7 @@ impl BvhBroadPhase {
             last_cand_kind: (0, 0, 0),
             last_query_split_us: (0, 0),
             last_escape_split: (0, 0),
+            tick_breakdown_us: (0, 0, 0, 0),
         }
     }
 
@@ -167,23 +171,28 @@ impl BvhBroadPhase {
         let skin = self.skin;
         let bodies_ref: &BodySet = bodies;
         let hfs: &[Aabb] = hf_bounds;
-        vxl_phys_core::schedule::for_each_chunk_mut(aabbs, threads, 32768, |start, _len, slot| {
-            for (k, s) in slot.iter_mut().enumerate() {
-                let i = start + k;
-                if !full && (!bodies_ref.is_dynamic_or_kinematic(i) || !bodies_ref.awake[i]) {
-                    // 纯静态体（或睡眠动体）：位置未变，沿用上帧 AABB —— ⚠️ 运动学体不在此列。
-                    continue;
+        vxl_phys_core::schedule::for_each_chunk_mut(
+            aabbs,
+            threads,
+            131_072,
+            |start, _len, slot| {
+                for (k, s) in slot.iter_mut().enumerate() {
+                    let i = start + k;
+                    if !full && (!bodies_ref.is_dynamic_or_kinematic(i) || !bodies_ref.awake[i]) {
+                        // 纯静态体（或睡眠动体）：位置未变，沿用上帧 AABB —— ⚠️ 运动学体不在此列。
+                        continue;
+                    }
+                    *s = shape_aabb(
+                        &bodies_ref.shape[i],
+                        bodies_ref.position[i],
+                        bodies_ref.rot(i),
+                        skin,
+                        hfs,
+                        provider_bounds,
+                    );
                 }
-                *s = shape_aabb(
-                    &bodies_ref.shape[i],
-                    bodies_ref.position[i],
-                    bodies_ref.rot(i),
-                    skin,
-                    hfs,
-                    provider_bounds,
-                );
-            }
-        });
+            },
+        );
     }
 
     /// 1) 代理更新（需要重建：中位分裂全量重建；否则增量只动清醒体）。
@@ -477,6 +486,12 @@ impl BroadPhase for BvhBroadPhase {
         self.pairs.sort_unstable();
         self.pairs.dedup();
         self.last_breakdown_us = (d_aabb, d_tree, d_query, vxl_phys_core::probe::us(t_sort));
+        let d_sort = self.last_breakdown_us.3;
+        // 整 tick 累加版（每子步 +=、每 tick 由 harness 调 `reset_breakdown_tick` 清零）。
+        self.tick_breakdown_us.0 += d_aabb;
+        self.tick_breakdown_us.1 += d_tree;
+        self.tick_breakdown_us.2 += d_query;
+        self.tick_breakdown_us.3 += d_sort;
         &self.pairs
     }
 
@@ -492,6 +507,14 @@ impl BroadPhase for BvhBroadPhase {
 
     fn breakdown_us(&self) -> (u64, u64, u64, u64) {
         self.last_breakdown_us
+    }
+
+    fn breakdown_us_tick(&self) -> (u64, u64, u64, u64) {
+        self.tick_breakdown_us
+    }
+
+    fn reset_breakdown_tick(&mut self) {
+        self.tick_breakdown_us = (0, 0, 0, 0);
     }
 
     fn tree_height(&self) -> u32 {

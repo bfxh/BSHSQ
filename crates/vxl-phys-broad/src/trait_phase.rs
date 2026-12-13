@@ -64,6 +64,19 @@ pub trait BroadPhase {
     /// 每 tick 清零上面的两段拆分（默认无操作；实现方按"每子步 +=、每 tick 清"口径维护）。
     fn reset_query_split(&mut self) {}
 
+    /// 诊断：**整 tick 累加**的四段耗时（µs）=(AABB, 树更新, 查询, 排序)；默认全 0。
+    ///
+    /// 与 `breakdown_us` 的区别只是在**口径**：那个是"上一子步快照"，一个 tick 有多个子步时
+    /// 只能看到最后一个 —— 尖峰若发生在首个子步就整块消失（实测踩到：宽相整段 95 ms，
+    /// 四段之和只有 1.2 ms）。本函数按"每子步 +=、每 tick 清"维护，配合
+    /// `reset_breakdown_tick()` 即可整 tick 对账。
+    fn breakdown_us_tick(&self) -> (u64, u64, u64, u64) {
+        (0, 0, 0, 0)
+    }
+
+    /// 每 tick 清零整 tick 累加的四段耗时（默认无操作）。
+    fn reset_breakdown_tick(&mut self) {}
+
     /// 诊断：重查次数按**来源**拆分 `(翻转帧全清, 非翻转帧)`；默认 `(0,0)`。
     ///
     /// 用途（issue #4）：翻转帧那部分是**物理驱动的尖峰**、与速度项边距 K 无关；
