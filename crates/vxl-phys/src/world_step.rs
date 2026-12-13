@@ -294,15 +294,19 @@ impl World {
         let t0 = vxl_phys_core::probe::start();
         if detect {
             self.broad.set_step(dt);
-            let pairs = self
-                .broad
-                .compute_pairs(
-                    &self.bodies,
-                    &self.hf_bounds,
-                    &self.provider_bounds,
-                    self.jobs.as_ref(),
-                )
-                .to_vec();
+            // **复用 `self.pairs` 的容量**（2026-12-14）：原来这里 `.to_vec()` 每 tick 新建一个
+            // 十万对量级的 Vec（≈0.8 MB），分配器在 Windows 上偶发把整个宽相段拉到 30–270 ms，
+            // 而宽相内部四段（aabb/tree/query/sort）只有约 1 ms —— 尖峰根本不在算法里。
+            // `mem::take` 拿走旧缓冲（容量保留）、`self.pairs` 置空，借用不冲突；内容与顺序
+            // 与 `.to_vec()` 逐项相同（同一份 `compute_pairs` 输出）。
+            let mut pairs = std::mem::take(&mut self.pairs);
+            pairs.clear();
+            pairs.extend_from_slice(self.broad.compute_pairs(
+                &self.bodies,
+                &self.hf_bounds,
+                &self.provider_bounds,
+                self.jobs.as_ref(),
+            ));
             self.timings.broadphase_us += vxl_phys_core::probe::us(t0);
             // 4) 窄相。
             let t0 = vxl_phys_core::probe::start();
