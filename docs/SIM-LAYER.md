@@ -43,11 +43,31 @@ vxl-phys                （BSHSQ 门面：宽相/窄相/求解/积分）
 
 ### 运行时层
 
-- `Runtime::new(scene)` 用 `PhysConfig { gravity, ..Default }` 建 `World`，逐条调用
-  `add_static` / `add_dynamic` / `add_kinematic`。
+- `Runtime::new(scene)` 使用默认 `PhysConfig`（**串行、2 子步 × 3 次速度迭代**），逐条调用
+  `add_static` / `add_dynamic` / `add_kinematic`；要并行或换真实度预设，用
+  `Runtime::with_config(scene, RuntimeConfig)`。
 - `Runtime::step()` 只调用 `World::step()` 并推进时钟；`debug_assert` 钉住两边 tick 一致。
 - `Runtime::snapshot()` 从 `BodySet` 的 SoA 直接读位置/旋转/线速度/角速度，按场景插入序输出。
 - `set_kinematic_velocity` / `set_kinematic_target` 只接受 `BodyKind::Kinematic`，非运动学体明确拒绝。
+
+### 运行时配置
+
+```rust
+use vxl_phys::Preset;
+use vxl_phys_sim_runtime::{Runtime, RuntimeConfig};
+
+let cfg = RuntimeConfig::from_preset(Preset::Balanced)
+    .with_threads(8)
+    .with_substeps(2)
+    .with_velocity_iterations(8);
+let runtime = Runtime::with_config(scene, cfg)?;
+```
+
+- `RuntimeConfig` 包装 BSHSQ 的 `PhysConfig`；`phys` 字段公开，未封装的旋钮可直接改。
+- **重力只认场景**：`config.phys.gravity` 会被 `scene.gravity()` 覆盖，避免两个真源。
+- 入口收口仍由 `World::new` 做（非法步长、迭代上限、线程上限）；构造后读
+  `runtime.world().config` 看实际生效值。
+- `Runtime::new` 保持串行默认，是为了不改变既有确定性回归的基线；并行必须显式开。
 
 ## 3. 性能边界
 
@@ -56,6 +76,19 @@ vxl-phys                （BSHSQ 门面：宽相/窄相/求解/积分）
 - **体号 O(1)**：`SimId` 稠密，`bodies: Vec<BodyId>` 直接下标；不做每 tick 哈希查找。
 - **单位在边界转换**：本层内部用 BSHSQ 的米制 `f32`；整数毫米宿主在进入 `Scene` 前转换。
   Lean 侧先证明有理数下的往返恒等，`f32` 舍入由运行时数值测试负责。
+
+### 基准
+
+`examples/sim_bench.rs` 提供 1k / 10k / 100k 体的可复现基准：
+
+```bash
+cargo run --release -p vxl-phys-sim-runtime --example sim_bench -- \
+  --bodies 1000,10000,100000 --ticks 120 --threads 8
+```
+
+场景是“静态地板 + 0.8 m 动态盒、3 m 间距”，测构造、`step`、`snapshot` 的
+p50/p99/max；它是宽相 + 地面接触的吞吐基准，不是密堆求解基准。当前只做人工基准，
+尚未把阈值挂进 CI（机器噪声与参考硬件口径未定）。
 
 ## 4. Lean 模型
 
@@ -82,4 +115,5 @@ BSHSQ 的 Rust 契约测试与金样负责；Lean 模型只锚定离散时钟、
 
 - 场景目前只覆盖静态/动态/运动学体；关节、流体、软体、体素提供者尚未进 `Scene`。
 - 运行时只支持“构造时一次性映射”；构造后新增体请直接走 `Runtime::world_mut()`。
-- 没有把 `vxl-phys-sim` 接进 `vxl-phys-cli` 或任何现有示例；它是独立实验层。
+- 没有把 `vxl-phys-sim` 接进 `vxl-phys-cli`；目前只有 runtime 内的 `sim_bench`
+  基准示例，尚无正式关卡演示。

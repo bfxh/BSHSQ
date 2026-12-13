@@ -13,7 +13,11 @@
 
 #![forbid(unsafe_code)]
 
-use vxl_phys::{BodyBuildExt, BodyId, KinematicExt, PhysConfig, World};
+mod config;
+
+pub use config::RuntimeConfig;
+
+use vxl_phys::{BodyBuildExt, BodyId, KinematicExt, World};
 use vxl_phys_sim::{
     BodyKind, BodyState, ClockError, FixedClock, Scene, SceneError, SimId, Snapshot,
 };
@@ -75,13 +79,23 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    /// 把场景一次性映射进 BSHSQ `World`。构造之后再加体请直接走 [`Self::world_mut`]。
+    /// 把场景一次性映射进 BSHSQ `World`，使用默认物理配置。
+    ///
+    /// 默认配置是 **串行**（`threads = 1`）且 **2 子步 × 3 次速度迭代**，用于确定性
+    /// 回归；要并行或换成真实度预设，用 [`Self::with_config`]。
     pub fn new(scene: Scene) -> Result<Self, RuntimeError> {
-        let config = PhysConfig {
-            gravity: scene.gravity(),
-            ..PhysConfig::default()
-        };
-        let mut world = World::new(config);
+        Self::with_config(scene, RuntimeConfig::default())
+    }
+
+    /// 用显式 [`RuntimeConfig`] 把场景映射进 BSHSQ `World`。
+    ///
+    /// `config.phys.gravity` 会被 `scene.gravity()` 覆盖：场景是重力的唯一真源。
+    /// 其余字段原样交给 `World::new`；入口收口可能钳制非法值，构造后以
+    /// `runtime.world().config` 为准。
+    pub fn with_config(scene: Scene, config: RuntimeConfig) -> Result<Self, RuntimeError> {
+        let mut phys = config.phys;
+        phys.gravity = scene.gravity();
+        let mut world = World::new(phys);
 
         let mut bodies = Vec::with_capacity(scene.len());
         for spec in scene.bodies() {
