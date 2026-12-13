@@ -61,7 +61,7 @@ impl StoryRunner {
     /// 用图与既有状态构造。
     ///
     /// **不对外**：直接塞一个未审计的状态正是“歪档跑起来”的入口，公开读档
-    /// 一律走 [`crate::load::load`]，它在放行前强制审计。
+    /// 一律走 [`crate::load_gate::load`]，它在放行前强制审计。
     pub(crate) fn with_state(graph: StoryGraph, state: StoryState) -> Self {
         Self {
             graph,

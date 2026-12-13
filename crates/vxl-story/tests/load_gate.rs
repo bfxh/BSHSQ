@@ -2,7 +2,7 @@
 //!
 //! 与 `story_guard.rs` 同一约定：测试函数返回 `Result`，不用 panic 宏。
 
-use vxl_story::load::load as load_save;
+use vxl_story::load_gate::load as load_save;
 use vxl_story::{
     all, flag, Beat, BeatId, Break, Edge, Guard, LoadError, StoryGraph, Tri, Violation,
 };
