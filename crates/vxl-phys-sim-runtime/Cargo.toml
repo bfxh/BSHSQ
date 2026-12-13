@@ -8,3 +8,4 @@ description = "vxl_phys 模拟器运行时：把后端无关场景接到 BSHSQ W
 [dependencies]
 vxl-phys = { workspace = true }
 vxl-phys-sim = { workspace = true }
+vxl-story = { workspace = true }

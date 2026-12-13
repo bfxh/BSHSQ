@@ -155,7 +155,10 @@ vxl_story::load(graph, cur, done, flags, epoch) -> Result<StoryRunner, LoadError
   完备性（`allDone_iff`），闭包展开由 Rust 的 `walk` 负责并有测试。
 - 没有接渲染、输入、对话系统；**也没有存档字节格式** —— `load` 收的是已解析成
   `cur / done / flags / epoch` 的部件，落盘与反序列化由上层负责，本层只判“这份档能不能跑”。
-- 不是物理引擎的一部分：不依赖 `vxl-phys`，也不被 `vxl-phys` 依赖。
+- 与运行时的接法是**闸不是时钟**：`vxl-phys-sim-runtime` 的 `attach_story` 会在
+  终态/歪档时冻结运动学驱动，但 `step()` 不会自动推剧情；剧情节点仍由上层推进。
+- 不是物理引擎的一部分：不依赖 `vxl-phys`，也不被 `vxl-phys` 依赖；只有
+  `vxl-phys-sim-runtime` 单向依赖本层。
 
 ## 9. 命令
 

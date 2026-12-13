@@ -50,6 +50,21 @@ vxl-phys                （BSHSQ 门面：宽相/窄相/求解/积分）
 - `Runtime::snapshot()` 从 `BodySet` 的 SoA 直接读位置/旋转/线速度/角速度，按场景插入序输出。
 - `set_kinematic_velocity` / `set_kinematic_target` 只接受 `BodyKind::Kinematic`，非运动学体明确拒绝。
 
+### 叙事接入
+
+`Runtime::attach_story(runner)` 把 `vxl_story::StoryRunner` 挂到运行时上，之后：
+
+- 每次 `set_kinematic_velocity` / `set_kinematic_target` 先过叙事闸：
+  **审计为空**（不是歪档）且**当前节点不是终态**（结局后冻结）才放行，否则返回
+  `RuntimeError::StoryDamaged(breaks)` / `RuntimeError::StoryFrozen(beat)`。
+- 自由体不受影响：`step()` 照常推进，物理不会因为剧情停下 ——
+  被卡住的是“人能推的东西”，不是求解器。
+- `advance_story(edge)` 转发叙事推进；被拒时叙事层已写日志，运行时只返回
+  `RuntimeError::StoryRejected(violation)`，状态不动。
+- 放行结果缓存在 `live` 上，只有 `attach_story` / `story_mut` / `advance_story`
+  之后重算一次审计 —— 正常路径每帧零成本，不引入每帧分配。
+- `detach_story()` 摘掉叙事层，闸恢复恒放行；`story()` / `story_mut()` 提供只读与受控写入口。
+
 ### 运行时配置
 
 ```rust
@@ -117,3 +132,5 @@ BSHSQ 的 Rust 契约测试与金样负责；Lean 模型只锚定离散时钟、
 - 运行时只支持“构造时一次性映射”；构造后新增体请直接走 `Runtime::world_mut()`。
 - 没有把 `vxl-phys-sim` 接进 `vxl-phys-cli`；目前只有 runtime 内的 `sim_bench`
   基准示例，尚无正式关卡演示。
+- 叙事接入目前是“闸”不是“时钟”：`step()` 不会自动 `advance_story`，
+  剧情节点由上层（玩家选择/触发器）推进；`vxl-story` 也没有存档字节格式。

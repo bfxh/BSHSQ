@@ -10,10 +10,15 @@
 //!
 //! 性能约束：正常路径每 tick 不分配（`Snapshot` 在构造期按体数预分配），
 //! 快照按场景插入序读取 SoA，顺序固定。
+//!
+//! 叙事接入：`attach_story` 把 `vxl_story::StoryRunner` 挂上来之后，
+//! 剧情到终态或状态被判破损时，玩家驱动（`set_kinematic_*`）会被拒绝；
+//! 自由体照常演算。见 [`Runtime::story_allows_motion`]。
 
 #![forbid(unsafe_code)]
 
 mod config;
+mod story_link;
 
 pub use config::RuntimeConfig;
 
@@ -21,6 +26,9 @@ use vxl_phys::{BodyBuildExt, BodyId, KinematicExt, World};
 use vxl_phys_sim::{
     BodyKind, BodyState, ClockError, FixedClock, Scene, SceneError, SimId, Snapshot,
 };
+use vxl_story::{BeatId, Step, StoryRunner, Violation};
+
+use story_link::StoryLink;
 
 /// 运行时构造/驱动错误。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +41,14 @@ pub enum RuntimeError {
     UnknownBody(SimId),
     /// 该体不是运动学体，不能按运动学方式驱动。
     NotKinematic(SimId),
+    /// 运行时没有接入叙事层。
+    NoStory,
+    /// 叙事状态被审计判为破损（`breaks` 条），歪档不许驱动世界。
+    StoryDamaged(usize),
+    /// 剧情已到终态，玩家驱动被冻结。
+    StoryFrozen(BeatId),
+    /// 叙事推进被拒（原因见 `vxl_story::Violation`，叙事层已记日志）。
+    StoryRejected(Violation),
 }
 
 impl From<SceneError> for RuntimeError {
@@ -54,6 +70,10 @@ impl std::fmt::Display for RuntimeError {
             Self::Clock(err) => write!(f, "clock error: {err}"),
             Self::UnknownBody(id) => write!(f, "unknown body: {id:?}"),
             Self::NotKinematic(id) => write!(f, "body is not kinematic: {id:?}"),
+            Self::NoStory => write!(f, "no story attached"),
+            Self::StoryDamaged(count) => write!(f, "story state is damaged: {count} break(s)"),
+            Self::StoryFrozen(id) => write!(f, "story is frozen at terminal beat {}", id.0),
+            Self::StoryRejected(violation) => write!(f, "story rejected the step: {violation}"),
         }
     }
 }
@@ -63,7 +83,12 @@ impl std::error::Error for RuntimeError {
         match self {
             Self::Scene(err) => Some(err),
             Self::Clock(err) => Some(err),
-            Self::UnknownBody(_) | Self::NotKinematic(_) => None,
+            Self::StoryRejected(violation) => Some(violation),
+            Self::UnknownBody(_)
+            | Self::NotKinematic(_)
+            | Self::NoStory
+            | Self::StoryDamaged(_)
+            | Self::StoryFrozen(_) => None,
         }
     }
 }
@@ -76,6 +101,7 @@ pub struct Runtime {
     /// 按 `SimId` 稠密索引；`scene.push` 保证 `0..n`。
     bodies: Vec<BodyId>,
     snapshot: Snapshot,
+    story: StoryLink,
 }
 
 impl Runtime {
@@ -119,6 +145,7 @@ impl Runtime {
             scene,
             bodies,
             snapshot,
+            story: StoryLink::empty(),
         })
     }
 
@@ -166,6 +193,36 @@ impl Runtime {
         snapshot
     }
 
+    /// 接上叙事层；此后玩家驱动要过 [`Self::story_allows_motion`] 的闸。
+    pub fn attach_story(&mut self, runner: StoryRunner) {
+        self.story.attach(runner);
+    }
+
+    /// 摘掉叙事层，驱动闸恢复恒放行。
+    pub fn detach_story(&mut self) {
+        self.story.detach();
+    }
+
+    /// 叙事层（只读）；未接入时为 `None`。
+    pub fn story(&self) -> Option<&StoryRunner> {
+        self.story.runner()
+    }
+
+    /// 叙事层（可写）。取出可变引用会让放行缓存失效，下次驱动前重算一次审计。
+    pub fn story_mut(&mut self) -> Option<&mut StoryRunner> {
+        self.story.runner_mut()
+    }
+
+    /// 推进一格叙事。被拒时叙事层已把这次拒绝写进自己的日志，这里只报错。
+    pub fn advance_story(&mut self, edge: u32) -> Result<Step, RuntimeError> {
+        self.story.advance(edge)
+    }
+
+    /// 叙事放行闸：未接入时恒 `Ok`；接入后要求审计为空且当前节点不是终态。
+    pub fn story_allows_motion(&mut self) -> Result<(), RuntimeError> {
+        self.story.ensure_live()
+    }
+
     /// 速度驱动一个运动学体；非运动学体明确拒绝。
     pub fn set_kinematic_velocity(
         &mut self,
@@ -173,6 +230,7 @@ impl Runtime {
         lin: vxl_phys::Vec3,
         ang: vxl_phys::Vec3,
     ) -> Result<(), RuntimeError> {
+        self.story.ensure_live()?;
         let body = self.body_of(id)?;
         if self.scene.bodies()[id.0 as usize].kind != BodyKind::Kinematic {
             return Err(RuntimeError::NotKinematic(id));
@@ -187,6 +245,7 @@ impl Runtime {
         id: SimId,
         target: vxl_phys::Vec3,
     ) -> Result<(), RuntimeError> {
+        self.story.ensure_live()?;
         let body = self.body_of(id)?;
         if self.scene.bodies()[id.0 as usize].kind != BodyKind::Kinematic {
             return Err(RuntimeError::NotKinematic(id));

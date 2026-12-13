@@ -30,8 +30,8 @@ members = [
     "crates/vxl-phys-sense",
     "crates/vxl-phys-cli",
     "crates/vxl-phys-sim",
-    "crates/vxl-phys-sim-runtime",
     "crates/vxl-story",
+    "crates/vxl-phys-sim-runtime",
 ]
 
 [workspace.package]
@@ -69,6 +69,8 @@ vxl-phys-cli = { version = "0.1.0", path = "crates/vxl-phys-cli" }
 vxl-phys-acoustics = { version = "0.1.0", path = "crates/vxl-phys-acoustics" }
 # 模拟器上层：场景/时钟/快照与 BSHSQ 运行时适配（不复制求解器）。
 vxl-phys-sim = { version = "0.1.0", path = "crates/vxl-phys-sim" }
+# 叙事不变量层（零依赖）：运行时用它把「剧情是否放行」挂到玩家驱动上。
+vxl-story = { version = "0.1.0", path = "crates/vxl-story" }
 
 [profile.release]
 lto = "thin"

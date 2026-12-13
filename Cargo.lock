@@ -1140,6 +1140,7 @@ version = "0.1.0"
 dependencies = [
  "vxl-phys",
  "vxl-phys-sim",
+ "vxl-story",
 ]
 
 [[package]]

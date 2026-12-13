@@ -93,6 +93,9 @@ crates/
 > **模拟器分层（2026-12-13 新增）**：`vxl-phys-sim` 只放场景、固定步时钟和快照；
 > `vxl-phys-sim-runtime` 把它接到 BSHSQ `World`，不复制物理。见 [`docs/SIM-LAYER.md`](docs/SIM-LAYER.md)。
 >
+> **叙事闸（2026-12-14 新增）**：`Runtime::attach_story` 把 `vxl-story` 挂到运动学驱动上，
+> 剧情终态或歪档时冻结玩家驱动，自由体照常演算；`step()` 不会自动推剧情。
+>
 > **叙事不变量层（2026-12-14 新增）**：`vxl-story` 不做物理，管的是"剧情不许跳步、
 > 跳了能补、坏了能回滚"。门禁是三值的，只有 `Open` 放行，`Pending`/`Blocked` 都不放行；
 > 结构缺陷在构图期就拒绝。Lean 工程 `crates/vxl-story/lean` 证明了同构模型的不跳步与闭包保持。
