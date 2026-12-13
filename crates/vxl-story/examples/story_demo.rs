@@ -75,6 +75,9 @@ fn main() {
         println!("   破损：{brk}");
     }
 
+    println!("\n== 5b. 读档门：歪档拿不到运行时 ==");
+    load_gate_demo();
+
     println!("\n== 6. 检查点 + 回滚到最近安全点 ==");
     runner.checkpoint();
     for edge in [3u32, 4] {
@@ -110,6 +113,39 @@ fn main() {
             err.detail,
             GraphCode::TerminalExit
         ),
+    }
+}
+
+/// 读档门演示：歪档被拒、补演清单、补演后放行。
+fn load_gate_demo() {
+    let graph = build();
+    let mut done = vec![false; graph.beat_count()];
+    for id in [0usize, 1, 3] {
+        done[id] = true;
+    }
+    let err = match vxl_story::load(graph, BeatId(1), done, vec![Tri::Blocked; 8], 3) {
+        Ok(_) => {
+            println!("   不应放行");
+            return;
+        }
+        Err(err) => err,
+    };
+    println!("   拒绝放行：{err}");
+    let damaged = match err.into_damaged() {
+        Some(damaged) => damaged,
+        None => {
+            println!("   形状就不对，连审计都没做");
+            return;
+        }
+    };
+    println!("   补演清单：{:?}", damaged.plan());
+    match damaged.salvage() {
+        Ok(fixed) => println!(
+            "   补演后放行：cur {:?}，epoch {}",
+            fixed.state().cur(),
+            fixed.state().epoch()
+        ),
+        Err(back) => println!("   补不动，原样退回：{back}"),
     }
 }
 

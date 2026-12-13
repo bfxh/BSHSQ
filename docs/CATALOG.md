@@ -199,7 +199,8 @@
 
 | crate | 层 | 职责 | 依赖 | 状态 |
 |---|---|---|---|---|
-| `vxl-story` | 叙事不变量层 | `StoryGraph` 构建期校验、三值门禁 `Tri`/`Guard`、`StoryState::advance`、`StoryRunner` 日志/检查点/补演、`audit` 闭包审计；Lean 证明同构模型 | 无 | ✅ 8 单测 + 12 集成测试 + Lean 零警告 |
+| `vxl-story` | 叙事不变量层 | `StoryGraph` 构建期校验、三值门禁 `Tri`/`Guard`、`StoryState::advance`、`load` 读档门（重建即审计，歪档拿不到运行时）、`StoryRunner` 日志/检查点/补演、`audit` 闭包审计；Lean 证明同构模型 | 无 | ✅ 8 单测 + 19 集成测试 + Lean 零警告 |
 
 设计口径与定理对照见 [`STORY-GUARD.md`](STORY-GUARD.md)。
-它只回答“这一步能不能走、走错了怎么办”，不接渲染、对话与存档。
+它只回答“这一步能不能走、走错了怎么办、歪档能不能跑起来”，不接渲染与对话；
+存档只收已解析的部件，字节格式由上层定。

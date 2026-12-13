@@ -10,6 +10,8 @@
 //!   门禁只有求值为 [`Tri::Open`] 才放行；`Pending` 与 `Blocked` 都不放行。
 //! - [`runner`]：运行时门面。拒绝写入日志而不是 panic；检查点可回滚；
 //!   [`repair::plan`] 给出“还差哪些节点”的补演清单。
+//! - [`load`]：读档门。重建后**强制审计**，歪档拿不到运行时，只能补演（
+//!   [`Damaged::salvage`]）或回滚；带病状态在类型上就没法继续推进。
 //!
 //! 不变量与证明：`lean/` 用 Lean 4 证明同一模型的闭包保持、单调性、
 //! “进入即前置已满足”（thus 不跳步）与终态吸收。Rust 侧由
@@ -23,6 +25,7 @@ pub mod audit;
 pub mod beat;
 pub mod graph;
 pub mod guard;
+pub mod load;
 pub mod repair;
 pub mod runner;
 pub mod state;
@@ -33,7 +36,8 @@ pub use audit::{audit, Break};
 pub use beat::{Beat, BeatId, BeatKind};
 pub use graph::{Edge, GraphCode, GraphError, StoryGraph};
 pub use guard::{all, any, done, flag, flag_blocked, not_done, Facts, Guard, Prim};
-pub use repair::{is_direct, plan};
+pub use load::{load, Damaged, LoadError};
+pub use repair::{is_direct, plan, plan_targets};
 pub use runner::{build, LogEntry, StoryRunner, MAX_CHECKPOINTS, MAX_LOG};
 pub use state::{Checkpoint, StoryState, DEFAULT_FLAGS};
 pub use tri::Tri;

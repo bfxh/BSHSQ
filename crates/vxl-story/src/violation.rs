@@ -39,6 +39,13 @@ pub enum Violation {
     CheckpointShape,
     /// 节点下标越界（重建状态时）。
     BeatOutOfRange(u32),
+    /// 状态形状与图不匹配（已完成集合的长度不等于节点数）。
+    StateShape {
+        /// 图期望的节点数。
+        expected: usize,
+        /// 实际给出的长度。
+        found: usize,
+    },
 }
 
 impl fmt::Display for Violation {
@@ -59,6 +66,12 @@ impl fmt::Display for Violation {
             Self::FlagRegress(i) => write!(f, "flag {i} cannot regress"),
             Self::CheckpointShape => write!(f, "checkpoint shape mismatch"),
             Self::BeatOutOfRange(b) => write!(f, "beat {b} out of range"),
+            Self::StateShape { expected, found } => {
+                write!(
+                    f,
+                    "state shape mismatch: graph has {expected}, save has {found}"
+                )
+            }
         }
     }
 }

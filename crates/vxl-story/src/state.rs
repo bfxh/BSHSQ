@@ -54,6 +54,11 @@ impl StoryState {
         matches!(self.done.get(id.index()), Some(true))
     }
 
+    /// 已完成节点数（补演推进的进度守卫：这一数不涨就该收手）。
+    pub fn done_count(&self) -> usize {
+        self.done.iter().filter(|slot| **slot).count()
+    }
+
     /// 标志位当前值；越界按 `Blocked`。
     pub fn flag(&self, id: u16) -> Tri {
         match self.flags.get(id as usize) {

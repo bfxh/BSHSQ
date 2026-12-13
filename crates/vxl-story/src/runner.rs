@@ -58,8 +58,11 @@ impl StoryRunner {
         Self::with_state(graph, state)
     }
 
-    /// 用图与既有状态构造（读档时用；建议先跑 [`Self::audit`]）。
-    pub fn with_state(graph: StoryGraph, state: StoryState) -> Self {
+    /// 用图与既有状态构造。
+    ///
+    /// **不对外**：直接塞一个未审计的状态正是“歪档跑起来”的入口，公开读档
+    /// 一律走 [`crate::load::load`]，它在放行前强制审计。
+    pub(crate) fn with_state(graph: StoryGraph, state: StoryState) -> Self {
         Self {
             graph,
             state,

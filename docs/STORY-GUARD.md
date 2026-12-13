@@ -17,16 +17,18 @@
 变成有日志、有检查点、有补演清单的流程**。不是加一层 if，而是把约束前置到
 图构建期与状态机入口。
 
-## 2. 四层结构
+## 2. 分层结构
 
 ```
 StoryGraph        声明式图：节点 / 边 / 前置。结构缺陷在构建期拒绝。
    ↓
 StoryState        状态机：只能沿声明边、只能进前置全完成的节点、门禁只认 pass。
    ↓
+load              读档门：重建 → 强制审计 → 放行。歪档拿不到 StoryRunner。
+   ↓
 StoryRunner       运行时门面：拒绝写日志（不 panic）、检查点回滚、补演清单。
    ↓
-Lean (VxlStory)   同一模型的定理：闭包保持 / 单调 / 不跳步 / 终态吸收 / 确定性。
+Lean (VxlStory)   同一模型的定理：闭包保持 / 单调 / 不跳步 / 终态吸收 / 读档门。
 ```
 
 Rust 与 Lean 是**同一套语义的两份实现**：Rust 负责跑，Lean 负责证。
@@ -74,7 +76,8 @@ Rust 与 Lean 是**同一套语义的两份实现**：Rust 负责跑，Lean 负�
 
 ## 5. 定理 ↔ Rust 入口对照
 
-Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean`，`lake build` 零警告。
+Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Audit.lean`，
+`lake build` 零警告。
 
 | Lean 定理 | 内容 | Rust 对应 |
 |---|---|---|
@@ -92,6 +95,11 @@ Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean`，`lake b
 | `accepted_epoch` | epoch 严格 +1 | `StoryState::epoch` |
 | `terminal_no_step` | 终态无出边则无推进 | `Violation::TerminalNoExit` |
 | `allDone_iff` / `repair_enables` / `repair_detects` | 补演判定无假阴/假阳 | `first_missing` / `repair::plan` |
+| `closed_iff_all_done` | 闭包 ⇔ 每个已完成节点前置齐 | `audit` 的 `MissingRequires` |
+| `accepted_cur_done` | 推进后当前节点必已完成 | `StoryState::advance` 置 `done[to]` |
+| `accepted_keeps_breaks` | 审计通过后推进仍通过 | `load` 放行后的 `advance` |
+| `chain_keeps_breaks` | 任意长度推进链仍通过 | 同上（多帧连跑） |
+| `initial_breaks` | 起点无前置时初始档过审 | `StoryRunner::new` |
 
 ## 6. 纠错机制（引擎侧，不是剧情侧）
 
@@ -103,21 +111,53 @@ Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean`，`lake b
   由上层按自己的演出方式补，不替玩家通关。
 - **检查点回滚**：`StoryRunner::checkpoint` / `rollback` 保存与恢复
   `cur`、`done`、`flags`、`epoch`；最多 16 个，超出丢最旧。回滚也写日志。
-- **读档审计**：`StoryState::from_parts` 只校验形状；`audit` 判定闭包破损，
-  返回 `Break::MissingRequires` 等具体项。破损时先回滚，回滚不了再按 `plan` 补演。
+- **读档强制审计**：读档只走 `load`，它在交出运行时之前审计一次；`from_parts` 仍公开，
+  但只校验形状，且 `StoryRunner::with_state` 已收成 crate 内 —— 外面拼不出“带病运行时”。详见 §7。
 - **事实不可撤销**：`set_flag` 允许 `deny/pending → pass`，但 `pass` 之后不能改回，
   防止“已经发生的事被重写”。
 
-## 7. 边界（没有证明的部分）
+## 7. 读档门：歪档连一帧都跑不起来
+
+读档只有一个入口：
+
+```rust
+vxl_story::load(graph, cur, done, flags, epoch) -> Result<StoryRunner, LoadError>
+```
+
+执行顺序是固定的，调用方没有“跳过审计”的开关：
+
+1. **形状**：`done.len()` 必须等于图的节点数，否则 `LoadError::Shape(StateShape)`，
+   连审计都不做（长度对不上意味着存档来自另一张图或已被截断）。
+2. **重建**：`StoryState::from_parts` 只做形状校验，不判闭包。
+3. **审计**：`audit` 查“起点没完成 / 当前节点没记账 / 已完成节点缺前置”。
+4. **放行**：审计为空才产出 `StoryRunner`；非空则返回 `LoadError::Damaged(Damaged)`。
+
+`Damaged` **没有** `advance`、没有 `set_flag`，只有一个只读状态和破损清单 ——
+这是用类型堵掉“带病继续跑”，不是靠调用方自觉。
+
+补演 `Damaged::salvage()` 的规矩：
+
+- 按 `plan()` 的拓扑序（`repair::plan_targets` 合并多目标、去重）挑目标；
+- 用忽略门禁的最短边路（BFS）回答“走不走得到”，**走不走得通由 `advance` 判**——
+  门禁 `pending`/`deny` 照样拒，补演不替玩家通关；
+- 每轮必须让 `done_count` 变大，否则收手（`fuel = beat_count + 1` 兜底）；
+- 补不动就 `rollback` 回读入快照并原样返回 `Damaged`，**状态一个字节不改**；
+- 补到审计全绿才经同一个 `finish` 出口交出运行时 —— 放行点只有一处。
+
+`Damaged::needs_rollback()` 用来区分两种破损：`MissingRequires` 可以向前补；
+`RootNotDone` / `CurrentNotDone` 属于“记错了”，只能回滚或重开。
+
+## 8. 边界（没有证明的部分）
 
 - Lean 证的是抽象模型：`Accepted` 关系、三值求值与补演判定；**不证** Rust 的内存布局、
   序列化、并发。Rust 侧由行为测试兜底。
 - `repair::plan` 的递归闭包没有在 Lean 里逐步建模；Lean 只证“直接前置判定”的
   完备性（`allDone_iff`），闭包展开由 Rust 的 `walk` 负责并有测试。
-- 没有接渲染、输入、对话系统，也没有做存档格式；本层只定义“能不能走”和“走错怎么办”。
+- 没有接渲染、输入、对话系统；**也没有存档字节格式** —— `load` 收的是已解析成
+  `cur / done / flags / epoch` 的部件，落盘与反序列化由上层负责，本层只判“这份档能不能跑”。
 - 不是物理引擎的一部分：不依赖 `vxl-phys`，也不被 `vxl-phys` 依赖。
 
-## 8. 命令
+## 9. 命令
 
 ```bash
 cargo test -p vxl-story

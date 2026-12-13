@@ -11,9 +11,18 @@ use crate::state::StoryState;
 ///
 /// 已完成的节点不会出现在结果里；`target` 自己未完成时排最后。
 pub fn plan(graph: &StoryGraph, state: &StoryState, target: BeatId) -> Vec<BeatId> {
+    plan_targets(graph, state, &[target])
+}
+
+/// 多个目标合并的补演清单：按拓扑序、去重，已完成的节点不会出现。
+///
+/// 读档发现多处破损时用这个一次性算齐，避免逐条补演互相插入。
+pub fn plan_targets(graph: &StoryGraph, state: &StoryState, targets: &[BeatId]) -> Vec<BeatId> {
     let mut seen = vec![false; graph.beat_count()];
     let mut out = Vec::new();
-    walk(target, graph, state, &mut seen, &mut out);
+    for target in targets {
+        walk(*target, graph, state, &mut seen, &mut out);
+    }
     out
 }
 
