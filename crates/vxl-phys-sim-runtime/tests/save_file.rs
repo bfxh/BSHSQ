@@ -1,0 +1,266 @@
+//! **存档落盘**：原子写 + 按代次从新到旧。
+//!
+//! 要钉死的五件事：
+//! 1. 提交后再读，世界逐位回来（代次也对得上）；
+//! 2. 写到一半留下的 `*.tmp` **永远不会被读**（它就是“崩在 rename 之前”的现场）；
+//! 3. 剪枝只删更旧的，刚提交的那份不会被剪掉；
+//! 4. 最新那份在盘上坏了 → 跳过它，退到上一份，`skipped` 如实为 1；
+//! 5. 最新那份是“缺前置”型歪档 → 就地补演自愈，报 `Repaired`。
+
+use vxl_phys::{Quat, Shape, Vec3};
+use vxl_phys_sim::scene::{BodyKind, Scene, SceneError};
+use vxl_phys_sim_runtime::{FileError, LoadOutcome, Runtime, SaveDir};
+use vxl_story::{build, Beat, BeatId, Edge, Guard};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// 每个用例一个独立目录：`<temp>/vxlr-store-<pid>-<tag>`。
+fn scratch(tag: &str) -> std::path::PathBuf {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-store-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn scene() -> Result<Scene, SceneError> {
+    let mut scene = Scene::new(Vec3::new(0.0, -9.81, 0.0))?;
+    scene.push(
+        BodyKind::Static,
+        Shape::Box {
+            half: Vec3::new(6.0, 0.5, 6.0),
+        },
+        Vec3::new(0.0, -0.5, 0.0),
+        Quat::IDENTITY,
+        0.0,
+    )?;
+    scene.push(
+        BodyKind::Dynamic,
+        Shape::Box {
+            half: Vec3::splat(0.25),
+        },
+        Vec3::new(0.0, 3.0, 0.0),
+        Quat::IDENTITY,
+        1000.0,
+    )?;
+    Ok(scene)
+}
+
+/// 四拍链条：序章 → 见门 → 钥匙 → 结局。
+fn long_story() -> Result<vxl_story::StoryRunner, vxl_story::GraphError> {
+    let beats = vec![
+        Beat::root("序章"),
+        Beat::normal("见门", [BeatId(0)]),
+        Beat::normal("钥匙", [BeatId(1)]),
+        Beat::terminal("结局", [BeatId(2)]),
+    ];
+    let edges = vec![
+        Edge::new(BeatId(0), BeatId(1), Guard::open()),
+        Edge::new(BeatId(1), BeatId(2), Guard::open()),
+        Edge::new(BeatId(2), BeatId(3), Guard::open()),
+    ];
+    build(beats, edges)
+}
+
+fn y(rt: &Runtime) -> f32 {
+    rt.world().bodies.position[1].y
+}
+
+#[test]
+fn commit_then_load_newest_roundtrips() -> TestResult {
+    let dir = scratch("roundtrip");
+    let store = SaveDir::open(&dir, 3)?;
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(long_story()?);
+
+    rt.step();
+    let first = rt.save_to(&store)?;
+    for _ in 0..5 {
+        rt.step();
+    }
+    let want = y(&rt);
+    let second = rt.save_to(&store)?;
+    if second <= first {
+        return Err(format!("代次没递增：{first} → {second}").into());
+    }
+    if store.entries()?.len() != 2 {
+        return Err("目录里应有两份档".into());
+    }
+
+    for _ in 0..6 {
+        rt.step();
+    }
+    let loaded = rt.load_newest(&store)?;
+    if loaded.gen != second || loaded.skipped != 0 {
+        return Err(format!(
+            "应读最新那份 {second}（跳 0），实际 {} 跳 {}",
+            loaded.gen, loaded.skipped
+        )
+        .into());
+    }
+    if loaded.outcome != LoadOutcome::Clean {
+        return Err("干净档不该报 Repaired".into());
+    }
+    if (y(&rt) - want).abs() > 1e-6 {
+        return Err(format!("读回来 y {} ≠ {want}", y(&rt)).into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 写到一半崩掉的现场：只剩 `.tmp`，读取路径必须完全看不见它。
+#[test]
+fn half_written_tmp_is_never_read() -> TestResult {
+    let dir = scratch("tmp");
+    let store = SaveDir::open(&dir, 3)?;
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(long_story()?);
+    rt.step();
+    let gen = rt.save_to(&store)?;
+    let want = y(&rt);
+
+    // 伪造一份“崩在 rename 之前”的残留：文件名比已提交的代次更新，内容是垃圾。
+    let stray = dir.join("save-0000000000000099.tmp");
+    std::fs::write(&stray, b"half a save")?;
+
+    if store.entries()?.len() != 1 {
+        return Err("*.tmp 被当成正式档数进去了".into());
+    }
+    if store.newest_gen()? != Some(gen) {
+        return Err("*.tmp 影响了“最新代次”".into());
+    }
+    for _ in 0..3 {
+        rt.step();
+    }
+    let loaded = rt.load_newest(&store)?;
+    if loaded.gen != gen || loaded.skipped != 0 {
+        return Err(format!("读到 {:?}，期望 {gen}", loaded).into());
+    }
+    if (y(&rt) - want).abs() > 1e-6 {
+        return Err("读回来的不是那份正式档".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 剪枝只删更旧的：容量 2 连提 4 份，剩下的是最新两份，且都读得出来。
+#[test]
+fn prune_keeps_newest_and_drops_older() -> TestResult {
+    let dir = scratch("prune");
+    let store = SaveDir::open(&dir, 2)?;
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(long_story()?);
+
+    let mut gens = Vec::new();
+    for _ in 0..4 {
+        rt.step();
+        gens.push(rt.save_to(&store)?);
+    }
+    let left = store.entries()?;
+    if left.len() != 2 {
+        return Err(format!("容量 2 却留下 {} 份", left.len()).into());
+    }
+    let kept: Vec<u64> = left.iter().map(|(gen, _)| *gen).collect();
+    let want = vec![gens[3], gens[2]];
+    if kept != want {
+        return Err(format!("留下的不是最新两份：{kept:?} ≠ {want:?}").into());
+    }
+    // 剪掉的旧档确实不在盘上了。
+    if std::path::Path::new(&dir.join(format!("save-{0:016}.vxlr", gens[0]))).exists() {
+        return Err("最旧那份没被剪掉".into());
+    }
+    let loaded = rt.load_newest(&store)?;
+    if loaded.gen != gens[3] || loaded.skipped != 0 {
+        return Err(format!("剪枝后读档异常：{loaded:?}").into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 盘上最新那份坏了（截断）→ 跳过它退到上一份，`skipped` 如实为 1。
+#[test]
+fn corrupt_newest_on_disk_falls_back() -> TestResult {
+    let dir = scratch("fallback");
+    let store = SaveDir::open(&dir, 3)?;
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(long_story()?);
+    rt.step();
+    let older_gen = rt.save_to(&store)?;
+    let older = y(&rt);
+    for _ in 0..4 {
+        rt.step();
+    }
+    let newest = rt.save_to(&store)?;
+
+    let path = dir.join(format!("save-{newest:016}.vxlr"));
+    let bytes = std::fs::read(&path)?;
+    let cut = bytes.len().saturating_sub(1).max(1);
+    std::fs::write(&path, &bytes[..cut])?;
+
+    for _ in 0..4 {
+        rt.step();
+    }
+    let loaded = rt.load_newest(&store)?;
+    if loaded.skipped != 1 {
+        return Err(format!("应跳过 1 份，实际 {}", loaded.skipped).into());
+    }
+    if loaded.gen != older_gen {
+        return Err(format!("应退到 {older_gen}，实际 {}", loaded.gen).into());
+    }
+    if (y(&rt) - older).abs() > 1e-6 {
+        return Err(format!("应退到上一份 y {older}，实际 {}", y(&rt)).into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 盘上最新那份是“缺前置”型歪档 → 就地补演自愈，报 `Repaired`、审计归零。
+#[test]
+fn damaged_newest_heals_on_load() -> TestResult {
+    let dir = scratch("heal");
+    let store = SaveDir::open(&dir, 3)?;
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(long_story()?);
+    rt.step();
+    rt.advance_story(0)?;
+    rt.step();
+
+    let mut bytes = rt.encode_save()?;
+    // 把头 30 字节之外的 VXLS done 位图里第 3 位（结局）点亮：前置 2 没做 ⇒ 缺前置型歪档。
+    if let Some(byte) = bytes.get_mut(30 + 38) {
+        *byte |= 1u8 << 3;
+    }
+    vxl_phys_sim_runtime::seal_save(&mut bytes)?;
+    let gen = store.commit(&bytes)?;
+
+    let tick = rt.world().tick;
+    let loaded = rt.load_newest(&store)?;
+    if loaded.gen != gen || loaded.skipped != 0 {
+        return Err(format!("应就地读这份歪档：{loaded:?}").into());
+    }
+    match loaded.outcome {
+        LoadOutcome::Repaired { beats } if beats > 0 => {}
+        other => return Err(format!("应是补演修复，实际 {other:?}").into()),
+    }
+    if rt.story().map(|s| s.audit().len()) != Some(0) {
+        return Err("补演后审计没归零".into());
+    }
+    if rt.world().tick != tick {
+        return Err("自愈读档没把帧号对齐".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 空目录：报 `Empty`，不是悄悄给个默认世界。
+#[test]
+fn empty_directory_is_reported() -> TestResult {
+    let dir = scratch("empty");
+    let store = SaveDir::open(&dir, 2)?;
+    let mut rt = Runtime::new(scene()?)?;
+    match rt.load_newest(&store) {
+        Err(FileError::Empty) => {}
+        other => return Err(format!("空目录应报 Empty，实际 {other:?}").into()),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

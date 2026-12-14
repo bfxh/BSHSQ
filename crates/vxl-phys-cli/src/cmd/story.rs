@@ -8,7 +8,7 @@
 use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene};
 use vxl_phys_sim::SimId;
-use vxl_phys_sim_runtime::{Runtime, SaveIoError};
+use vxl_phys_sim_runtime::{Runtime, SaveDir, SaveIoError};
 use vxl_story::{build, decode, encode, Beat, BeatId, Edge, Guard, StoryRunner, Tri};
 
 /// 一块地板 + 一个落体 + 一个运动学体。
@@ -179,11 +179,61 @@ fn runtime_save_round_trip(runtime: &mut Runtime) -> String {
     let cur = runtime.story().map_or(u32::MAX, |r| r.state().cur().0);
     let tamper = tamper_probe(&bytes, runtime);
     let ring = ring_probe(runtime);
+    let disk = disk_probe(runtime);
     format!(
-        "运行时存档 {} 字节（tick {tick}）：y {a} → 跑远 {b} → 读档 {c}；节点 {cur}，回滚基点 {} 份；{tamper}；{ring}\n",
+        "运行时存档 {} 字节（tick {tick}）：y {a} → 跑远 {b} → 读档 {c}；节点 {cur}，回滚基点 {} 份；{tamper}；{ring}；{disk}\n",
         bytes.len(),
         runtime.save_points()
     )
+}
+
+/// 落盘演示：原子写两份档，跑远，再从目录读最新那份 —— 世界回到写档那一刻。
+fn disk_probe(runtime: &mut Runtime) -> String {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxl-story-demo-{}", std::process::id()));
+    let store = match SaveDir::open(&dir, 2) {
+        Ok(store) => store,
+        Err(err) => return format!("落盘：开目录失败（{err}）"),
+    };
+    let first = match runtime.save_to(&store) {
+        Ok(gen) => gen,
+        Err(err) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return format!("落盘：写档失败（{err}）");
+        }
+    };
+    runtime.step();
+    let second = match runtime.save_to(&store) {
+        Ok(gen) => gen,
+        Err(err) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return format!("落盘：写档失败（{err}）");
+        }
+    };
+    let saved = runtime.snapshot().body(SimId(1)).map(|b| b.position.y);
+    for _ in 0..6 {
+        runtime.step();
+    }
+    let drifted = runtime
+        .snapshot()
+        .body(SimId(1))
+        .map_or(f32::NAN, |b| b.position.y);
+    let loaded = runtime.load_newest(&store);
+    let _ = std::fs::remove_dir_all(&dir);
+    match (loaded, saved) {
+        (Ok(load), Some(saved)) => {
+            let back = runtime
+                .snapshot()
+                .body(SimId(1))
+                .map_or(f32::NAN, |b| b.position.y);
+            format!(
+                "落盘 gen {first}→{second}，读回 {}：y {drifted:.3} → {back:.3}（存档时 {saved:.3}），跳过 {} 份",
+                load.gen, load.skipped
+            )
+        }
+        (Ok(load), None) => format!("落盘 gen {first}→{second}，读回 {}", load.gen),
+        (Err(err), _) => format!("落盘：读档失败（{err}）"),
+    }
 }
 
 /// 存档环演示：最新那份坏了，还能退到上一格 —— 坏档不等于进度全丢。

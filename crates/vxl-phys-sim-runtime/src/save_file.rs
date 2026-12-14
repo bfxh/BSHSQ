@@ -1,0 +1,259 @@
+//! **存档落盘**：`tmp` → `rename` 原子写，按代次从新到旧读。
+//!
+//! 内存里的 [`crate::SaveRing`] 只能防“档内容坏了”，防不了“写到一半断电”——
+//! 半截写入的真实来源在磁盘。这里给落盘补上同一条规矩：
+//!
+//! - **先写临时文件，`sync_all` 之后再 `rename`**：`rename` 在同一文件系统内是原子的，
+//!   所以目录里**永远不会出现半截的正式档**；崩在中间只会留下 `*.tmp`，而 `*.tmp` 不参与读取；
+//! - **代次写在文件名里**（`save-<16 位十进制>.vxlr`）：新旧不依赖 mtime，时钟乱跳/时区变化
+//!   也不会把“最新”排错；
+//! - **读完再剪枝**：提交后只保留最新 `slots` 份，剪掉的永远是更旧的，不会删掉刚写的。
+//!
+//! 边界（与 `VXLR` 校验和同理，不在 Lean 里）：`rename` 的原子性、`sync_all` 的持久性都是
+//! 操作系统语义，形式化只能重述 POSIX。这里改用行为口径钉住：写到一半的残留文件不被读取、
+//! 坏档会被跳过、刚提交的档不会被剪枝剪掉（`tests/save_file.rs`）。
+
+use std::fmt;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// 落盘失败。
+#[derive(Debug)]
+pub enum StoreError {
+    /// 文件系统出错。
+    Io(std::io::Error),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(err) => write!(f, "save store io: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<std::io::Error> for StoreError {
+    fn from(value: std::io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+fn slot_name(gen: u64) -> String {
+    format!("save-{gen:016}.vxlr")
+}
+
+fn tmp_name(gen: u64) -> String {
+    format!("save-{gen:016}.tmp")
+}
+
+/// 从文件名里取代次；不是本格式的名字一律 `None`（`*.tmp` 也走这里被忽略）。
+fn parse_gen(name: &str) -> Option<u64> {
+    let stem = name.strip_prefix("save-")?.strip_suffix(".vxlr")?;
+    if stem.len() != 16 || !stem.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    stem.parse().ok()
+}
+
+/// 一个存放 `VXLR` 的目录：原子写 + 环形剪枝。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SaveDir {
+    dir: PathBuf,
+    slots: usize,
+}
+
+impl SaveDir {
+    /// 打开（必要时创建）目录，`slots` 是最多保留几份（至少 1）。
+    pub fn open(dir: impl Into<PathBuf>, slots: usize) -> Result<Self, StoreError> {
+        let dir = dir.into();
+        fs::create_dir_all(&dir)?;
+        Ok(Self {
+            dir,
+            slots: slots.max(1),
+        })
+    }
+
+    /// 目录路径。
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// 最多保留几份。
+    pub fn slots(&self) -> usize {
+        self.slots
+    }
+
+    /// 已提交的档：`(代次, 路径)`，**从新到旧**。`*.tmp` 与陌生文件名不在其中。
+    pub fn entries(&self) -> Result<Vec<(u64, PathBuf)>, StoreError> {
+        let mut out = Vec::new();
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let text = match name.to_str() {
+                Some(text) => text,
+                None => continue,
+            };
+            if let Some(gen) = parse_gen(text) {
+                out.push((gen, entry.path()));
+            }
+        }
+        out.sort_by(|a, b| b.0.cmp(&a.0));
+        Ok(out)
+    }
+
+    /// 最新代次；空目录为 `None`。
+    pub fn newest_gen(&self) -> Result<Option<u64>, StoreError> {
+        Ok(self.entries()?.first().map(|(gen, _)| *gen))
+    }
+
+    /// **原子提交**：写 `save-<gen>.tmp` → `sync_all` → `rename` 成 `save-<gen>.vxlr`，再剪枝。
+    ///
+    /// 返回新档的代次。中途崩掉只留 `*.tmp`，正式档要么是旧的、要么是完整的新档。
+    pub fn commit(&self, bytes: &[u8]) -> Result<u64, StoreError> {
+        let next = self.newest_gen()?.map_or(0, |gen| gen + 1);
+        let tmp = self.dir.join(tmp_name(next));
+        let dst = self.dir.join(slot_name(next));
+        {
+            let mut file = fs::File::create(&tmp)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+        fs::rename(&tmp, &dst)?;
+        self.prune()?;
+        Ok(next)
+    }
+
+    /// 读出某一代次的字节。
+    pub fn read(&self, gen: u64) -> Result<Vec<u8>, StoreError> {
+        Ok(fs::read(self.dir.join(slot_name(gen)))?)
+    }
+
+    /// 只保留最新 `slots` 份，返回删掉的份数；顺手清掉失联的 `*.tmp`。
+    ///
+    /// 剪掉的永远是更旧的：`entries` 已按代次降序，`skip(slots)` 之后的才是该删的。
+    pub fn prune(&self) -> Result<usize, StoreError> {
+        let entries = self.entries()?;
+        let mut removed = 0usize;
+        for (_, path) in entries.iter().skip(self.slots) {
+            removed += remove_if_present(path)?;
+        }
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let text = match name.to_str() {
+                Some(text) => text,
+                None => continue,
+            };
+            // 残留 tmp 不参与读取，但会占盘；读路径绝不碰它。
+            if text.starts_with("save-") && text.ends_with(".tmp") {
+                removed += remove_if_present(&entry.path())?;
+            }
+        }
+        Ok(removed)
+    }
+}
+
+fn remove_if_present(path: &Path) -> Result<usize, StoreError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(1),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(err) => Err(StoreError::Io(err)),
+    }
+}
+
+/// 从目录读档的结果。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FileLoad {
+    /// 胜出的代次。
+    pub gen: u64,
+    /// 在它之前被跳过的份数（读不出来 / 校验不符 / 补不动）。
+    pub skipped: usize,
+    /// 干净放行，还是补演修过。
+    pub outcome: crate::LoadOutcome,
+}
+
+/// 落盘存档的读写失败。
+#[derive(Debug)]
+pub enum FileError {
+    /// 目录/文件系统出错。
+    Store(StoreError),
+    /// 档字节被拒（校验、结构、审计）。
+    Save(crate::SaveIoError),
+    /// 目录里一份档都没有。
+    Empty,
+}
+
+impl fmt::Display for FileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Store(err) => write!(f, "{err}"),
+            Self::Save(err) => write!(f, "{err}"),
+            Self::Empty => write!(f, "no runtime save in directory"),
+        }
+    }
+}
+
+impl std::error::Error for FileError {}
+
+impl From<StoreError> for FileError {
+    fn from(value: StoreError) -> Self {
+        Self::Store(value)
+    }
+}
+
+impl From<crate::SaveIoError> for FileError {
+    fn from(value: crate::SaveIoError) -> Self {
+        Self::Save(value)
+    }
+}
+
+impl crate::Runtime {
+    /// 把当前状态提交到目录（原子写），返回代次。没接叙事层时拒绝且不落盘。
+    pub fn save_to(&self, dir: &SaveDir) -> Result<u64, FileError> {
+        let bytes = self.encode_save()?;
+        Ok(dir.commit(&bytes)?)
+    }
+
+    /// **从目录挑最新一份能读的**：坏档跳过，缺前置型歪档就地补演。
+    ///
+    /// 与内存环同一条规矩：挑档阶段全读过、验过才落笔；一份都不行就报错，世界不动。
+    /// `skipped` 如实记下跳了几份，上层可以据此提示“最近那份坏了”。
+    pub fn load_newest(&mut self, dir: &SaveDir) -> Result<FileLoad, FileError> {
+        let entries = dir.entries()?;
+        if entries.is_empty() {
+            return Err(FileError::Empty);
+        }
+        let mut skipped = 0usize;
+        let mut last: Option<FileError> = None;
+        for (gen, path) in entries {
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    skipped += 1;
+                    last = Some(FileError::Store(StoreError::Io(err)));
+                    continue;
+                }
+            };
+            match self.decode_save_repairing(&bytes) {
+                Ok(outcome) => {
+                    return Ok(FileLoad {
+                        gen,
+                        skipped,
+                        outcome,
+                    })
+                }
+                Err(err) => {
+                    skipped += 1;
+                    last = Some(FileError::Save(err));
+                }
+            }
+        }
+        match last {
+            Some(err) => Err(err),
+            None => Err(FileError::Empty),
+        }
+    }
+}
