@@ -278,15 +278,19 @@ impl SaveDir {
 
 /// 字节被拒的档挪出槽位，返回被挪的代次。
 ///
-/// 体数不符是「别的场景的档」：它本身是好的，挪走会让那个场景也读不到，所以只跳过不动它。
+/// 两类**不挪**：
+/// - 体数不符是「别的场景的档」，它本身是好的，挪走会让那个场景也读不到；
+/// - 版本不认识是「旧版本引擎写的档」—— 旧档不是坏档，隔离它等于把玩家的老进度
+///   藏进角落；读不了就跳过，文件原样留在正式槽位里，留给将来的迁移工具。
+///
 /// 隔离失败（权限、占用）不该让还能读的档也读不到 —— 只记账，不退。
 fn quarantine_if_damaged(dir: &SaveDir, gen: u64, err: &crate::SaveIoError) -> Option<u64> {
-    if matches!(err, crate::SaveIoError::Shape { .. }) {
-        return None;
-    }
-    match dir.quarantine(gen) {
-        Ok(true) => Some(gen),
-        Ok(false) | Err(_) => None,
+    match err {
+        crate::SaveIoError::Shape { .. } | crate::SaveIoError::Version(_) => None,
+        _ => match dir.quarantine(gen) {
+            Ok(true) => Some(gen),
+            Ok(false) | Err(_) => None,
+        },
     }
 }
 

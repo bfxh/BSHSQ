@@ -426,6 +426,45 @@ fn foreign_scene_save_is_skipped_not_loaded() -> TestResult {
     Ok(())
 }
 
+/// 旧版本的档（版本号不认识）只跳过、**不隔离** —— 旧档不是坏档，别把老进度藏起来。
+#[test]
+fn older_version_save_is_skipped_but_kept_in_place() -> TestResult {
+    let dir = scratch("older-version");
+    let store = SaveDir::open(&dir, 3)?;
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(long_story()?);
+    rt.step();
+    let mine = rt.save_to(&store)?;
+    let want = y(&rt);
+
+    // 手写一份“上一版”的档：magic 与版号对，后面的载荷故意短 —— 解析止于版号。
+    let older = mine + 1;
+    let path = dir.join(format!("save-{older:016}.vxlr"));
+    let mut stub = Vec::new();
+    stub.extend_from_slice(b"VXLR");
+    stub.extend_from_slice(&1u16.to_le_bytes());
+    std::fs::write(&path, &stub)?;
+
+    for _ in 0..3 {
+        rt.step();
+    }
+    let loaded = rt.load_newest(&store)?;
+    if loaded.skipped != 1 || loaded.gen != mine {
+        return Err(format!("应跳过旧版档读到 {mine}：{loaded:?}").into());
+    }
+    if !loaded.quarantined.is_empty() {
+        return Err("旧版本档被当成坏档隔离了".into());
+    }
+    if !path.exists() {
+        return Err("旧版本档不见了".into());
+    }
+    if (y(&rt) - want).abs() > 1e-6 {
+        return Err("读回来的不是自己那一份".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
 /// 指定代次：读旧档就是旧档，不被“最新”覆盖逻辑带跑。
 #[test]
 fn load_from_reads_the_requested_generation() -> TestResult {
