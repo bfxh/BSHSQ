@@ -137,6 +137,59 @@ fn bits(rt: &Runtime) -> Vec<u32> {
     out
 }
 
+/// **读档即冷启动**：同一份档读进「热的」运行时与读进全新运行时，后续轨迹必须逐位一致。
+///
+/// 现在这条靠 `apply_parts` 顺手清 warm 表；但没有门盯着 —— 谁哪天把那一行删了，
+/// 热运行时的旧冲量就会渗进读档后的第一帧，而且只在“读档前打过架”的情况下才显形。
+/// 这里把热侧故意跑 20 帧（接触充分演化）再读档，把这条语义钉死。
+#[test]
+fn load_starts_cold_even_in_a_warm_runtime() -> TestResult {
+    use vxl_story::{build, Beat, BeatId, Edge, Guard};
+
+    let mut beats = vec![Beat::root("序章"), Beat::normal("节点", [BeatId(0)])];
+    let edges = vec![Edge::new(BeatId(0), BeatId(1), Guard::open())];
+    let story = build(beats.drain(..).collect(), edges)?;
+    let config = RuntimeConfig::new().with_threads(4);
+
+    // 存档：跑 30 帧后落一份档（这时求解器是热的）。
+    let mut author = Runtime::with_config(scene(2000)?, config.clone())?;
+    author.attach_story(story.clone());
+    for _ in 0..30 {
+        author.step();
+    }
+    let bytes = author.encode_save()?;
+
+    // 热侧：继续跑 20 帧把 warm 表养厚，再读同一份档，然后跑 20 帧。
+    let mut warm = Runtime::with_config(scene(2000)?, config.clone())?;
+    warm.attach_story(story.clone());
+    for _ in 0..50 {
+        warm.step();
+    }
+    warm.decode_save(&bytes)?;
+    for _ in 0..20 {
+        warm.step();
+    }
+
+    // 冷侧：全新运行时直接读档，跑同样 20 帧。
+    let mut cold = Runtime::with_config(scene(2000)?, config)?;
+    cold.attach_story(story);
+    cold.decode_save(&bytes)?;
+    for _ in 0..20 {
+        cold.step();
+    }
+
+    let a = bits(&warm);
+    let b = bits(&cold);
+    if a != b {
+        let at = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(0);
+        return Err(format!(
+            "热运行时读档后与冷运行时不一致，首个分歧在第 {at} 个字 —— warm 表渗进了读档路径"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// **回滚后重演**：退回去、再走同一条边、再跑同样的帧数，世界必须逐位回到同一点。
 ///
 /// 这是玩家“试错”的最小闭环：改主意就退，重来一次同样的操作不会得到另一个世界。
