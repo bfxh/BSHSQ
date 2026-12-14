@@ -1465,6 +1465,11 @@
    "max_fn_lines": 25,
    "max_type_members": 8
   },
+  "crates/vxl-phys-sim-runtime/tests/crash_recovery.rs": {
+   "file_lines": 172,
+   "max_fn_lines": 81,
+   "max_type_members": 4
+  },
   "crates/vxl-phys-sim-runtime/tests/falling_sphere.rs": {
    "file_lines": 74,
    "max_fn_lines": 23,
@@ -4253,6 +4258,10 @@
   "crates/vxl-phys-sim-runtime::SaveRing": {
    "fields": 3,
    "methods": 8
+  },
+  "crates/vxl-phys-sim-runtime::Snapshot": {
+   "fields": 4,
+   "methods": 0
   },
   "crates/vxl-phys-sim-runtime::SolveDiag": {
    "fields": 11,
