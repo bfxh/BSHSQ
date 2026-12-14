@@ -1441,12 +1441,12 @@
    "max_type_members": 7
   },
   "crates/vxl-phys-sim-runtime/src/lib.rs": {
-   "file_lines": 470,
+   "file_lines": 474,
    "max_fn_lines": 34,
    "max_type_members": 24
   },
   "crates/vxl-phys-sim-runtime/src/rewind.rs": {
-   "file_lines": 240,
+   "file_lines": 242,
    "max_fn_lines": 44,
    "max_type_members": 8
   },
@@ -1461,7 +1461,7 @@
    "max_type_members": 8
   },
   "crates/vxl-phys-sim-runtime/src/save_runtime.rs": {
-   "file_lines": 599,
+   "file_lines": 586,
    "max_fn_lines": 76,
    "max_type_members": 5
   },
@@ -1491,8 +1491,8 @@
    "max_type_members": 5
   },
   "crates/vxl-phys-sim-runtime/tests/replay_determinism.rs": {
-   "file_lines": 111,
-   "max_fn_lines": 35,
+   "file_lines": 186,
+   "max_fn_lines": 40,
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/runtime_config.rs": {
@@ -1971,9 +1971,9 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/solver_impl.rs": {
-   "file_lines": 664,
+   "file_lines": 678,
    "max_fn_lines": 87,
-   "max_type_members": 12
+   "max_type_members": 13
   },
   "crates/vxl-phys-solver/src/solver_impl/sleep.rs": {
    "file_lines": 188,
@@ -2496,9 +2496,9 @@
    "max_type_members": 8
   },
   "crates/vxl-phys/src/world_health.rs": {
-   "file_lines": 94,
+   "file_lines": 103,
    "max_fn_lines": 30,
-   "max_type_members": 4
+   "max_type_members": 5
   },
   "crates/vxl-phys/src/world_kinematic.rs": {
    "file_lines": 64,
@@ -4493,7 +4493,7 @@
   },
   "crates/vxl-phys-solver::ImpulseSolver": {
    "fields": 21,
-   "methods": 15
+   "methods": 16
   },
   "crates/vxl-phys-solver::IslandDiag": {
    "fields": 18,
@@ -4845,7 +4845,7 @@
   },
   "crates/vxl-phys::World": {
    "fields": 24,
-   "methods": 26
+   "methods": 27
   },
   "crates/vxl-story::Beat": {
    "fields": 3,

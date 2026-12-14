@@ -376,6 +376,10 @@ impl Runtime {
         let out = self.story.advance(edge);
         if out.is_ok() {
             self.push_save(save);
+            // 检查点即**冷接触边界**：warm 冲量属于推进前那条时间线，
+            // 不清掉的话「回滚→重演」会带着未来的冲量起步（逐位不一致）。
+            // 两边都在同一个冷状态下重新开始，重演才落在同一点。
+            self.world_mut().invalidate_warm_start();
         }
         out
     }

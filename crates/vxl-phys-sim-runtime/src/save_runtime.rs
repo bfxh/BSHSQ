@@ -269,10 +269,6 @@ impl<'a> Cursor<'a> {
         Ok(out)
     }
 
-    fn u8(&mut self) -> Result<u8, SaveIoError> {
-        Ok(self.take(1)?[0])
-    }
-
     fn u16(&mut self) -> Result<u16, SaveIoError> {
         let b = self.take(2)?;
         Ok(u16::from_le_bytes([b[0], b[1]]))
@@ -288,15 +284,6 @@ impl<'a> Cursor<'a> {
         let mut a = [0u8; 8];
         a.copy_from_slice(b);
         Ok(u64::from_le_bytes(a))
-    }
-
-    fn f32(&mut self) -> Result<f32, SaveIoError> {
-        let b = self.take(4)?;
-        Ok(f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    }
-
-    fn vec3(&mut self) -> Result<vxl_phys::Vec3, SaveIoError> {
-        Ok(vxl_phys::Vec3::new(self.f32()?, self.f32()?, self.f32()?))
     }
 }
 

@@ -136,8 +136,10 @@ pub(crate) fn apply_parts(
         world.bodies.torque[i] = vxl_phys::Vec3::ZERO;
     }
     world.tick = tick;
-    // 宽相必须整份重算（理由见模块文档）。
+    // 宽相必须整份重算（理由见模块文档）；warm-start 冲量也必须清 ——
+    // 那是「另一条时间线」的接触历史，留着会让重演轨迹逐位偏移。
     world.invalidate_broadphase();
+    world.invalidate_warm_start();
     Ok(tick)
 }
 

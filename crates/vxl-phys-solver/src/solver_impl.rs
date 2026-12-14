@@ -35,6 +35,20 @@ impl ImpulseSolver {
         }
     }
 
+    /// **清空 warm-start 表**：把求解器恢复到「没有任何接触历史」的冷状态。
+    ///
+    /// 回滚、读档、剧情检查点必须调用：warm 冲量属于**那一条**时间线的接触历史，
+    /// 位置回去了、冲量还停在未来，下一帧就会用未来的冲量推现在的世界 ——
+    /// 重演轨迹逐位不再一致（`tests/replay_determinism.rs` 捕到的正是这一类）。
+    /// 温度换确定性：只有存档点/读档处调用，频率极低，代价可忽略。
+    pub fn clear_warm_start(&mut self) {
+        self.warm_slots.clear();
+        self.warm_index.clear();
+        self.warm_free.clear();
+        self.warm_stamp = 0;
+        self.island_count = 0;
+    }
+
     /// 求解 + 岛级休眠。调用方顺序：积分速度 → 检测 → 本函数 → 积分位置。
     /// 唤醒语义：岛整体睡/醒（Box2D 同族）——岛内任一成员被外部唤醒（用户冲量、
     /// 新接触带入的动体）即全岛唤醒；杜绝"醒体反复唤醒睡体"。

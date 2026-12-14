@@ -47,6 +47,15 @@ impl World {
         self.broad.invalidate();
     }
 
+    /// **清空求解器的 warm-start 接触历史**（回滚 / 读档 / 剧情检查点专用）。
+    ///
+    /// 与 [`Self::invalidate_broadphase`] 成对出现：宽相重算解决「体搬回旧位置」，
+    /// warm 清空解决「旧冲量还停在未来」。少这一条，回滚后的重演会带着别的
+    /// 时间线的冲量起步 —— 位置能对上，轨迹对不上（逐位）。
+    pub fn invalidate_warm_start(&mut self) {
+        self.solver.clear_warm_start();
+    }
+
     /// **装载后预沉降**：把「有真实接触且速度近零」的动态体直接置睡，返回置睡个数。
     ///
     /// 用途：省掉逐 tick 攒 `sleep_time` 的那几十帧。十万体静态摆放场景实测要 31 tick

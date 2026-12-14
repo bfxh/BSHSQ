@@ -108,3 +108,78 @@ fn thread_count_does_not_change_the_result() -> TestResult {
     }
     Ok(())
 }
+
+/// 把世界折成逐位可比的字序列（与上面的 `run` 同一口径）。
+fn bits(rt: &Runtime) -> Vec<u32> {
+    let b = &rt.world().bodies;
+    let mut out = Vec::with_capacity(b.len() * 14);
+    for i in 0..b.len() {
+        for word in [
+            b.position[i].x,
+            b.position[i].y,
+            b.position[i].z,
+            b.linvel[i].x,
+            b.linvel[i].y,
+            b.linvel[i].z,
+        ] {
+            out.push(word.to_bits());
+        }
+        let q = b.rot(i);
+        for word in [q.x, q.y, q.z, q.w] {
+            out.push(word.to_bits());
+        }
+        let w = b.angvel(i);
+        for word in [w.x, w.y, w.z] {
+            out.push(word.to_bits());
+        }
+        out.push(u32::from(b.awake[i]));
+    }
+    out
+}
+
+/// **回滚后重演**：退回去、再走同一条边、再跑同样的帧数，世界必须逐位回到同一点。
+///
+/// 这是玩家“试错”的最小闭环：改主意就退，重来一次同样的操作不会得到另一个世界。
+/// 它同时验证三件事：回滚把睡眠位/角速度也恢复了、剧情 epoch 对齐、
+/// 物理本身确定。任何一环漏掉，这里的逐位比较都会红。
+#[test]
+fn rewind_then_replay_lands_on_the_same_bits() -> TestResult {
+    use vxl_story::{build, Beat, BeatId, Edge, Guard};
+
+    let mut beats = vec![Beat::root("序章"), Beat::normal("节点", [BeatId(0)])];
+    let edges = vec![Edge::new(BeatId(0), BeatId(1), Guard::open())];
+    let story = build(beats.drain(..).collect(), edges)?;
+
+    let config = RuntimeConfig::new().with_threads(4);
+    let mut rt = Runtime::with_config(scene(2000)?, config)?;
+    rt.attach_story(story);
+    for _ in 0..30 {
+        rt.step();
+    }
+    rt.advance_story(0)?;
+    for _ in 0..10 {
+        rt.step();
+    }
+    let want = bits(&rt);
+    let tick = rt.world().tick;
+
+    rt.rewind()?;
+    if rt.story().map(|s| s.state().cur()) != Some(BeatId(0)) {
+        return Err("回滚后剧情没回到推进前".into());
+    }
+    rt.advance_story(0)?;
+    for _ in 0..10 {
+        rt.step();
+    }
+    let got = bits(&rt);
+    if got != want {
+        let at = got.iter().zip(&want).position(|(x, y)| x != y).unwrap_or(0);
+        return Err(format!(
+            "回滚重演落在第 {at} 个字就不同了（帧号 {} vs {}）",
+            rt.world().tick,
+            tick
+        )
+        .into());
+    }
+    Ok(())
+}
