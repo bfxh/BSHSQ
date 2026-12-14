@@ -238,7 +238,11 @@ fn damaged_newest_heals_on_load() -> TestResult {
         return Err(format!("应就地读这份歪档：{loaded:?}").into());
     }
     match loaded.outcome {
-        LoadOutcome::Repaired { beats } if beats > 0 => {}
+        LoadOutcome::Repaired { repaired } if !repaired.is_empty() => {
+            if !repaired.contains(&BeatId(2)) {
+                return Err(format!("补的节点里应有钥匙(2)：{repaired:?}").into());
+            }
+        }
         other => return Err(format!("应是补演修复，实际 {other:?}").into()),
     }
     if rt.story().map(|s| s.audit().len()) != Some(0) {
@@ -260,6 +264,42 @@ fn empty_directory_is_reported() -> TestResult {
     match rt.load_newest(&store) {
         Err(FileError::Empty) => {}
         other => return Err(format!("空目录应报 Empty，实际 {other:?}").into()),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 指定代次：读旧档就是旧档，不被“最新”覆盖逻辑带跑。
+#[test]
+fn load_from_reads_the_requested_generation() -> TestResult {
+    let dir = scratch("bygen");
+    let store = SaveDir::open(&dir, 3)?;
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(long_story()?);
+
+    rt.step();
+    let old_gen = rt.save_to(&store)?;
+    let old_y = y(&rt);
+    for _ in 0..5 {
+        rt.step();
+    }
+    let new_gen = rt.save_to(&store)?;
+    let new_y = y(&rt);
+    if (new_y - old_y).abs() < 1e-6 {
+        return Err("两份档世界状态一样，测不出按代次读".into());
+    }
+
+    let loaded = rt.load_from(&store, old_gen)?;
+    if loaded.gen != old_gen || loaded.skipped != 0 {
+        return Err(format!("应按代次读 {old_gen}：{loaded:?}").into());
+    }
+    if (y(&rt) - old_y).abs() > 1e-6 {
+        return Err(format!("应读回旧档 y {old_y}，实际 {}", y(&rt)).into());
+    }
+    // 再读最新那份，两边都不串。
+    rt.load_from(&store, new_gen)?;
+    if (y(&rt) - new_y).abs() > 1e-6 {
+        return Err("读最新那份时高度不符".into());
     }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

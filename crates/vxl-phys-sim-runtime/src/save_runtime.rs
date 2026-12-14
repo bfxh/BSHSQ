@@ -125,17 +125,29 @@ impl fmt::Display for SaveIoError {
 impl std::error::Error for SaveIoError {}
 
 /// 读档结果：干净放行，还是补演修过。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum LoadOutcome {
     /// 审计一次通过，一个节点都没补。
     Clean,
-    /// 读进来是“缺前置”型歪档，向前补演 `beats` 个节点后转为健康。
+    /// 读进来是“缺前置”型歪档，向前补演后转为健康。
     ///
-    /// 上层应当如实告诉玩家“这一档跳过了一段，已补齐”，而不是当成正常读档。
+    /// 上层应当如实告诉玩家“这一档跳过了一段，已补齐 XXX”，而不是当成正常读档。
     Repaired {
-        /// 补演的节点数（按 `done_count` 增量算）。
-        beats: usize,
+        /// 补演**真正补齐**的节点（按图序），不只是计数。
+        ///
+        /// 这样提示能落到具体节点（“补上了：钥匙”），而不是一句“已修复”。
+        repaired: Vec<vxl_story::BeatId>,
     },
+}
+
+impl LoadOutcome {
+    /// 补了几拍（`Clean` 为 0）。
+    pub fn repaired_count(&self) -> usize {
+        match self {
+            Self::Clean => 0,
+            Self::Repaired { repaired } => repaired.len(),
+        }
+    }
 }
 
 impl From<RuntimeError> for SaveIoError {
@@ -259,8 +271,8 @@ impl crate::Runtime {
     /// 读档，**并且允许向前补演自愈**。
     ///
     /// 与 [`Self::decode_save`] 的差别只有一条：读进来如果是“缺前置”型歪档，
-    /// 先试着沿声明边补演到全绿（`Damaged::salvage`），补成了就继续，返回
-    /// [`LoadOutcome::Repaired`]；补不成就原样拒绝 —— 世界一个字节不动。
+    /// 先试着沿声明边补演到全绿（`Damaged::salvage`）——补成了就继续，返回
+    /// [`LoadOutcome::Repaired`]（带补了哪几个节点）；补不成就原样拒绝，世界一个字节不动。
     ///
     /// 为什么值得留这条路：读档失败等于玩家进度全丢。缺前置是最常见的歪档形态
     /// （跳了一段、少记了一拍），而且**能补**的时候补演不会替玩家通关 ——
@@ -273,12 +285,21 @@ impl crate::Runtime {
         let (runner, outcome) = match vxl_story::decode(&parsed.story) {
             Ok(runner) => (runner, LoadOutcome::Clean),
             Err(SaveError::Load(LoadError::Damaged(damaged))) => {
-                let before = damaged.state().done_count();
+                // 先记下“补之前已经做完哪些”，补完再比 —— 差集就是真正补齐的节点。
+                let n = damaged.graph().beat_count();
+                let before: Vec<bool> = (0..n)
+                    .map(|i| damaged.state().is_done(vxl_story::BeatId(i as u32)))
+                    .collect();
                 match damaged.salvage() {
                     Ok(runner) => {
-                        let after = runner.state().done_count();
-                        let beats = after.saturating_sub(before);
-                        (runner, LoadOutcome::Repaired { beats })
+                        let repaired: Vec<vxl_story::BeatId> = (0..n)
+                            .filter(|i| {
+                                !before.get(*i).copied().unwrap_or(true)
+                                    && runner.state().is_done(vxl_story::BeatId(*i as u32))
+                            })
+                            .map(|i| vxl_story::BeatId(i as u32))
+                            .collect();
+                        (runner, LoadOutcome::Repaired { repaired })
                     }
                     // 补不动：把补演退回后的破损档原样交回，世界仍然没动。
                     Err(back) => {

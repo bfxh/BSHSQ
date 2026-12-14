@@ -363,9 +363,10 @@ fn repairing_decode_heals_forward_damage() -> TestResult {
     let tick = rt.world().tick;
     let outcome = rt.decode_save_repairing(&bytes)?;
     match outcome {
-        LoadOutcome::Repaired { beats } => {
-            if beats == 0 {
-                return Err("补演了却报 0 个节点".into());
+        LoadOutcome::Repaired { repaired } => {
+            // 补的是“钥匙”(2)：它是结局缺的那个前置，补上之后审计转绿。
+            if repaired != vec![BeatId(2)] {
+                return Err(format!("补的节点不对：{repaired:?}").into());
             }
         }
         LoadOutcome::Clean => return Err("歪档不该报 Clean".into()),

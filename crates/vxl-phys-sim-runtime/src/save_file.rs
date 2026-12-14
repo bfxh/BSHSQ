@@ -165,7 +165,7 @@ fn remove_if_present(path: &Path) -> Result<usize, StoreError> {
 }
 
 /// 从目录读档的结果。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FileLoad {
     /// 胜出的代次。
     pub gen: u64,
@@ -215,6 +215,20 @@ impl crate::Runtime {
     pub fn save_to(&self, dir: &SaveDir) -> Result<u64, FileError> {
         let bytes = self.encode_save()?;
         Ok(dir.commit(&bytes)?)
+    }
+
+    /// 读出指定代次的那一份（手动档、诊断、回放都要用）。
+    ///
+    /// 与 [`Self::load_newest`] 共用同一条自愈与落笔规矩：歪档先补演，补不动就拒，世界不动。
+    /// 指定代次**不做降级** —— 要的就是这一份，坏就报错，不悄悄换成别的。
+    pub fn load_from(&mut self, dir: &SaveDir, gen: u64) -> Result<FileLoad, FileError> {
+        let bytes = dir.read(gen)?;
+        let outcome = self.decode_save_repairing(&bytes)?;
+        Ok(FileLoad {
+            gen,
+            skipped: 0,
+            outcome,
+        })
     }
 
     /// **从目录挑最新一份能读的**：坏档跳过，缺前置型歪档就地补演。
