@@ -146,6 +146,14 @@ impl Providers {
         }
     }
 
+    /// **是否存在需要逐 tick 推进的介质场**（喷溅）。它们不在 `BodySet` 里，
+    /// 所以 `World::step` 的全睡早退必须单独排除 —— 否则介质会跟着世界一起冻结。
+    pub fn has_medium(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|e| matches!(e, ProviderEntry::Splat(_)))
+    }
+
     /// **介质域推进**（每 tick 一次，域轮次的一格；D3 切片 1）：逐喷溅场 `advance`。
     /// `two_way` 关的场在 `advance` 首行布尔短路 ⇒ 未开启时零额外成本。
     pub fn advance_medium(&mut self, dt: f32) {

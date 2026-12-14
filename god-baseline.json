@@ -376,9 +376,9 @@
    "max_type_members": 3
   },
   "crates/vxl-phys-core/src/body.rs": {
-   "file_lines": 272,
+   "file_lines": 281,
    "max_fn_lines": 22,
-   "max_type_members": 23
+   "max_type_members": 24
   },
   "crates/vxl-phys-core/src/config.rs": {
    "file_lines": 385,
@@ -2426,7 +2426,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_step.rs": {
-   "file_lines": 399,
+   "file_lines": 420,
    "max_fn_lines": 88,
    "max_type_members": 6
   },
@@ -2451,7 +2451,7 @@
    "max_type_members": 5
   },
   "crates/vxl-phys/src/world_step/conversion.rs": {
-   "file_lines": 482,
+   "file_lines": 491,
    "max_fn_lines": 55,
    "max_type_members": 8
   },
@@ -2476,9 +2476,9 @@
    "max_type_members": 2
   },
   "crates/vxl-phys/src/world_step/medium.rs": {
-   "file_lines": 289,
+   "file_lines": 297,
    "max_fn_lines": 45,
-   "max_type_members": 2
+   "max_type_members": 3
   },
   "crates/vxl-phys/src/world_step/medium_sample.rs": {
    "file_lines": 36,
@@ -2808,6 +2808,11 @@
   "crates/vxl-phys/tests/friction_anisotropy_contracts.rs": {
    "file_lines": 208,
    "max_fn_lines": 40,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys/tests/idle_early_exit.rs": {
+   "file_lines": 125,
+   "max_fn_lines": 24,
    "max_type_members": 0
   },
   "crates/vxl-phys/tests/joint_break.rs": {
@@ -3413,7 +3418,7 @@
   },
   "crates/vxl-phys-core::BodySet": {
    "fields": 12,
-   "methods": 23
+   "methods": 24
   },
   "crates/vxl-phys-core::BridgeState": {
    "fields": 3,
@@ -4573,7 +4578,7 @@
   },
   "crates/vxl-phys::Providers": {
    "fields": 2,
-   "methods": 15
+   "methods": 17
   },
   "crates/vxl-phys::Reaction": {
    "fields": 0,

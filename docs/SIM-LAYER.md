@@ -173,6 +173,34 @@ cargo run --release -p vxl-phys-sim-runtime --example sim_bench -- \
 它是 **opt-in**：只适用于“场景初始已落定”的摆放型场景；落了 `drop` 高度或有初速的场景不能自动调，
 所以没放进 `with_config` 默认路径。
 
+### 全睡早退（无域、全睡时整帧跳过）
+
+预沉降把冷启压平之后，稳态还剩 **1.56 ms/tick 的纯遍历**：10 万体全部睡着、
+`islands = 0`、`manifolds = 0`，但 `fields / broad / ccd / ivel / ipos` 仍各扫一遍。
+
+`World::step()` 顶部现在有一条早退：**没有任何「醒着且会动」的体、也没有需要逐 tick
+推进的域**时，整段管线跳过，只推进 `tick`（固定步时钟契约不破）。
+
+判据（全部满足才早退）：
+
+- `BodySet::any_active()` = 存在 `awake && is_dynamic_or_kinematic` 的体。**不能只看 `awake`** ——
+  静态体恒 `awake = true`（建体时写死），地板会一直"醒着"。
+- 无流体（`fluids`）、无软体（`soft.ropes` / `soft.cloths`）、无介质场（`Providers::has_medium()`）、
+  无气动（`aero.is_none()`）、无**待处理转换**（`has_pending_conversion(tick)`）。
+  这几类都不在 `BodySet` 里，各自推进，跟着世界一起冻结就是错的 ——
+  气动那条是全量测试抓出来的：**静板受风也会有力**（`tests/aero_face_forces.rs`）；
+  转换那条也是：转换是事件级、tick 末提交，体睡着也照样要转（`tests/conversion_window.rs`）。
+- 早退命中时把 `timings` 归零（`PhaseTimings::default()`），否则基准会读到上一帧残值。
+
+| 场景（10 万体、24 线程、预沉降后） | 段和 p50 | 墙上 p50 |
+|---|---|---|
+| 早退前 | 1.56 ms | 1.87 ms |
+| 早退后 | **0 ms** | ~0.1 ms（只剩一次 O(n) 扫描，待实测确认） |
+
+恒活跃场景（任何一帧都有体在动）在第一块就短路，代价是几次判空，不进误差。
+回归门 `tests/idle_early_exit.rs`：全睡帧零耗时 + 位置一根不动 + `tick` 照常推进；
+唤醒后下一帧立刻恢复；有运动学体 / 有气动域时不早退。
+
 ## 4. Lean 模型
 
 目录：`crates/vxl-phys-sim/lean/`。本地 Lean 4.36，零外部库，直接：

@@ -85,6 +85,15 @@ impl BodySet {
         self.is_dynamic(i) || self.body_type[i] == BodyType::Kinematic
     }
 
+    /// **是否存在「醒着且会动」的体**（动态或运动学，见 [`Self::is_dynamic_or_kinematic`]）。
+    ///
+    /// 静态体恒 `awake = true`，所以不能只看 `awive` —— 地板一直"醒着"但它不动。
+    /// 用途：`World::step` 的全睡早退（没有这样的体 ⇒ 整帧管线都不会改变任何状态）。
+    /// 恒定醒着的场景第一个分块即短路，代价可忽略；全睡时扫完一遍（10 万体约 0.1 ms）。
+    pub fn any_active(&self) -> bool {
+        (0..self.len()).any(|i| self.awake[i] && self.is_dynamic_or_kinematic(i))
+    }
+
     /// 注册材质，返回材质 id。
     pub fn add_material(
         &mut self,

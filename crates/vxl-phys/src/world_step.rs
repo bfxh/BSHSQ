@@ -21,6 +21,27 @@ pub mod contact_probe;
 impl World {
     /// 推进一个固定 60Hz tick（内部按 config.substeps 细分，§4.2）。
     pub fn step(&mut self) {
+        // **全睡早退**（2026-12-14）：没有任何「醒着且会动」的体，也没有需要逐 tick 推进的
+        // 域（流体 / 软体 / 介质场 / 气动）⇒ 本帧不会改变任何状态（位置、速度、接触、睡眠计时全不变）。
+        // 只推进 tick（固定步时钟契约），整段管线跳过。
+        // 实测（Windows 24 线程、10 万体全睡、预沉降后）：段和 1.56 ms → 只剩这次扫描（~0.1 ms）。
+        // 恒活跃场景第一个分块即短路，代价可忽略；静态体恒 `awake`，所以判据不能只看 awake。
+        // ⚠️ 气动（`aero`）必须排除：**静板受风也会有力**（`tests/aero_face_forces.rs` 抓到的正是这一条），
+        //    气动域不在 `BodySet` 里，跟着世界一起冻结就是错的。
+        // ⚠️ 待处理转换必须排除：转换是事件级、tick 末提交（`tests/conversion_window.rs` 抓到），
+        //    体睡着也照样要转。
+        let idle = !self.bodies.any_active()
+            && self.fluids.is_empty()
+            && self.soft.ropes.is_empty()
+            && self.soft.cloths.is_empty()
+            && !self.providers.has_medium()
+            && self.aero.is_none()
+            && !self.providers.has_pending_conversion(self.tick);
+        if idle {
+            self.timings = PhaseTimings::default();
+            self.tick += 1;
+            return;
+        }
         let substeps = self.config.substeps.max(1);
         let dt = self.config.dt / substeps as f32;
         // **运动自适应**（见 `detect_once_per_tick` 注）：只有准静态时才敢复用流形表。

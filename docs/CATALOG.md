@@ -38,7 +38,7 @@
 
 | crate | 职责 | 关键类型/接口 | 依赖 | 状态 | 热路径 | 规模 |
 |---|---|---|---|---|---|---|
-| `vxl-phys-core` | 数学(严格 f32)/配置/材质/SoA 体数据/调度抽象/**互操作四接口** | `Vec3/Quat/Mat3/Aabb`、`BodySet`、`PhysConfig`、`interop::{CollisionProvider, ProviderColliders, MediumField, StateBridge, ConstraintElement}` | —（零依赖） | ✅ | 🔥（数学/体数据被每帧读） | 2.2k / 24 测 |
+| `vxl-phys-core` | 数学(严格 f32)/配置/材质/SoA 体数据/调度抽象/**互操作四接口** | `Vec3/Quat/Mat3/Aabb`、`BodySet`（`any_active` = 有醒着的动/运动学体，供全睡早退判据）、`PhysConfig`、`interop::{CollisionProvider, ProviderColliders, MediumField, StateBridge, ConstraintElement}` | —（零依赖） | ✅ | 🔥（数学/体数据被每帧读） | 2.2k / 24 测 |
 
 ### 管线层（rigid pipeline，每 tick 依次跑）
 
@@ -97,7 +97,7 @@
 
 | crate | 职责 | 关键件 | 状态 |
 |---|---|---|---|
-| `vxl-phys` | `World` 组装（默认管线）+ **破坏/体素 API**（`add_voxel`/`carve_sphere`/`spawn_box_debris`/`apply_impact_destruction`）+ **流体 API**（`add_fluid`/`fluids`/`fluid_pass`）+ **介质通道 `medium_pass`**（喷溅场**只阻力**＝冻结行为；**流体＝浮力+阻力**，2a 施力侧 2026-09-22，见 `tests/fluid_coupling.rs`）+ CCD | `World::{step, add_*, providers, health, settle_initial, state_hash}` | ✅ | 
+| `vxl-phys` | `World` 组装（默认管线，**顶部全睡早退**：无醒着的动/运动学体且无流体/软体/介质时整帧跳过，只推 tick）+ **破坏/体素 API**（`add_voxel`/`carve_sphere`/`spawn_box_debris`/`apply_impact_destruction`）+ **流体 API**（`add_fluid`/`fluids`/`fluid_pass`）+ **介质通道 `medium_pass`**（喷溅场**只阻力**＝冻结行为；**流体＝浮力+阻力**，2a 施力侧 2026-09-22，见 `tests/fluid_coupling.rs`）+ CCD | `World::{step, add_*, providers, health, settle_initial, state_hash}` | ✅ | 
 
 ### 感官输出层（输出侧；不改物理）
 
