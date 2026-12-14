@@ -1480,6 +1480,11 @@
    "max_fn_lines": 24,
    "max_type_members": 0
   },
+  "crates/vxl-phys-sim-runtime/tests/property_walk.rs": {
+   "file_lines": 215,
+   "max_fn_lines": 76,
+   "max_type_members": 5
+  },
   "crates/vxl-phys-sim-runtime/tests/runtime_config.rs": {
    "file_lines": 56,
    "max_fn_lines": 26,
@@ -4240,6 +4245,10 @@
    "fields": 10,
    "methods": 0
   },
+  "crates/vxl-phys-sim-runtime::Cover": {
+   "fields": 5,
+   "methods": 0
+  },
   "crates/vxl-phys-sim-runtime::Cursor": {
    "fields": 2,
    "methods": 0
@@ -4268,6 +4277,10 @@
    "fields": 7,
    "methods": 3
   },
+  "crates/vxl-phys-sim-runtime::Rng": {
+   "fields": 0,
+   "methods": 4
+  },
   "crates/vxl-phys-sim-runtime::Runtime": {
    "fields": 10,
    "methods": 28
@@ -4287,6 +4300,10 @@
   "crates/vxl-phys-sim-runtime::SaveRing": {
    "fields": 3,
    "methods": 8
+  },
+  "crates/vxl-phys-sim-runtime::Snap": {
+   "fields": 5,
+   "methods": 0
   },
   "crates/vxl-phys-sim-runtime::Snapshot": {
    "fields": 4,
