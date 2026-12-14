@@ -2996,7 +2996,7 @@
    "max_type_members": 0
   },
   "crates/vxl-story/src/load_gate.rs": {
-   "file_lines": 290,
+   "file_lines": 308,
    "max_fn_lines": 54,
    "max_type_members": 7
   },
@@ -3031,13 +3031,13 @@
    "max_type_members": 3
   },
   "crates/vxl-story/tests/load_gate.rs": {
-   "file_lines": 153,
-   "max_fn_lines": 22,
+   "file_lines": 156,
+   "max_fn_lines": 23,
    "max_type_members": 0
   },
   "crates/vxl-story/tests/save_bytes.rs": {
-   "file_lines": 152,
-   "max_fn_lines": 26,
+   "file_lines": 156,
+   "max_fn_lines": 30,
    "max_type_members": 0
   },
   "crates/vxl-story/tests/story_guard.rs": {

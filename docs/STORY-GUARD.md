@@ -144,10 +144,10 @@ vxl_story::load(graph, cur, done, flags, epoch) -> Result<StoryRunner, LoadError
 - 补不动就 `rollback` 回读入快照并原样返回 `Damaged`，**状态一个字节不改**；
 - 补到审计全绿才经同一个 `finish` 出口交出运行时 —— 放行点只有一处。
 
-`Damaged::needs_rollback()` 用来区分两种破损：`MissingRequires` 可以向前补；
-`RootNotDone` / `CurrentNotDone` 属于“记错了”，只能回滚或重开。**注意它只判破损的种类，
-不判“补演路是否真的存在”**：抹掉一个已在 `cur` 之前的节点，破损是 `MissingRequires` 型但
-向前无路可走 —— 所以正确用法是**先试 `salvage()`，它失败再回滚**，别只看 `needs_rollback()`。
+`Damaged::needs_rollback()` 判的是**能不能补，不是破损叫什么名字**：`RootNotDone` /
+`CurrentNotDone` 属于“记错了”，直接判回滚；全是 `MissingRequires` 时还要用 BFS 确认
+**从当前节点真能走到每个补演目标** —— 抹掉一个已在 `cur` 之前的节点就是“清单非空但路不存在”，
+同样判回滚。`plan()` 只用来展示“缺什么”，不代表“补得回来”。
 
 ### 7.1 字节格式：`save::encode` / `save::decode`
 

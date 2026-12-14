@@ -90,13 +90,31 @@ impl Damaged {
         repair::plan_targets(&self.graph, &self.state, &targets)
     }
 
-    /// 是否存在“向前补演也修不了”的破损（起点或当前节点没记账）。
+    /// 是否存在“向前补演也修不了”的破损 —— **判的是能不能补，不是破损叫什么名字**。
+    ///
+    /// 两条都要看：
+    /// - 破损不是 `MissingRequires`（起点/当前节点没记账）⇒ 补演无从下手；
+    /// - 就算是缺前置型，从当前节点也必须**真能走到**每个补演目标。抹掉一个已经
+    ///   在 `cur` 之前的节点就是“清单非空但路不存在”，补演只会原地打转。
     ///
     /// 为真时上层该走回滚/重开，而不是把补演清单甩给演出层。
+    /// （`plan()` 仍可用于展示“缺什么”，但它不代表“补得回来”。）
     pub fn needs_rollback(&self) -> bool {
-        self.breaks
+        if self.breaks.is_empty() {
+            return false;
+        }
+        if self
+            .breaks
             .iter()
             .any(|brk| !matches!(brk, Break::MissingRequires { .. }))
+        {
+            return true;
+        }
+        let targets = self.forward_targets();
+        targets.is_empty()
+            || targets
+                .iter()
+                .any(|goal| route(&self.graph, self.state.cur(), *goal).is_none())
     }
 
     /// 沿声明边向前补演，补到审计全绿才交出运行时。

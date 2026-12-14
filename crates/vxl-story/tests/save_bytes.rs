@@ -136,6 +136,10 @@ fn erased_middle_bit_survives_no_runner_even_after_salvage() -> TestResult {
     if damaged.breaks().is_empty() {
         return Err("damaged payload has no breaks".into());
     }
+    // 已过的节点补不回来 ⇒ 这就是回滚档，别把清单甩给演出层。
+    if !damaged.needs_rollback() {
+        return Err("erased past beat should demand rollback".into());
+    }
     let before = damaged.state().epoch();
     // 补不动时必须**原样退回**：状态一个字节不改，不能半补。
     let Err(back) = damaged.salvage() else {

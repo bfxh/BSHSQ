@@ -75,6 +75,8 @@ fn salvage_repairs_forward() -> TestResult {
         .err()
         .ok_or("expected damaged save")?;
     let damaged = err.into_damaged().ok_or("expected damaged payload")?;
+    // cur=1 还在目标前面，路走得通 ⇒ 不是回滚档。
+    assert!(!damaged.needs_rollback());
     let runner = damaged.salvage()?;
     assert!(runner.audit().is_empty());
     assert!(runner.state().is_done(BeatId(2)));
@@ -92,8 +94,9 @@ fn salvage_refuses_unreachable_break() -> TestResult {
         .err()
         .ok_or("expected damaged save")?;
     let damaged = err.into_damaged().ok_or("expected damaged payload")?;
-    assert!(!damaged.needs_rollback());
+    // 清单还是能列（缺 2、3），但**路不存在** ⇒ 这就是“补不动”，必须回滚。
     assert_eq!(damaged.plan(), vec![BeatId(2), BeatId(3)]);
+    assert!(damaged.needs_rollback());
     let back = match damaged.salvage() {
         Ok(_) => return Err("salvage should refuse an unreachable break".into()),
         Err(back) => back,
