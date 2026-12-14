@@ -1,0 +1,110 @@
+//! **重放一致性**：同一份场景、同一份配置，跑两遍必须逐位相同。
+//!
+//! 这条不变量是“退回去再演一遍”的地基：玩家回滚后世界要能重演出同一条轨迹，
+//! 否则回滚等于换了个平行世界。它比“看起来差不多”严格 —— 比的是每一位。
+//!
+//! 也顺带量一下**线程数**的影响：并行求解的归约顺序若与线程数相关，跨配置就不该
+//! 承诺逐位一致；这条边界要显式钉住，不能让上层以为“换机器也一样”。
+
+use vxl_phys::{Quat, Shape, Vec3};
+use vxl_phys_sim::scene::{BodyKind, Scene, SceneError};
+use vxl_phys_sim_runtime::{Runtime, RuntimeConfig};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const TICKS: usize = 90;
+
+fn scene(n: usize) -> Result<Scene, SceneError> {
+    let mut scene = Scene::new(Vec3::new(0.0, -9.81, 0.0))?;
+    let side = (n as f64).sqrt().ceil() as usize;
+    let span = side.saturating_sub(1) as f32 * 1.6;
+    scene.push(
+        BodyKind::Static,
+        Shape::Box {
+            half: Vec3::new(span * 0.5 + 4.0, 0.5, span * 0.5 + 4.0),
+        },
+        Vec3::new(0.0, -0.5, 0.0),
+        Quat::IDENTITY,
+        0.0,
+    )?;
+    let origin = -span * 0.5;
+    for i in 0..n {
+        let x = origin + (i % side) as f32 * 1.6;
+        let z = origin + ((i / side) % side) as f32 * 1.6;
+        scene.push(
+            BodyKind::Dynamic,
+            Shape::Box {
+                half: Vec3::splat(0.4),
+            },
+            Vec3::new(x, 1.2, z),
+            Quat::IDENTITY,
+            1.0,
+        )?;
+    }
+    Ok(scene)
+}
+
+fn run(threads: usize) -> Result<Vec<u32>, Box<dyn std::error::Error>> {
+    let config = RuntimeConfig::new().with_threads(threads);
+    let mut rt = Runtime::with_config(scene(2000)?, config)?;
+    if threads > 1 && rt.world().config.threads < 2 {
+        return Err("并行度被钳成串行，这条用例测不到跨线程".into());
+    }
+    for _ in 0..TICKS {
+        rt.step();
+    }
+    // 逐位比较：把每个体的每个字段都折成 u32（-0.0 与 0.0 在这里不相等，正是要的）。
+    let b = &rt.world().bodies;
+    let mut out = Vec::with_capacity(b.len() * 14);
+    for i in 0..b.len() {
+        for word in [
+            b.position[i].x,
+            b.position[i].y,
+            b.position[i].z,
+            b.linvel[i].x,
+            b.linvel[i].y,
+            b.linvel[i].z,
+        ] {
+            out.push(word.to_bits());
+        }
+        let q = b.rot(i);
+        for word in [q.x, q.y, q.z, q.w] {
+            out.push(word.to_bits());
+        }
+        let w = b.angvel(i);
+        for word in [w.x, w.y, w.z] {
+            out.push(word.to_bits());
+        }
+        out.push(u32::from(b.awake[i]));
+    }
+    Ok(out)
+}
+
+#[test]
+fn same_config_replay_is_bitwise_identical() -> TestResult {
+    let a = run(1)?;
+    let b = run(1)?;
+    if a != b {
+        let at = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(0);
+        return Err(format!("同配置两遍不一致，首个分歧在第 {at} 个字").into());
+    }
+    Ok(())
+}
+
+#[test]
+fn thread_count_does_not_change_the_result() -> TestResult {
+    let serial = run(1)?;
+    let parallel = run(4)?;
+    if serial != parallel {
+        let at = serial
+            .iter()
+            .zip(&parallel)
+            .position(|(x, y)| x != y)
+            .unwrap_or(0);
+        return Err(format!(
+            "1 线程与 4 线程结果不同，首个分歧在第 {at} 个字 —— 并行归约顺序进了物理"
+        )
+        .into());
+    }
+    Ok(())
+}

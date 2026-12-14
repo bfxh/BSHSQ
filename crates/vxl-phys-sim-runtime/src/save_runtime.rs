@@ -568,19 +568,31 @@ fn parse(bytes: &[u8]) -> Result<Parsed, SaveIoError> {
 }
 
 /// 读一条体记录。
+///
+/// 一次取满 57 字节再切片：按字段逐个 `cur.f32()` 是每条记录 15 次游标调用
+/// 与边界检查，10 万体 × 4 份就是 600 万次 —— 解码成本的大头不在拷贝，在这里。
 fn read_pose(cur: &mut Cursor<'_>) -> Result<BodyPose, SaveIoError> {
-    let position = cur.vec3()?;
-    let rotation = vxl_phys::Quat::new(cur.f32()?, cur.f32()?, cur.f32()?, cur.f32()?);
-    let linvel = cur.vec3()?;
-    let angvel = cur.vec3()?;
-    let awake = cur.u8()? != 0;
-    let sleep_timer = cur.f32()?;
+    let rec = cur.take(BODY_BYTES)?;
     Ok(BodyPose {
-        position,
-        rotation,
-        linvel,
-        angvel,
-        awake,
-        sleep_timer,
+        position: vxl_phys::Vec3::new(f32_at(rec, 0), f32_at(rec, 4), f32_at(rec, 8)),
+        rotation: vxl_phys::Quat::new(
+            f32_at(rec, 12),
+            f32_at(rec, 16),
+            f32_at(rec, 20),
+            f32_at(rec, 24),
+        ),
+        linvel: vxl_phys::Vec3::new(f32_at(rec, 28), f32_at(rec, 32), f32_at(rec, 36)),
+        angvel: vxl_phys::Vec3::new(f32_at(rec, 40), f32_at(rec, 44), f32_at(rec, 48)),
+        awake: rec[52] != 0,
+        sleep_timer: f32_at(rec, 53),
     })
+}
+
+/// 从 57 字节记录里取一个小端 f32（`rec` 已由 [`Cursor::take`] 保证长度）。
+fn f32_at(rec: &[u8], at: usize) -> f32 {
+    let mut word = [0u8; 4];
+    if let Some(slot) = rec.get(at..at + 4) {
+        word.copy_from_slice(slot);
+    }
+    f32::from_le_bytes(word)
 }

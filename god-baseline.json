@@ -1461,7 +1461,7 @@
    "max_type_members": 8
   },
   "crates/vxl-phys-sim-runtime/src/save_runtime.rs": {
-   "file_lines": 587,
+   "file_lines": 599,
    "max_fn_lines": 76,
    "max_type_members": 5
   },
@@ -1489,6 +1489,11 @@
    "file_lines": 229,
    "max_fn_lines": 23,
    "max_type_members": 5
+  },
+  "crates/vxl-phys-sim-runtime/tests/replay_determinism.rs": {
+   "file_lines": 111,
+   "max_fn_lines": 35,
+   "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/runtime_config.rs": {
    "file_lines": 56,
