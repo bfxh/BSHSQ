@@ -24,7 +24,7 @@
   "crates/vxl-phys-sim-runtime/src/save_runtime.rs": 1,
   "crates/vxl-phys-sim-runtime/tests/crash_recovery.rs": 1,
   "crates/vxl-phys-sim-runtime/tests/runtime_save.rs": 1,
-  "crates/vxl-phys-sim-runtime/tests/save_file.rs": 3,
+  "crates/vxl-phys-sim-runtime/tests/save_file.rs": 4,
   "crates/vxl-phys-sim-runtime/tests/story_rewind.rs": 2,
   "crates/vxl-phys-soft/src/cloth/ext/selfcollide.rs": 1,
   "crates/vxl-phys-soft/src/rigid.rs": 2,

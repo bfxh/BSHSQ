@@ -136,6 +136,10 @@ Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Reach.
   但只校验形状，且 `StoryRunner::with_state` 已收成 crate 内 —— 外面拼不出“带病运行时”。详见 §7。
 - **事实不可撤销**：`set_flag` 允许 `deny/pending → pass`，但 `pass` 之后不能改回，
   防止“已经发生的事被重写”。
+- **闸的成本（实测，`examples/gate_cost.rs`）**：`step_gated` 每帧全量审计、故意不缓存，
+  链式图 16 / 256 / 4096 拍各 2000 次（release）：0.008 / 0.134 / 0.959 µs 一次，
+  4096 拍也只占 60 Hz 一帧的 0.0058%。所以“为了性能加缓存”没有收益，
+  反而会引入“缓存的健康”这种可能过期的判断 —— 这一项按天花板定死：**不缓存**。
 
 ## 7. 读档门：歪档连一帧都跑不起来
 
@@ -301,10 +305,12 @@ bodies body_count × 57           （pos 12 | rot 16 | linvel 12 | angvel 12 | a
 边界：`rename` 的原子性、`sync_all` 的持久性都是操作系统语义，Lean 只能重述 POSIX ——
 与校验和同理，这里改用行为口径：写到一半的残留不被读取、坏档被跳过、刚提交的档不被剪掉。
 
-回归门 `tests/save_file.rs`（7 条）：提交后读回逐位一致且代次递增；伪造 `*.tmp` 后
+回归门 `tests/save_file.rs`（8 条）：提交后读回逐位一致且代次递增；伪造 `*.tmp` 后
 `entries`/`newest_gen`/`load_newest` 全都不受影响；容量 2 连提 4 份 → 只剩最新两份且旧档真的不在盘上；
 最新那份截断 → 跳 1 份退到上一份；最新那份缺前置 → `Repaired` 且审计归零、帧号对齐；
-空目录 → `Empty`；`load_from` 按代次读旧档/新档都不串。
+空目录 → `Empty`；`load_from` 按代次读旧档/新档都不串；同一目录混进**别的场景**的档（体数不同，
+换关卡后老档还留在原地）→ `load_newest` 跳过它退到自己的档，点名 `load_from` 按体数报 `Shape`
+且世界一个字节不动。
 
 **崩溃恢复的端到端验收** `tests/crash_recovery.rs`：会话 ① 存三份档并记下第二份的现场；
 会话 ② 把最新那份截成半截、再留一个 `*.tmp`，用**全新运行时**从目录恢复 —— 必须落在第二份上

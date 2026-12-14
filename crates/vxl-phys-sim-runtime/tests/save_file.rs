@@ -9,7 +9,7 @@
 
 use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene, SceneError};
-use vxl_phys_sim_runtime::{FileError, LoadOutcome, Runtime, SaveDir};
+use vxl_phys_sim_runtime::{FileError, LoadOutcome, Runtime, SaveDir, SaveIoError};
 use vxl_story::{build, Beat, BeatId, Edge, Guard};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -264,6 +264,66 @@ fn empty_directory_is_reported() -> TestResult {
     match rt.load_newest(&store) {
         Err(FileError::Empty) => {}
         other => return Err(format!("空目录应报 Empty，实际 {other:?}").into()),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 同一目录混进别的场景的档（换关卡后老档还留在原地）：跳过它，绝不把别人的世界读进来。
+#[test]
+fn foreign_scene_save_is_skipped_not_loaded() -> TestResult {
+    let dir = scratch("foreign");
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(long_story()?);
+    rt.step();
+    let mine = rt.save_to(&store)?;
+    let want = y(&rt);
+
+    // 一个体的场景往同一目录写一份更新的档。
+    let mut one = Scene::new(Vec3::new(0.0, -9.81, 0.0))?;
+    one.push(
+        BodyKind::Static,
+        Shape::Box {
+            half: Vec3::splat(1.0),
+        },
+        Vec3::ZERO,
+        Quat::IDENTITY,
+        0.0,
+    )?;
+    let mut other = Runtime::new(one)?;
+    other.attach_story(long_story()?);
+    other.step();
+    let foreign = other.save_to(&store)?;
+    if foreign <= mine {
+        return Err("代次没递增".into());
+    }
+
+    for _ in 0..3 {
+        rt.step();
+    }
+    let loaded = rt.load_newest(&store)?;
+    if loaded.skipped != 1 {
+        return Err(format!("应跳过 1 份跨场景档，实际 {}", loaded.skipped).into());
+    }
+    if loaded.gen != mine {
+        return Err(format!("应退到自己的 {mine}，实际 {}", loaded.gen).into());
+    }
+    if (y(&rt) - want).abs() > 1e-6 {
+        return Err("读回来的不是自己场景的档".into());
+    }
+
+    // 明确点它读：必须按体数拒，且世界一个字节不动。
+    let tick = rt.world().tick;
+    let pos = y(&rt);
+    let n = rt.world().bodies.len();
+    match rt.load_from(&store, foreign) {
+        Err(FileError::Save(SaveIoError::Shape { expected: 1, found })) if found == n => {}
+        other => return Err(format!("跨场景档应报 Shape，实际 {other:?}").into()),
+    }
+    if rt.world().tick != tick || (y(&rt) - pos).abs() > 0.0 {
+        return Err("被拒的跨场景读档动了世界".into());
     }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
