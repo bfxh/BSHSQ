@@ -76,8 +76,8 @@ Rust 与 Lean 是**同一套语义的两份实现**：Rust 负责跑，Lean 负�
 
 ## 5. 定理 ↔ Rust 入口对照
 
-Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Audit.lean`，
-`lake build` 零警告。
+Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Audit.lean` / `Runtime.lean`，
+`lake build` 零警告、**零 `sorry`**。
 
 | Lean 定理 | 内容 | Rust 对应 |
 |---|---|---|
@@ -100,6 +100,11 @@ Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Audit.
 | `accepted_keeps_breaks` | 审计通过后推进仍通过 | `load` 放行后的 `advance` |
 | `chain_keeps_breaks` | 任意长度推进链仍通过 | 同上（多帧连跑） |
 | `initial_breaks` | 起点无前置时初始档过审 | `StoryRunner::new` |
+| `gated_keeps_breaks` | 过了闸的 tick 不让世界变脏 | `Runtime::step_gated` 的健康分支 |
+| `gated_from_damaged_stays` | 审计破损时闸只能原地不动 | `step_gated` 返回 `StoryDamaged`、不调 `step` |
+| `gated_chain_from_damaged_stays` | 破损之后任意长链都停在原地 | 歪档连一帧都跑不起来 |
+| `checkpointed_sound` | 自动留底的每一份都过审 | `StoryRunner::advance` 前自动 `checkpoint` |
+| `restore_keeps_breaks` | 回滚到健康快照后仍健康 | `StoryRunner::rollback` |
 
 ## 6. 纠错机制（引擎侧，不是剧情侧）
 
