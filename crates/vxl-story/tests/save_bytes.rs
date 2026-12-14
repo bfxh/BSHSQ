@@ -2,8 +2,8 @@
 //! **抹掉一个 done 位就产不出运行时**（这才是"歪档跑不起来"的字节级证据）。
 //!
 //! 偏移是格式的一部分（见 `save` 模块文档），所以这里直接按头长算：
-//! magic 4 + version 2 + flags_len 4 + beat 4 + edge 4 + root 4 + cur 4 + epoch 8 = 34，
-//! done 位图从第 34 字节起。
+//! magic 4 + version 2 + flags_len 4 + beat 4 + edge 4 + root 4 + cur 4 + epoch 8 + cps_len 4 = 38，
+//! done 位图从第 38 字节起。
 
 use vxl_story::{
     all, build, decode, encode, flag, Beat, BeatId, Edge, Guard, LoadError, SaveError, StoryRunner,
@@ -12,7 +12,7 @@ use vxl_story::{
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const BITMAP_AT: usize = 34;
+const BITMAP_AT: usize = 38;
 
 fn demo() -> Result<StoryRunner, Box<dyn std::error::Error>> {
     let beats = vec![
@@ -59,6 +59,38 @@ fn roundtrip_preserves_state_and_still_advances() -> TestResult {
     loaded.advance(2)?;
     if loaded.state().cur() != BeatId(3) {
         return Err("loaded runner cannot advance".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn roundtrip_keeps_rollback_depth() -> TestResult {
+    let mut runner = demo()?;
+    let bytes = encode(&runner);
+    let mut loaded = decode(&bytes)?;
+    let depth = runner.checkpoints().len();
+    if loaded.checkpoints().len() != depth {
+        return Err(format!(
+            "checkpoint stack lost: {depth} -> {}",
+            loaded.checkpoints().len()
+        )
+        .into());
+    }
+    if depth < 2 {
+        return Err("fixture should have at least two checkpoints".into());
+    }
+    // 读档后回滚能力还在：退一格到「见门」，再退一格回起点。
+    loaded.rollback()?;
+    if loaded.state().cur() != BeatId(1) {
+        return Err(format!("loaded rollback landed on {}", loaded.state().cur().0).into());
+    }
+    loaded.rollback()?;
+    if loaded.state().cur() != BeatId(0) {
+        return Err(format!(
+            "second loaded rollback landed on {}",
+            loaded.state().cur().0
+        )
+        .into());
     }
     Ok(())
 }

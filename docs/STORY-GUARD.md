@@ -163,14 +163,16 @@ vxl_story::load(graph, cur, done, flags, epoch) -> Result<StoryRunner, LoadError
 在字节这一层同样成立：形状坏给 `SaveError::Load(Shape)`，审出破损给
 `SaveError::Load(Damaged)`，后者照样拿不到 `StoryRunner`。
 
-- 头部：`magic 4 | version u16 | flags_len u32 | beat_count u32 | edge_count u32 | root u32 | cur u32 | epoch u64`（34 字节，`done` 位图从第 34 字节起）；
+- 头部：`magic 4 | version u16（=2） | flags_len u32 | beat_count u32 | edge_count u32 | root u32 | cur u32 | epoch u64 | cps_len u32`（38 字节，`done` 位图从第 38 字节起）；
 - 状态：`done` 位图 `ceil(beat_count/8)` + 每标志一字节（`0 Blocked / 1 Pending / 2 Open`）；
+- **检查点栈**：`cps_len ≤ MAX_CHECKPOINTS(16)`，每份 `cur u32 | epoch u64 | done 位图 | 标志字节` —— **读档后回滚深度不归零**，`rollback()`/`rollback_to()` 照常可用；
 - 图：逐节点 `name u16+utf8 | kind u8 | requires u16+u32×n`；逐边 `from/to u32 | all u16+prim×n | any u16+(group u16+prim×n)×n`；`prim` = `tag u8 + (flag u16 | beat u32)`；
 - 头部里的 `root` 与重建出的图比对，不一致按 `Corrupt` 拒（防“图换了、档还对”）。
 
-回归门 `tests/save_bytes.rs`：干净档逐位还原且**读回后还能继续推进**；截断 → `Short`、
-改魔数 → `Magic`、改版本 → `Version`；**抹掉起点 done 位 → 产不出运行时**（`Damaged` +
-`needs_rollback`）；抹掉已过节点的位 → 补演无路，`salvage` 必须原样退回、状态一个字节不改。
+回归门 `tests/save_bytes.rs`：干净档逐位还原且**读回后还能继续推进**；**读档后回滚深度仍在**
+（退一格、再退一格回到起点）；截断 → `Short`、改魔数 → `Magic`、改版本 → `Version`；
+**抹掉起点 done 位 → 产不出运行时**（`Damaged` + `needs_rollback`）；抹掉已过节点的位 →
+补演无路，`salvage` 必须原样退回、状态一个字节不改。
 
 ## 8. 边界（没有证明的部分）
 

@@ -207,4 +207,14 @@ impl Checkpoint {
     pub fn flags(&self) -> &[Tri] {
         &self.flags
     }
+
+    /// 读档重建用：形状由调用方（`save`）按图校验过；这里只装填，不做判定。
+    pub(crate) fn from_parts(cur: BeatId, done: Vec<bool>, flags: Vec<Tri>, epoch: u64) -> Self {
+        Self {
+            cur,
+            done,
+            flags,
+            epoch,
+        }
+    }
 }

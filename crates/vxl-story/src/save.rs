@@ -5,17 +5,22 @@
 //! 给 [`LoadError::Damaged`]（拿不到运行时，只能补演或回滚）。编码侧不校验任何东西，
 //! 它只把已经在内存里的运行时原样写出去。
 //!
-//! 格式（小端、定长；`beat_count`/`edge_count`/`flags_len` 都在头部，读的时候先分配）：
+//! 格式（小端、定长；`beat_count`/`edge_count`/`flags_len`/`cps_len` 都在头部，读的时候先分配）：
 //!
 //! ```text
-//! magic "VXLS" 4 | version u16 | flags_len u32 | beat_count u32 | edge_count u32
-//! root u32 | cur u32 | epoch u64
+//! magic "VXLS" 4 | version u16 (=2) | flags_len u32 | beat_count u32 | edge_count u32
+//! root u32 | cur u32 | epoch u64 | cps_len u32
 //! done bitmap ceil(beat_count/8)
 //! flags flags_len × u8            (0=Blocked 1=Pending 2=Open)
+//! checkpoints cps_len × { cur u32 | epoch u64 | done bitmap | flags flags_len × u8 }
 //! beats beat_count × { name u16 + utf8 | kind u8 | requires u16 + u32×n }
 //! edges edge_count × { from u32 | to u32 | all u16 + prim×n | any u16 + (group u16 + prim×n)×n }
 //! prim  = tag u8 + (flag u16 | beat u32)
 //! ```
+//!
+//! **v2 起检查点栈一起落盘**：读档后回滚能力不归零（`rollback()` / `rollback_to()` 照常能用，
+//! 深度就是档里带的份数）。`cps_len > MAX_CHECKPOINTS` 直接按 `Corrupt` 拒，
+//! 不让一份恶意档把内存吃掉。
 //!
 //! 名字用 UTF-8 明文存，不做转义：它只用于日志，不参与判定。
 
@@ -25,13 +30,14 @@ use crate::beat::{Beat, BeatId, BeatKind};
 use crate::graph::{Edge, GraphError, StoryGraph};
 use crate::guard::{Guard, Prim};
 use crate::load_gate::{self, LoadError};
-use crate::runner::StoryRunner;
+use crate::runner::{StoryRunner, MAX_CHECKPOINTS};
+use crate::state::Checkpoint;
 use crate::tri::Tri;
 
 /// 文件魔数。
 pub const MAGIC: [u8; 4] = *b"VXLS";
-/// 当前版本。
-pub const VERSION: u16 = 1;
+/// 当前版本。v2 起检查点栈一起落盘。
+pub const VERSION: u16 = 2;
 
 /// 归档失败。`Load` 里可能就是 [`LoadError::Damaged`]。
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -90,21 +96,18 @@ pub fn encode(runner: &StoryRunner) -> Vec<u8> {
     put_u32(&mut out, graph.root().0);
     put_u32(&mut out, cp.cur().0);
     put_u64(&mut out, cp.epoch());
-    let mut byte = 0u8;
-    for (i, &d) in cp.done().iter().enumerate() {
-        if d {
-            byte |= 1 << (i % 8);
-        }
-        if i % 8 == 7 {
-            out.push(byte);
-            byte = 0;
-        }
-    }
-    if !cp.done().len().is_multiple_of(8) {
-        out.push(byte);
-    }
+    put_u32(&mut out, runner.checkpoints().len() as u32);
+    write_bitmap(&mut out, cp.done());
     for &t in cp.flags() {
         out.push(tri_to_u8(t));
+    }
+    for saved in runner.checkpoints() {
+        put_u32(&mut out, saved.cur().0);
+        put_u64(&mut out, saved.epoch());
+        write_bitmap(&mut out, saved.done());
+        for &t in saved.flags() {
+            out.push(tri_to_u8(t));
+        }
     }
     for i in 0..beats {
         let beat = match graph.beat(BeatId(i as u32)) {
@@ -159,10 +162,27 @@ pub fn decode(bytes: &[u8]) -> Result<StoryRunner, SaveError> {
     let root = BeatId(cur.u32()?);
     let at = BeatId(cur.u32()?);
     let epoch = cur.u64()?;
+    let cps_len = cur.u32()? as usize;
+    if cps_len > MAX_CHECKPOINTS {
+        return Err(SaveError::Corrupt(
+            "checkpoint count exceeds MAX_CHECKPOINTS",
+        ));
+    }
     let done = cur.bitmap(beat_count)?;
     let mut flags = Vec::with_capacity(flags_len.min(1 << 20));
     for _ in 0..flags_len {
         flags.push(tri_from_u8(cur.u8()?)?);
+    }
+    let mut cps = Vec::with_capacity(cps_len);
+    for _ in 0..cps_len {
+        let cp_cur = BeatId(cur.u32()?);
+        let cp_epoch = cur.u64()?;
+        let cp_done = cur.bitmap(beat_count)?;
+        let mut cp_flags = Vec::with_capacity(flags_len.min(1 << 20));
+        for _ in 0..flags_len {
+            cp_flags.push(tri_from_u8(cur.u8()?)?);
+        }
+        cps.push(Checkpoint::from_parts(cp_cur, cp_done, cp_flags, cp_epoch));
     }
     let mut beats = Vec::with_capacity(beat_count.min(1 << 20));
     for _ in 0..beat_count {
@@ -211,7 +231,25 @@ pub fn decode(bytes: &[u8]) -> Result<StoryRunner, SaveError> {
     if graph.root() != root {
         return Err(SaveError::Corrupt("root does not match stored root"));
     }
-    load_gate::load(graph, at, done, flags, epoch).map_err(SaveError::Load)
+    let mut runner = load_gate::load(graph, at, done, flags, epoch).map_err(SaveError::Load)?;
+    runner.restore_checkpoints(cps);
+    Ok(runner)
+}
+
+fn write_bitmap(out: &mut Vec<u8>, done: &[bool]) {
+    let mut byte = 0u8;
+    for (i, &d) in done.iter().enumerate() {
+        if d {
+            byte |= 1 << (i % 8);
+        }
+        if i % 8 == 7 {
+            out.push(byte);
+            byte = 0;
+        }
+    }
+    if !done.len().is_multiple_of(8) {
+        out.push(byte);
+    }
 }
 
 fn tri_to_u8(t: Tri) -> u8 {

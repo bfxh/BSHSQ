@@ -361,8 +361,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-cli/src/cmd/story.rs": {
-   "file_lines": 117,
-   "max_fn_lines": 50,
+   "file_lines": 135,
+   "max_fn_lines": 68,
    "max_type_members": 0
   },
   "crates/vxl-phys-cli/src/lib.rs": {
@@ -3006,17 +3006,17 @@
    "max_type_members": 0
   },
   "crates/vxl-story/src/runner.rs": {
-   "file_lines": 194,
+   "file_lines": 204,
    "max_fn_lines": 19,
-   "max_type_members": 15
+   "max_type_members": 17
   },
   "crates/vxl-story/src/save.rs": {
-   "file_lines": 356,
-   "max_fn_lines": 69,
+   "file_lines": 394,
+   "max_fn_lines": 88,
    "max_type_members": 2
   },
   "crates/vxl-story/src/state.rs": {
-   "file_lines": 211,
+   "file_lines": 221,
    "max_fn_lines": 34,
    "max_type_members": 14
   },
@@ -3041,12 +3041,12 @@
    "max_type_members": 0
   },
   "crates/vxl-story/tests/save_bytes.rs": {
-   "file_lines": 156,
+   "file_lines": 188,
    "max_fn_lines": 30,
    "max_type_members": 0
   },
   "crates/vxl-story/tests/story_guard.rs": {
-   "file_lines": 198,
+   "file_lines": 200,
    "max_fn_lines": 20,
    "max_type_members": 0
   },
@@ -4708,7 +4708,7 @@
   },
   "crates/vxl-story::Checkpoint": {
    "fields": 4,
-   "methods": 4
+   "methods": 5
   },
   "crates/vxl-story::Cursor": {
    "fields": 2,
@@ -4756,7 +4756,7 @@
   },
   "crates/vxl-story::StoryRunner": {
    "fields": 5,
-   "methods": 15
+   "methods": 17
   },
   "crates/vxl-story::StoryState": {
    "fields": 4,

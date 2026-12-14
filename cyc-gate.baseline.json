@@ -34,5 +34,5 @@
   "crates/vxl-phys/examples/showcase.rs": 1,
   "crates/vxl-phys/examples/trimesh_sphere_rest_probe.rs": 1,
   "crates/vxl-phys/src/world_step.rs": 1,
-  "crates/vxl-story/src/save.rs": 2
+  "crates/vxl-story/src/save.rs": 1
 }

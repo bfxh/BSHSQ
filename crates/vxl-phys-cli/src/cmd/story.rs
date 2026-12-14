@@ -100,6 +100,9 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
         ),
         None => (u32::MAX, 0, 0),
     };
+    // v2 存档：把**跑过之后**的运行时（带检查点栈）再存一次，读回来验证回滚深度没丢。
+    // 上面那份 `saved` 是开跑前的新档（0 份检查点），这份才是"长局中途存盘"的形状。
+    let live_save = runtime.story().map(encode);
     let snapshot = runtime.snapshot();
     let bodies = snapshot.bodies.len();
     let (tick, time_s) = (snapshot.tick, snapshot.time_s);
@@ -109,6 +112,21 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
         ticks, bodies, cur, epoch, breaks, saved.len(), rejected
     ));
     out.push_str(&format!("末态 tick {tick}，time {time_s:.3}s\n"));
+    if let Some(bytes) = live_save {
+        let mut reloaded = decode(&bytes).map_err(|e| e.to_string())?;
+        let depth = reloaded.checkpoints().len();
+        let from = reloaded.state().cur().0;
+        let to = match reloaded.rollback() {
+            Ok(cp) => cp.cur().0,
+            Err(_) => u32::MAX,
+        };
+        out.push_str(&format!(
+            "存档 v2：{} 字节 / {depth} 份检查点；读档后回滚 {} → {}\n",
+            bytes.len(),
+            from,
+            to
+        ));
+    }
     if breaks > 0 {
         return Err(out + "叙事破损：世界已停摆，需要回滚或补演");
     }

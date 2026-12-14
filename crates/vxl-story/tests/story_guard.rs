@@ -130,7 +130,9 @@ fn rollback_restores_exact_state() -> TestResult {
     r.advance(1)?;
     r.advance(2)?;
     assert_eq!(r.state().cur(), BeatId(3));
-    let cp = r.rollback()?;
+    // `advance` 现在每次成功都自动留底，所以栈里既有显式点（cur=1）也有自动点（cur=2）。
+    // 要验证「精确恢复到显式点」，用 `rollback_to` 指名节点，而不是逐格弹。
+    let cp = r.rollback_to(BeatId(1))?;
     assert_eq!(cp.cur(), BeatId(1));
     assert_eq!(r.state().cur(), BeatId(1));
     assert_eq!(r.state().epoch(), 1);

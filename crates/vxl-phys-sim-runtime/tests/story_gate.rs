@@ -96,7 +96,7 @@ fn terminal_story_still_steps_but_refuses_driving() -> TestResult {
 fn damaged_bytes_never_reach_a_runtime() -> TestResult {
     let runner = story()?;
     let mut bytes = encode(&runner);
-    let slot = bytes.get_mut(34).ok_or("bitmap slot")?;
+    let slot = bytes.get_mut(38).ok_or("bitmap slot")?;
     *slot &= !1; // 抹掉起点的 done 位
     match decode(&bytes) {
         Ok(_) => Err("damaged bytes produced a runner".into()),

@@ -92,6 +92,16 @@ impl StoryRunner {
         self.dropped
     }
 
+    /// 检查点栈（最近的在后）。存档编码用 —— 把回滚深度一起落盘。
+    pub fn checkpoints(&self) -> &[Checkpoint] {
+        &self.checkpoints
+    }
+
+    /// 读档时恢复检查点栈。只给 `save::decode` 用：形状已在那边校验过。
+    pub(crate) fn restore_checkpoints(&mut self, cps: Vec<Checkpoint>) {
+        self.checkpoints = cps;
+    }
+
     /// 推进一格；失败也记账。
     ///
     /// **每次被接受的推进都会自动留底**（`MAX_CHECKPOINTS` 份，超出丢最旧）：
