@@ -22,14 +22,16 @@ use crate::RuntimeError;
 pub(crate) const MAX_SAVES: usize = 16;
 
 /// 单体的可变量（回滚要恢复的全部物理量）。`Copy`：整表拷贝不做分配。
+///
+/// 字段对同 crate 可见：`save_runtime` 要把它们读成字节、再写回来。
 #[derive(Clone, Copy, Debug)]
-struct BodyPose {
-    position: vxl_phys::Vec3,
-    rotation: vxl_phys::Quat,
-    linvel: vxl_phys::Vec3,
-    angvel: vxl_phys::Vec3,
-    awake: bool,
-    sleep_timer: f32,
+pub(crate) struct BodyPose {
+    pub(crate) position: vxl_phys::Vec3,
+    pub(crate) rotation: vxl_phys::Quat,
+    pub(crate) linvel: vxl_phys::Vec3,
+    pub(crate) angvel: vxl_phys::Vec3,
+    pub(crate) awake: bool,
+    pub(crate) sleep_timer: f32,
 }
 
 /// 一份物理存档点：`story_epoch` 指「存档时剧情处于哪个 epoch」。
@@ -82,14 +84,26 @@ fn capture(world: &World, story_epoch: u64, beat: BeatId) -> SavePoint {
 
 /// 把一份存档点写回世界，返回该存档点的帧号。形状不符直接拒（体数变了 ⇒ 不属于这个世界）。
 fn apply(world: &mut World, sp: &SavePoint) -> Result<u64, RuntimeError> {
+    apply_parts(world, &sp.bodies, sp.tick)
+}
+
+/// 把一整套体状态与帧号写回世界，返回帧号。
+///
+/// 读档（`save_runtime`）与回滚共用这一条写回路径：睡眠标志、`_raw` 角速度、
+/// 清力、宽相重建的口径只有一份，避免两边慢慢走偏。
+pub(crate) fn apply_parts(
+    world: &mut World,
+    bodies: &[BodyPose],
+    tick: u64,
+) -> Result<u64, RuntimeError> {
     let n = world.bodies.len();
-    if sp.bodies.len() != n {
+    if bodies.len() != n {
         return Err(RuntimeError::SaveShape {
-            expected: sp.bodies.len(),
+            expected: bodies.len(),
             found: n,
         });
     }
-    for (i, p) in sp.bodies.iter().enumerate() {
+    for (i, p) in bodies.iter().enumerate() {
         world.bodies.position[i] = p.position;
         world.bodies.set_rot(i, p.rotation);
         world.bodies.linvel[i] = p.linvel;
@@ -101,10 +115,10 @@ fn apply(world: &mut World, sp: &SavePoint) -> Result<u64, RuntimeError> {
         world.bodies.force[i] = vxl_phys::Vec3::ZERO;
         world.bodies.torque[i] = vxl_phys::Vec3::ZERO;
     }
-    world.tick = sp.tick;
+    world.tick = tick;
     // 宽相必须整份重算（理由见模块文档）。
     world.invalidate_broadphase();
-    Ok(sp.tick)
+    Ok(tick)
 }
 
 impl crate::Runtime {
@@ -131,6 +145,11 @@ impl crate::Runtime {
     /// 已留存的物理存档点数（与剧情检查点同深，上限 16）。
     pub fn save_points(&self) -> usize {
         self.saves.len()
+    }
+
+    /// 清空回滚历史（读档前用：历史从读档处重新开始）。
+    pub(crate) fn clear_saves(&mut self) {
+        self.saves.clear();
     }
 
     /// 退一格：**剧情与物理一起退**，返回退到的检查点。

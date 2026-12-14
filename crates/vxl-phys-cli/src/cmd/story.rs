@@ -151,5 +151,35 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
         }
         Err(err) => out.push_str(&format!("回滚失败（{err}）：两边都没动\n")),
     }
+    // ⑤ 运行时存档：剧情 + 世界写进同一段字节，读回来两边一起回到那一帧。
+    out.push_str(&runtime_save_round_trip(&mut runtime));
     Ok(out)
+}
+
+/// 存一次 → 把世界推远 → 读回来，用落体高度证明「世界也回来了」。
+fn runtime_save_round_trip(runtime: &mut Runtime) -> String {
+    let bytes = match runtime.encode_save() {
+        Ok(bytes) => bytes,
+        Err(err) => return format!("运行时存档失败（{err}）\n"),
+    };
+    let saved = runtime.snapshot().body(SimId(1)).map(|b| b.position.y);
+    let tick = runtime.world().tick;
+    for _ in 0..20 {
+        runtime.step();
+    }
+    let drifted = runtime.snapshot().body(SimId(1)).map(|b| b.position.y);
+    if let Err(err) = runtime.decode_save(&bytes) {
+        return format!("读档失败（{err}）\n");
+    }
+    let loaded = runtime.snapshot().body(SimId(1)).map(|b| b.position.y);
+    let (a, b, c) = match (saved, drifted, loaded) {
+        (Some(a), Some(b), Some(c)) => (format!("{a:.3}"), format!("{b:.3}"), format!("{c:.3}")),
+        _ => ("?".into(), "?".into(), "?".into()),
+    };
+    let cur = runtime.story().map_or(u32::MAX, |r| r.state().cur().0);
+    format!(
+        "运行时存档 {} 字节（tick {tick}）：y {a} → 跑远 {b} → 读档 {c}；节点 {cur}，回滚基点 {} 份\n",
+        bytes.len(),
+        runtime.save_points()
+    )
 }

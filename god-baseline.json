@@ -361,8 +361,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-cli/src/cmd/story.rs": {
-   "file_lines": 156,
-   "max_fn_lines": 88,
+   "file_lines": 186,
+   "max_fn_lines": 90,
    "max_type_members": 0
   },
   "crates/vxl-phys-cli/src/lib.rs": {
@@ -1436,14 +1436,19 @@
    "max_type_members": 7
   },
   "crates/vxl-phys-sim-runtime/src/lib.rs": {
-   "file_lines": 418,
+   "file_lines": 420,
    "max_fn_lines": 33,
    "max_type_members": 23
   },
   "crates/vxl-phys-sim-runtime/src/rewind.rs": {
-   "file_lines": 201,
+   "file_lines": 220,
    "max_fn_lines": 44,
-   "max_type_members": 7
+   "max_type_members": 8
+  },
+  "crates/vxl-phys-sim-runtime/src/save_runtime.rs": {
+   "file_lines": 243,
+   "max_fn_lines": 39,
+   "max_type_members": 3
   },
   "crates/vxl-phys-sim-runtime/src/story_link.rs": {
    "file_lines": 92,
@@ -1463,6 +1468,11 @@
   "crates/vxl-phys-sim-runtime/tests/runtime_config.rs": {
    "file_lines": 56,
    "max_fn_lines": 26,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-sim-runtime/tests/runtime_save.rs": {
+   "file_lines": 244,
+   "max_fn_lines": 44,
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/story_gate.rs": {
@@ -4180,8 +4190,12 @@
    "fields": 10,
    "methods": 0
   },
-  "crates/vxl-phys-sim-runtime::BodyPose": {
-   "fields": 6,
+  "crates/vxl-phys-sim-runtime::Cursor": {
+   "fields": 2,
+   "methods": 0
+  },
+  "crates/vxl-phys-sim-runtime::Parsed": {
+   "fields": 3,
    "methods": 0
   },
   "crates/vxl-phys-sim-runtime::PhaseSample": {
@@ -4210,7 +4224,7 @@
   },
   "crates/vxl-phys-sim-runtime::crate": {
    "fields": 0,
-   "methods": 7
+   "methods": 10
   },
   "crates/vxl-phys-sim::BodySpec": {
    "fields": 6,

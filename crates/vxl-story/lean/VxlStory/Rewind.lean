@@ -92,4 +92,21 @@ theorem accept_makes_rewindable (l : Ledger) (epoch : Nat) (frame : Nat) :
   unfold Ledger.accept
   exact List.append_ne_nil_of_right_ne_nil _ (List.cons_ne_nil _ _)
 
+/-- 读档后的账本：**只有一份基点**（剧情 epoch, 世界帧）。历史不落盘，
+    所以读档处就是新的最低点。 -/
+def Ledger.base (epoch frame : Nat) : Ledger :=
+  { pairs := [⟨epoch, frame⟩], frame := frame }
+
+/-- **读档后能退一步，退的正是读档那一帧**（世界与剧情配对没丢）。 -/
+theorem base_rewind_uses_loaded_frame (epoch frame : Nat) :
+    ∃ l', (Ledger.base epoch frame).rewind? = some (l', ⟨epoch, frame⟩) := by
+  unfold Ledger.base Ledger.rewind?
+  simp
+
+/-- 读档后的账本退一步就空了（`pairs` 里只有那一份基点）。 -/
+theorem base_rewind_then_empty (epoch frame : Nat) :
+    (Ledger.base epoch frame).rewind?.bind (fun r => r.1.rewind?) = none := by
+  unfold Ledger.base Ledger.rewind?
+  simp
+
 end VxlStory

@@ -109,6 +109,8 @@ Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Audit.
 | `rewind_shrinks` | 回滚一次账本恰好少一份 | `Runtime::rewind` 同步收窄 `saves` |
 | `rewind_some_of_nonempty` | 有配对就一定退得动 | `rewind` 先查配对再动状态 |
 | `rewind_none_of_empty` | 没配对就只能返回空（两边都不动） | `RuntimeError::NoSavePoint` 先查后动 |
+| `base_rewind_uses_loaded_frame` | 读档后能退一步，退的正是读档那一帧 | `decode_save` 重置成一份基点 |
+| `base_rewind_then_empty` | 读档后退一步就空，再退只能拒绝 | 同上（历史不落盘） |
 
 ## 6. 纠错机制（引擎侧，不是剧情侧）
 
@@ -204,6 +206,26 @@ vxl_story::load(graph, cur, done, flags, epoch) -> Result<StoryRunner, LoadError
 跨世界恢复判 `SaveShape`；以及**宽相重建**——把睡着的盒子搬到 20 m 高空（叶子跟着上去）再恢复回贴地，
 `query_aabb` 必须在贴地处查到它（去掉 `invalidate` 这条门立刻红，实测命中只剩地面 `[0]`）。
 
+### 7.3 整份运行时存档：`VXLR`（`Runtime::encode_save` / `decode_save`）
+
+`VXLS` 只写剧情，读回来「剧情能退、物理退不动」。`VXLR` 在它外面套一层，把**当前世界**也写进去：
+
+```text
+magic "VXLR" 4 | version u16 (=1) | world_tick u64 | body_count u32 | story_len u32
+story  story_len × u8            （内含 VXLS v2，解码末步强制审计）
+bodies body_count × 57           （pos 12 | rot 16 | linvel 12 | angvel 12 | awake 1 | sleep 4）
+```
+
+- **读档必审计**：`story` 段走 `vxl_story::decode`，破损档拿不到运行时，世界一个字节不动；
+- **先校验后落笔**：解析、解码、体数比对全在写世界之前做完 —— 坏字节不留半个状态；
+- 写回与回滚共用 `rewind::apply_parts`：睡眠标志、`_raw` 角速度、清力、宽相重建的口径只有一份；
+- **历史不落盘**：读档把 `saves` 压成一份基点（`Ledger.base`），回滚历史从读档处重新开始；
+  档里那些旧剧情检查点没有配对世界帧，`rewind()` 会明确拒绝（`NoSavePoint`），而不是只退剧情。
+
+回归门 `tests/runtime_save.rs`（6 条）：往返后位置/速度逐位相等 + 帧号/时钟/节点/epoch 全对齐、
+`saves` 只剩 1 份；魔数/版本/截断三种拒法且世界不动；抹掉 `VXLS` 起点位 → `Story(_)` 且世界不动；
+跨场景体数不符 → `Shape` 且世界不动；没接叙事层 → `NoStory`；读档后 `rewind()` 被拒、推进一格后又能退。
+
 ## 8. 边界（没有证明的部分）
 
 - Lean 证的是抽象模型：`Accepted` 关系、三值求值与补演判定；**不证** Rust 的内存布局、
@@ -220,9 +242,9 @@ vxl_story::load(graph, cur, done, flags, epoch) -> Result<StoryRunner, LoadError
   剧情没走到那一段，玩家就推不动那个对象。不建绑定表 = 不限制（默认、向后兼容）。
 - **试错有三档深度**：`advance` 自动留底 → `rollback()` 退一格 → `rollback_to(beat)` 一次
   退回指定节点（栈深 16）。找不到目标时状态一个字节不改。物理侧同深：`rewind()` / `rewind_to()`。
-- **配对存档点不进 `VXLS`**：`save::encode` 写的是剧情（含检查点栈），不写物理存档点 ——
-  所以“读档后剧情能退、物理还退不动”。要跨档回滚物理，得让上层把 `SavePoint` 一起落盘
-  （体状态是 `f32` 大块，格式留给集成方按自己的压缩口径定）。
+- **配对存档点不进 `VXLS`**：`save::encode` 写的是剧情（含检查点栈），不写物理存档点。
+  要连世界一起存，用运行时的 `VXLR`（§7.3）—— 但它只带**当前那一帧**，回滚历史不落盘
+  （每推进一格存全量世界，10 万体约 12 MB/份）。
 - 不是物理引擎的一部分：不依赖 `vxl-phys`，也不被 `vxl-phys` 依赖；只有
   `vxl-phys-sim-runtime` 单向依赖本层。
 

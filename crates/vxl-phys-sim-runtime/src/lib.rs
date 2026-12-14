@@ -19,10 +19,12 @@
 
 mod config;
 mod rewind;
+mod save_runtime;
 mod story_link;
 
 pub use config::RuntimeConfig;
 pub use rewind::SavePoint;
+pub use save_runtime::{SaveIoError, MAGIC as SAVE_MAGIC, VERSION as SAVE_VERSION};
 
 use vxl_phys::{BodyBuildExt, BodyId, KinematicExt, World};
 use vxl_phys_sim::{
