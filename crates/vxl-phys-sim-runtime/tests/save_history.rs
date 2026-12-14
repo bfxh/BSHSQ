@@ -103,6 +103,61 @@ fn loaded_save_still_rewinds_three_beats() -> TestResult {
 }
 
 #[test]
+fn depth_zero_writes_a_save_that_cannot_rewind() -> TestResult {
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(chain(4)?);
+    rt.step();
+    rt.advance_story(0)?;
+    rt.step();
+    rt.advance_story(1)?;
+    rt.step();
+    let bytes = rt.encode_save_with(0)?;
+
+    let mut fresh = Runtime::new(scene()?)?;
+    fresh.attach_story(chain(4)?);
+    fresh.decode_save(&bytes)?;
+    if fresh.save_points() != 1 {
+        return Err(format!("depth=0 只该有基点，实际 {} 份", fresh.save_points()).into());
+    }
+    let tick = fresh.world().tick;
+    if fresh.rewind().is_ok() {
+        return Err("没有历史却退成功了".into());
+    }
+    // 拒得干净：世界一格不动，剧情节点与审计也不变。
+    if fresh.world().tick != tick || fresh.story().map(|s| s.state().cur()) != Some(BeatId(2)) {
+        return Err("被拒的回滚动了状态".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn depth_one_still_rewinds_one_beat() -> TestResult {
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(chain(4)?);
+    rt.step();
+    rt.advance_story(0)?;
+    rt.step();
+    rt.advance_story(1)?;
+    rt.step();
+    let bytes = rt.encode_save_with(1)?;
+
+    let mut fresh = Runtime::new(scene()?)?;
+    fresh.attach_story(chain(4)?);
+    fresh.decode_save(&bytes)?;
+    if fresh.save_points() != 2 {
+        return Err(format!("depth=1 该有 2 份配对，实际 {}", fresh.save_points()).into());
+    }
+    let cp = fresh.rewind()?;
+    if cp.cur() != BeatId(1) || fresh.story().map(|s| s.state().cur()) != Some(BeatId(1)) {
+        return Err("depth=1 退到的节点不对".into());
+    }
+    if fresh.rewind().is_ok() {
+        return Err("只带一份历史却退了两格".into());
+    }
+    Ok(())
+}
+
+#[test]
 fn history_is_capped_but_still_rewinds() -> TestResult {
     let n = (SAVE_HISTORY as u32 + 5).max(6);
     let mut rt = Runtime::new(scene()?)?;

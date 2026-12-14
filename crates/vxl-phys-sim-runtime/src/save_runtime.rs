@@ -325,7 +325,19 @@ fn put(out: &mut Vec<u8>, part: &[u8]) {
 
 impl crate::Runtime {
     /// 把「剧情 + 当前世界」写成一段字节。没接叙事层时拒绝（写不出齐整的档）。
+    ///
+    /// 回滚历史按默认深度 [`SAVE_HISTORY`] 带；要按世界规模调深浅用
+    /// [`Self::encode_save_with`]。
     pub fn encode_save(&self) -> Result<Vec<u8>, SaveIoError> {
+        self.encode_save_with(SAVE_HISTORY)
+    }
+
+    /// 同 [`Self::encode_save`]，但显式指定带几份回滚历史（0 = 不带，读回来只有基点）。
+    ///
+    /// 深度是**存档时**的取舍：大世界（10 万体约 5.5 MB/份）可以调小给磁盘让路，
+    /// 读档侧不需要知道当初写了几份 —— 档里写着几份就恢复几份，退到底仍明确拒绝。
+    pub fn encode_save_with(&self, depth: usize) -> Result<Vec<u8>, SaveIoError> {
+        let depth = depth.min(crate::rewind::MAX_SAVES);
         let runner = self.story().ok_or(SaveIoError::NoStory)?;
         let story = vxl_story::encode(runner);
         let bodies = self.world().bodies.len();
@@ -358,7 +370,7 @@ impl crate::Runtime {
             put(&mut out, &[u8::from(b.awake[i])]);
             put(&mut out, &b.sleep_timer[i].to_le_bytes());
         }
-        // 历史段（v3）：旧 → 新，最多 `SAVE_HISTORY` 份，且只带**严格早于当前 epoch** 的
+        // 历史段（v3）：旧 → 新，最多 `depth` 份，且只带**严格早于当前 epoch** 的
         // —— 与当前帧同 epoch 的那份就是当前状态本身，重复写只是白占几 MB。
         let cur_epoch = self.story().map_or(0, |runner| runner.state().epoch());
         let older: Vec<&crate::SavePoint> = self
@@ -366,7 +378,7 @@ impl crate::Runtime {
             .iter()
             .filter(|sp| sp.story_epoch() < cur_epoch)
             .collect();
-        let skip = older.len().saturating_sub(SAVE_HISTORY);
+        let skip = older.len().saturating_sub(depth);
         let history = older.get(skip..).unwrap_or(&[]);
         put(&mut out, &(history.len() as u32).to_le_bytes());
         for sp in history {

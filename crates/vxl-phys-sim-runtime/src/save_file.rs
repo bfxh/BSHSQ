@@ -353,17 +353,29 @@ impl From<crate::SaveIoError> for FileError {
 impl crate::Runtime {
     /// 把当前状态提交到目录（原子写），返回代次。没接叙事层时拒绝且不落盘。
     pub fn save_to(&self, dir: &SaveDir) -> Result<u64, FileError> {
-        let bytes = self.encode_save()?;
+        self.save_to_with(dir, crate::SAVE_HISTORY)
+    }
+
+    /// 同 [`Self::save_to`]，但显式指定带几份回滚历史（大世界可以调小省磁盘）。
+    pub fn save_to_with(&self, dir: &SaveDir, depth: usize) -> Result<u64, FileError> {
+        let bytes = self.encode_save_with(depth)?;
         Ok(dir.commit(&bytes)?)
     }
 
     /// 读出指定代次的那一份（手动档、诊断、回放都要用）。
     ///
     /// 与 [`Self::load_newest`] 共用同一条自愈与落笔规矩：歪档先补演，补不动就拒，世界不动。
-    /// 指定代次**不做降级** —— 要的就是这一份，坏就报错，不悄悄换成别的。
+    /// 指定代次**不做降级** —— 要的就是这一份，坏就报错，不悄悄换成别的；
+    /// 但**坏字节这一份会就地隔离**，别让它继续占着剪枝槽位挤掉好档。
     pub fn load_from(&mut self, dir: &SaveDir, gen: u64) -> Result<FileLoad, FileError> {
         let bytes = dir.read(gen)?;
-        let outcome = self.decode_save_repairing(&bytes)?;
+        let outcome = match self.decode_save_repairing(&bytes) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                let _ = quarantine_if_damaged(dir, gen, &err);
+                return Err(FileError::Save(err));
+            }
+        };
         Ok(FileLoad {
             gen,
             skipped: 0,

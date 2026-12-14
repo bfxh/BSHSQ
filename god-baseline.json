@@ -1446,7 +1446,7 @@
    "max_type_members": 8
   },
   "crates/vxl-phys-sim-runtime/src/save_file.rs": {
-   "file_lines": 421,
+   "file_lines": 433,
    "max_fn_lines": 41,
    "max_type_members": 11
   },
@@ -1456,9 +1456,9 @@
    "max_type_members": 8
   },
   "crates/vxl-phys-sim-runtime/src/save_runtime.rs": {
-   "file_lines": 571,
+   "file_lines": 583,
    "max_fn_lines": 76,
-   "max_type_members": 4
+   "max_type_members": 5
   },
   "crates/vxl-phys-sim-runtime/src/story_link.rs": {
    "file_lines": 92,
@@ -1491,12 +1491,12 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/save_file.rs": {
-   "file_lines": 503,
+   "file_lines": 541,
    "max_fn_lines": 60,
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/save_history.rs": {
-   "file_lines": 137,
+   "file_lines": 192,
    "max_fn_lines": 48,
    "max_type_members": 0
   },
@@ -4306,7 +4306,7 @@
   },
   "crates/vxl-phys-sim-runtime::crate": {
    "fields": 0,
-   "methods": 15
+   "methods": 17
   },
   "crates/vxl-phys-sim::BodySpec": {
    "fields": 6,

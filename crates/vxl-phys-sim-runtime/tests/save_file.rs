@@ -500,3 +500,41 @@ fn load_from_reads_the_requested_generation() -> TestResult {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// 指定代次读到坏字节：明确报错、世界不动，**并且把这一份就地隔离** ——
+/// 不能因为“这次是手动指定”就让坏档继续占着剪枝槽位。
+#[test]
+fn load_from_quarantines_the_damaged_generation() -> TestResult {
+    let dir = scratch("bygen-bad");
+    let store = SaveDir::open(&dir, 3)?;
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(long_story()?);
+    rt.step();
+    let gen = rt.save_to(&store)?;
+    let good_y = y(&rt);
+
+    let path = dir.join(format!("save-{gen:016}.vxlr"));
+    let bytes = std::fs::read(&path)?;
+    std::fs::write(&path, &bytes[..bytes.len() / 2])?;
+
+    let tick = rt.world().tick;
+    match rt.load_from(&store, gen) {
+        Err(FileError::Save(_)) => {}
+        other => return Err(format!("坏档应报 Save 错误，实际 {other:?}").into()),
+    }
+    if rt.world().tick != tick || (y(&rt) - good_y).abs() > 1e-6 {
+        return Err("被拒的读档动了世界".into());
+    }
+    // 隔离：正式槽位里没有它了，现场留着 .bad。
+    if store.entries()?.iter().any(|(g, _)| *g == gen) {
+        return Err("坏档还占着正式槽位".into());
+    }
+    let bad_present = std::fs::read_dir(&dir)?
+        .filter_map(|e| e.ok())
+        .any(|e| e.file_name().to_string_lossy().contains(".bad"));
+    if !bad_present {
+        return Err("坏档没有留现场（.bad）".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
