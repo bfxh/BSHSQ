@@ -195,6 +195,21 @@ fn disk_probe(runtime: &mut Runtime) -> String {
         Ok(store) => store,
         Err(err) => return format!("落盘：开目录失败（{err}）"),
     };
+    // 独占：第二个写入者必须被拒，否则两边会发同一个代次、互相覆盖。
+    let guard = match store.lock() {
+        Ok(guard) => guard,
+        Err(err) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return format!("落盘：拿目录锁失败（{err}）");
+        }
+    };
+    let second_writer = match SaveDir::open(&dir, 2) {
+        Ok(store2) => match store2.lock() {
+            Err(_) => "第二实例被拒",
+            Ok(_) => "第二实例居然拿到了锁",
+        },
+        Err(_) => "第二实例开不了目录",
+    };
     let first = match runtime.save_to(&store) {
         Ok(gen) => gen,
         Err(err) => {
@@ -239,14 +254,20 @@ fn disk_probe(runtime: &mut Runtime) -> String {
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
+    drop(guard);
     match (loaded, saved) {
         (Ok(load), Some(saved)) => {
             format!(
-                "落盘 gen {first}→{second}，读回 {}：y {drifted:.3} → {back:.3}（存档时 {saved:.3}），跳过 {} 份{extra}",
+                "落盘 gen {first}→{second}（{second_writer}），读回 {}：y {drifted:.3} → {back:.3}（存档时 {saved:.3}），跳过 {} 份{extra}",
                 load.gen, load.skipped
             )
         }
-        (Ok(load), None) => format!("落盘 gen {first}→{second}，读回 {}{extra}", load.gen),
+        (Ok(load), None) => {
+            format!(
+                "落盘 gen {first}→{second}（{second_writer}），读回 {}{extra}",
+                load.gen
+            )
+        }
         (Err(err), _) => format!("落盘：读档失败（{err}）"),
     }
 }

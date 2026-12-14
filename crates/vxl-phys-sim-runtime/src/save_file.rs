@@ -23,12 +23,15 @@ use std::path::{Path, PathBuf};
 pub enum StoreError {
     /// 文件系统出错。
     Io(std::io::Error),
+    /// 目录已被另一个写入者独占（`SaveDir::lock` 拿不到）。
+    Locked,
 }
 
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(err) => write!(f, "save store io: {err}"),
+            Self::Locked => write!(f, "save dir locked by another writer"),
         }
     }
 }
@@ -48,6 +51,9 @@ fn slot_name(gen: u64) -> String {
 fn tmp_name(gen: u64) -> String {
     format!("save-{gen:016}.tmp")
 }
+
+/// 目录锁文件名（不是任何存档格式的名字，读取路径看不见它）。
+const LOCK_NAME: &str = "lock";
 
 /// 坏档的隔离名：`*.vxlr.bad` 不是正式档（`parse_gen` 不认），
 /// 所以它既不参与读取、也不占剪枝的槽位，但证据留在盘上。
@@ -91,7 +97,43 @@ pub struct SaveDir {
     slots: usize,
 }
 
+/// **目录独占锁**：同一目录同一时间只允许一个写入者。
+///
+/// 为什么必须有：两实例同开一个目录会互相踩 —— A 按自己的“最新代次 + 1”发号，
+/// B 也发同一个号；谁后写谁赢，另一份被静默覆盖；剪枝还会互相删对方刚写的档。
+///
+/// 用**操作系统的文件锁**而不是自制 pid 文件：进程崩了由内核在句柄关闭时释放，
+/// 不会留下“上次忘了删”的死锁。drop 即释放；跨进程、跨崩溃都成立。
+#[derive(Debug)]
+pub struct DirLock {
+    file: fs::File,
+}
+
+impl Drop for DirLock {
+    fn drop(&mut self) {
+        // 关句柄本身就会放锁；显式解锁只是让意图写在代码里。
+        let _ = self.file.unlock();
+    }
+}
+
 impl SaveDir {
+    /// 独占这个目录：拿不到就回 [`StoreError::Locked`]，绝不“等等再写”。
+    ///
+    /// 拿锁不改任何存档字节；纯读诊断（`entries`/`read`）不需要锁。
+    pub fn lock(&self) -> Result<DirLock, StoreError> {
+        let path = self.dir.join(LOCK_NAME);
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(DirLock { file }),
+            Err(fs::TryLockError::WouldBlock) => Err(StoreError::Locked),
+            Err(fs::TryLockError::Error(err)) => Err(StoreError::Io(err)),
+        }
+    }
     /// 打开（必要时创建）目录，`slots` 是最多保留几份（至少 1）。
     pub fn open(dir: impl Into<PathBuf>, slots: usize) -> Result<Self, StoreError> {
         let dir = dir.into();

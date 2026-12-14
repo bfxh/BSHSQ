@@ -26,7 +26,7 @@ mod story_link;
 
 pub use config::RuntimeConfig;
 pub use rewind::SavePoint;
-pub use save_file::{FileError, FileLoad, SaveDir, StoreError};
+pub use save_file::{DirLock, FileError, FileLoad, SaveDir, StoreError};
 pub use save_ring::{LoadReport, SaveRing, RING_SLOTS};
 pub use save_runtime::{
     seal as seal_save, LoadOutcome, SaveIoError, MAGIC as SAVE_MAGIC, VERSION as SAVE_VERSION,
