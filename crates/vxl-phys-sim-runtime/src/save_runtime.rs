@@ -70,6 +70,74 @@ pub fn seal(bytes: &mut [u8]) -> Result<(), SaveIoError> {
     Ok(())
 }
 
+/// v1 的头长度：magic 4 + version 2 + tick 8 + body_count 4 + story_len 4（没有 sum）。
+const HEADER_V1: usize = 22;
+
+/// 定偏移读一个 `u32`（升级路径只读两个计数，不值得再抬一个游标）。
+fn u32_at(bytes: &[u8], at: usize) -> Result<u32, SaveIoError> {
+    let b = match bytes.get(at..) {
+        Some(tail) if tail.len() >= 4 => tail,
+        _ => return Err(SaveIoError::Short),
+    };
+    Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// **旧档升级**：`VXLR` v1 → v2（补上校验和）；其它版本一律按版本拒。
+///
+/// v1 与 v2 只差两处：头 22 → 30 字节（v2 多一个 `sum u64`），以及 v2 末尾的校验和。
+/// 体记录 57 B/体、字段顺序完全一致，所以升级是**字节搬运**，不重解世界：
+/// 抄头 → 版本号写 2 → 插 8 字节占位 → 接上载荷（剧情段 + 体记录）→ 封口。
+///
+/// 长度账不平就拒（`Short` / `Corrupt`），绝不产出半个档。返回的字节可以直接
+/// 走 [`crate::Runtime::decode_save`]；也能写回盘上 —— 旧文件不用删，它不再是
+/// “最新”，剪枝会自然把它收掉（新版本之前它只会被跳过，见 `save_file`）。
+pub fn upgrade_v1(bytes: &[u8]) -> Result<Vec<u8>, SaveIoError> {
+    let magic = match bytes.get(..4) {
+        Some(magic) => magic,
+        None => return Err(SaveIoError::Short),
+    };
+    if magic != MAGIC {
+        return Err(SaveIoError::Magic);
+    }
+    let raw = match bytes.get(4..6) {
+        Some(raw) => raw,
+        None => return Err(SaveIoError::Short),
+    };
+    let version = u16::from_le_bytes([raw[0], raw[1]]);
+    if version != 1 {
+        return Err(SaveIoError::Version(version));
+    }
+    let body_count = u32_at(bytes, 14)? as usize;
+    let story_len = u32_at(bytes, 18)? as usize;
+    let need = HEADER_V1
+        .checked_add(story_len)
+        .and_then(|n| {
+            body_count
+                .checked_mul(BODY_BYTES)
+                .and_then(|b| n.checked_add(b))
+        })
+        .ok_or(SaveIoError::Corrupt("v1 length overflow"))?;
+    if bytes.len() != need {
+        return Err(SaveIoError::Corrupt("v1 length mismatch"));
+    }
+    let mut out = Vec::with_capacity(need + 8);
+    put(&mut out, &MAGIC);
+    put(&mut out, &VERSION.to_le_bytes());
+    let mid = match bytes.get(6..HEADER_V1) {
+        Some(mid) => mid,
+        None => return Err(SaveIoError::Short),
+    };
+    put(&mut out, mid);
+    put(&mut out, &0u64.to_le_bytes());
+    let payload = match bytes.get(HEADER_V1..) {
+        Some(payload) => payload,
+        None => return Err(SaveIoError::Short),
+    };
+    put(&mut out, payload);
+    seal(&mut out)?;
+    Ok(out)
+}
+
 /// 运行时存档的读写失败。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum SaveIoError {

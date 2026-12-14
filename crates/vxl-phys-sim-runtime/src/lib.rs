@@ -29,7 +29,8 @@ pub use rewind::SavePoint;
 pub use save_file::{DirLock, FileError, FileLoad, SaveDir, StoreError};
 pub use save_ring::{LoadReport, SaveRing, RING_SLOTS};
 pub use save_runtime::{
-    seal as seal_save, LoadOutcome, SaveIoError, MAGIC as SAVE_MAGIC, VERSION as SAVE_VERSION,
+    seal as seal_save, upgrade_v1 as upgrade_save_v1, LoadOutcome, SaveIoError,
+    MAGIC as SAVE_MAGIC, VERSION as SAVE_VERSION,
 };
 
 use vxl_phys::{BodyBuildExt, BodyId, KinematicExt, World};

@@ -1436,7 +1436,7 @@
    "max_type_members": 7
   },
   "crates/vxl-phys-sim-runtime/src/lib.rs": {
-   "file_lines": 469,
+   "file_lines": 470,
    "max_fn_lines": 34,
    "max_type_members": 24
   },
@@ -1446,7 +1446,7 @@
    "max_type_members": 8
   },
   "crates/vxl-phys-sim-runtime/src/save_file.rs": {
-   "file_lines": 417,
+   "file_lines": 421,
    "max_fn_lines": 41,
    "max_type_members": 11
   },
@@ -1456,7 +1456,7 @@
    "max_type_members": 8
   },
   "crates/vxl-phys-sim-runtime/src/save_runtime.rs": {
-   "file_lines": 396,
+   "file_lines": 464,
    "max_fn_lines": 59,
    "max_type_members": 4
   },
@@ -1491,7 +1491,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/save_file.rs": {
-   "file_lines": 464,
+   "file_lines": 503,
    "max_fn_lines": 60,
    "max_type_members": 0
   },
@@ -1503,6 +1503,11 @@
   "crates/vxl-phys-sim-runtime/tests/save_ring.rs": {
    "file_lines": 214,
    "max_fn_lines": 32,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-sim-runtime/tests/save_upgrade.rs": {
+   "file_lines": 129,
+   "max_fn_lines": 33,
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/story_gate.rs": {
