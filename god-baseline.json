@@ -1416,7 +1416,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/examples/sim_bench.rs": {
-   "file_lines": 530,
+   "file_lines": 573,
    "max_fn_lines": 106,
    "max_type_members": 11
   },
@@ -1446,8 +1446,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/idle_snapshot.rs": {
-   "file_lines": 108,
-   "max_fn_lines": 28,
+   "file_lines": 107,
+   "max_fn_lines": 24,
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/runtime_config.rs": {
@@ -4142,7 +4142,7 @@
    "methods": 7
   },
   "crates/vxl-phys-sim-runtime::Args": {
-   "fields": 8,
+   "fields": 10,
    "methods": 0
   },
   "crates/vxl-phys-sim-runtime::PhaseSample": {

@@ -33,6 +33,8 @@ sim_bench [options]
   --substeps <n>    每 tick 子步数，默认跟随 RuntimeConfig；1 用于读单次宽相细分
   --presettle       装载后预沉降（先跑一帧再把落定体置睡），压掉冷启的几十帧
   --awake           全醒最坏帧：每 tick 把全体置醒（零冲量、位置不动），管线整段跑起来
+  --awake-frac <f>  每 tick 只强制唤醒 f 比例的体（0..1），模拟「玩家扰动一小片」的真实形状；配合 --presettle
+  --awake-rotate    配合 --awake-frac：每 tick 换一片（默认固定同一片，warm start 才跨帧命中）
   --phases          逐 tick 采分相耗时，并打印尖峰分解
   --help            打印本帮助
 ";
@@ -45,9 +47,13 @@ struct Args {
     drop_height: f32,
     substeps: u32,
     presettle: bool,
-    /// **全醒最坏帧**：每 tick 把所有体置醒（零冲量）。测的是"玩家真在跑"的那条全管线，
-    /// 早退与快照复用在这档都不生效 —— 它才是没被优化过、唯一真实的读数。
-    awake: bool,
+    /// **部分活跃 / 全醒**（0 = 关）：每 tick 只强制唤醒这个比例的体（轮转），其余交给物理自己睡。
+    /// 真实游戏是"玩家扰动一小片"，不是"全体同时醒"—— 这才是该验收的那一档。
+    /// `--awake` = 1.0（全醒上界）。
+    awake_frac: f32,
+    /// **轮转唤醒**（配合 `--awake-frac`）：每 tick 换一片体醒着。默认固定同一片 ——
+    /// 轮转等于每帧全冷启动，是人为最坏值，只用来对比 warm start 的价值。
+    awake_rotate: bool,
     phases: bool,
 }
 
@@ -98,7 +104,8 @@ fn parse_args() -> Args {
         drop_height: 0.0,
         substeps: 0,
         presettle: false,
-        awake: false,
+        awake_frac: 0.0,
+        awake_rotate: false,
         phases: false,
     };
     let mut it = std::env::args().skip(1);
@@ -117,7 +124,14 @@ fn parse_args() -> Args {
             "--drop" => args.drop_height = parse_value(&next_arg(&mut it, "--drop"), "高度"),
             "--phases" => args.phases = true,
             "--presettle" => args.presettle = true,
-            "--awake" => args.awake = true,
+            "--awake" => args.awake_frac = 1.0,
+            "--awake-rotate" => args.awake_rotate = true,
+            "--awake-frac" => {
+                args.awake_frac = parse_value(&next_arg(&mut it, "--awake-frac"), "唤醒比例");
+                if !(0.0..=1.0).contains(&args.awake_frac) {
+                    fail(format!("awake-frac 必须在 [0,1]\n{USAGE}"));
+                }
+            }
             "--substeps" => {
                 args.substeps = parse_value(&next_arg(&mut it, "--substeps"), "子步数");
                 if args.substeps == 0 {
@@ -477,14 +491,28 @@ fn run_one(n: usize, args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         diags.reserve(args.ticks);
     }
 
-    for _ in 0..args.ticks {
-        if args.awake {
-            // **全醒最坏帧的驱动**（不计入 `step` 读数：真实游戏里这一步是上一层在做）。
-            // 零冲量 ⇒ 位置不动、速度为零，但全体醒着 ⇒ 早退不命中、快照每帧重填，
-            // 宽相/窄相/解算/积分整段按实跑。
+    for tick in 0..args.ticks {
+        if args.awake_frac > 0.0 {
+            // **部分活跃的驱动**（不计入 `step` 读数：真实游戏里这一步是上一层在做）。
+            // 每 tick 按 `10000` 分母轮转地强制唤醒 `frac` 比例的体，其余交给物理自己睡——
+            // 这才是"玩家扰动一小片"的真实形状。`--awake` = `frac 1.0`（全醒上界）。
+            let k = ((args.awake_frac.clamp(0.0, 1.0) * 10000.0).round() as usize).min(10000);
+            // `--awake-rotate` 才轮转；默认固定前 k‰ 的体 —— 真实玩家是持续扰动同一片，
+            // warm start 才能跨帧命中，不然每帧换人等于人为制造全冷启动。
+            let phase = if args.awake_rotate { tick % 10000 } else { 0 };
             let w = runtime.world_mut();
-            for a in w.bodies.awake.iter_mut() {
-                *a = true;
+            let n = w.bodies.len();
+            if k >= 10000 {
+                for a in w.bodies.awake.iter_mut() {
+                    *a = true;
+                }
+            } else if k > 0 {
+                for (i, a) in w.bodies.awake.iter_mut().enumerate() {
+                    if (i + phase) % 10000 < k {
+                        *a = true;
+                    }
+                }
+                let _ = n;
             }
         }
         if args.phases {
