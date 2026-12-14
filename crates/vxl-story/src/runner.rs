@@ -93,10 +93,17 @@ impl StoryRunner {
     }
 
     /// 推进一格；失败也记账。
+    ///
+    /// **每次被接受的推进都会自动留底**（`MAX_CHECKPOINTS` 份，超出丢最旧）：
+    /// 玩家误选、演出跳拍、上层发现剧情不对，随时能 [`Self::rollback`] 回到上一个
+    /// 剧情节点 —— 这就是“试错机制”的最小实现，不需要调用方记得手动打点。
+    /// 被拒绝的推进状态没变，不留底（留了只会把有用的旧点挤掉）。
     pub fn advance(&mut self, edge: u32) -> Result<Step, Violation> {
         let epoch = self.state.epoch();
+        let before = self.state.checkpoint();
         match self.state.advance(&self.graph, edge) {
             Ok(step) => {
+                self.push_checkpoint(before);
                 self.push(LogEntry::Accepted { edge, step });
                 Ok(step)
             }
@@ -116,12 +123,17 @@ impl StoryRunner {
         self.state.set_flag(id, value)
     }
 
-    /// 存一个检查点。
+    /// 存一个检查点（显式打点；`advance` 已自动打，这个入口留给“非剧情变更前手动留底”）。
     pub fn checkpoint(&mut self) {
+        let cp = self.state.checkpoint();
+        self.push_checkpoint(cp);
+    }
+
+    fn push_checkpoint(&mut self, cp: Checkpoint) {
         if self.checkpoints.len() >= MAX_CHECKPOINTS {
             self.checkpoints.remove(0);
         }
-        self.checkpoints.push(self.state.checkpoint());
+        self.checkpoints.push(cp);
     }
 
     /// 回到最近的检查点。没有检查点则返回 `None`。

@@ -109,8 +109,10 @@ Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Audit.
   调用方可以选择等观测、或把 `pending` 收敛成 `pass`/`deny`。
 - **补演清单**：`repair::plan(graph, state, target)` 按拓扑序返回“还差哪些节点”，
   由上层按自己的演出方式补，不替玩家通关。
-- **检查点回滚**：`StoryRunner::checkpoint` / `rollback` 保存与恢复
-  `cur`、`done`、`flags`、`epoch`；最多 16 个，超出丢最旧。回滚也写日志。
+- **检查点回滚（自动留底）**：`advance` **每次被接受就自动存一份**（`cur`/`done`/`flags`/`epoch`），
+  最多 16 份、超出丢最旧；被拒绝的推进状态没变、不占坑。所以“误选、跳拍、发现剧情不对”
+  随时能 `rollback()` 回上一个剧情节点 —— 试错机制不靠调用方记得打点。`checkpoint()`
+  保留给“非剧情变更前手动留底”。回滚也写日志（`LogEntry::Rolled`）。
 - **读档强制审计**：读档只走 `load`，它在交出运行时之前审计一次；`from_parts` 仍公开，
   但只校验形状，且 `StoryRunner::with_state` 已收成 crate 内 —— 外面拼不出“带病运行时”。详见 §7。
 - **事实不可撤销**：`set_flag` 允许 `deny/pending → pass`，但 `pass` 之后不能改回，
