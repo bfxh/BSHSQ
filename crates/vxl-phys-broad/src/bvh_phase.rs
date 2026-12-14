@@ -404,6 +404,13 @@ impl BvhBroadPhase {
 }
 
 impl BroadPhase for BvhBroadPhase {
+    /// 清空叶子表：下一次 `compute_pairs` 会看到 `leaves.len() != n` ⇒ `full = true`
+    /// （AABB 全量重算 + 树重建 + `cache_fat` 失效），正是状态回滚后需要的路径。
+    fn invalidate(&mut self) {
+        self.leaves.clear();
+        self.cache_fat.clear();
+    }
+
     fn compute_pairs(
         &mut self,
         bodies: &BodySet,

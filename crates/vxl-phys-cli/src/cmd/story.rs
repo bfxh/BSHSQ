@@ -7,6 +7,7 @@
 
 use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene};
+use vxl_phys_sim::SimId;
 use vxl_phys_sim_runtime::Runtime;
 use vxl_story::{build, decode, encode, Beat, BeatId, Edge, Guard, StoryRunner, Tri};
 
@@ -129,6 +130,26 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
     }
     if breaks > 0 {
         return Err(out + "叙事破损：世界已停摆，需要回滚或补演");
+    }
+    // ④ 叙事与物理**一起**回滚：退一格，落体必须跟着回到「剧情还停在上一节点」的那一帧。
+    let y_before = runtime.snapshot().body(SimId(1)).map(|b| b.position.y);
+    let cur_before = runtime.story().map(|r| r.state().cur().0);
+    match runtime.rewind() {
+        Ok(cp) => {
+            let y_after = runtime.snapshot().body(SimId(1)).map(|b| b.position.y);
+            let cur_after = runtime.story().map(|r| r.state().cur().0);
+            let (y0, y1) = match (y_before, y_after) {
+                (Some(a), Some(b)) => (format!("{a:.3}"), format!("{b:.3}")),
+                _ => ("?".into(), "?".into()),
+            };
+            out.push_str(&format!(
+                "回滚 {} → {}（回到 epoch {}）：落体 y {y0} → {y1}（世界一起退回）\n",
+                cur_before.map_or(u32::MAX, |c| c),
+                cur_after.map_or(u32::MAX, |c| c),
+                cp.epoch()
+            ));
+        }
+        Err(err) => out.push_str(&format!("回滚失败（{err}）：两边都没动\n")),
     }
     Ok(out)
 }

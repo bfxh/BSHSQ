@@ -44,7 +44,7 @@
 
 | crate | 职责 | 关键类型/接口 | 依赖 | 状态 | 热路径 | 规模 |
 |---|---|---|---|---|---|---|
-| `vxl-phys-broad` | 宽相：二叉 AoS 增量 BVH（生产）+ 网格哈希（对照）+ 两个**未接线**宽树研究模块 | `BroadPhase::{compute_pairs, query_aabb, cand_total}`、`DynamicBvh` | core | ✅ | 🔥 每 tick 全量 | 3.9k / 30 测 |
+| `vxl-phys-broad` | 宽相：二叉 AoS 增量 BVH（生产）+ 网格哈希（对照）+ 两个**未接线**宽树研究模块 | `BroadPhase::{compute_pairs, query_aabb, invalidate, cand_total}`、`DynamicBvh` | core | ✅ | 🔥 每 tick 全量 | 3.9k / 30 测 |
 | `vxl-phys-narrow` | 窄相：盒 SAT + 裁剪流形 / 球解析 / 高度场特化 / **provider 通道** | `NarrowPhase::collide`、`Manifold`、`CollisionProvider` 实现（高度场） | core | ✅ | 🔥 每 tick 每对 | 2.5k / 22 测 |
 | `vxl-phys-solver` | 求解：顺序冲量 + 软接触 + 摩擦锥 + 并查集分岛 + 岛级休眠 + warm 槽位表 | `ImpulseSolver::solve`、`SolverParams` | core, narrow | ✅ | 🔥 每 tick × 迭代 | 1.3k / 1 测 |
 | `vxl-phys-integrate` | 半隐式欧拉 + 固定步/子步 | `Integrator::{integrate_velocities, integrate_positions}` | core | ✅ | 🔥 每 tick | 112 / 2 测 |
@@ -188,7 +188,7 @@
 | crate | 层 | 职责 | 依赖 | 状态 |
 |---|---|---|---|---|
 | `vxl-phys-sim` | 模拟器场景层 | `Scene` / `BodySpec` / `FixedClock` / `Snapshot`；构建期校验 | `vxl-phys-core` | ✅ 带测试 |
-| `vxl-phys-sim-runtime` | 模拟器运行时层 | `Scene -> vxl_phys::World`、`RuntimeConfig` 配置面、固定步、快照读回（全睡帧复用）、运动学驱动、叙事放行闸（`attach_story`，终态/歪档冻结玩家驱动）、`step_gated`（游戏口径 tick：叙事破损一帧都不推进）、装载后预沉降（`presettle`，把冷启 31 帧压到 1 帧）、**快照复用**（全睡帧只刷 tick/time，1M 体 10.9 → 0 ms；`world_mut` 等出口标脏）、`reset_diagnostics`、`sim_bench` 基准、`story_scene` 关卡示例（接闸→拦捷径→冻结→回滚→读档门） | `vxl-phys`, `vxl-phys-sim`, `vxl-story` | ✅ 带球落盒 / 配置接线 / 叙事闸测试 + 基准 |
+| `vxl-phys-sim-runtime` | 模拟器运行时层 | `Scene -> vxl_phys::World`、`RuntimeConfig` 配置面、固定步、快照读回（全睡帧复用）、运动学驱动、叙事放行闸（`attach_story`，终态/歪档冻结玩家驱动）、`step_gated`（游戏口径 tick：叙事破损一帧都不推进）、装载后预沉降（`presettle`，把冷启 31 帧压到 1 帧）、**快照复用**（全睡帧只刷 tick/time，1M 体 10.9 → 0 ms；`world_mut` 等出口标脏）、`reset_diagnostics`、**叙事×物理配对回滚**（`rewind`/`rewind_to`：每次被接受的叙事推进留一份 `SavePoint`，回滚时世界与时钟一起退；恢复强制宽相全量重建）、`sim_bench` 基准、`story_scene` 关卡示例（接闸→拦捷径→冻结→回滚→读档门） | `vxl-phys`, `vxl-phys-sim`, `vxl-story` | ✅ 带球落盒 / 配置接线 / 叙事闸测试 + 基准 |
 
 分层理由、性能边界与 Lean 模型见 [`SIM-LAYER.md`](SIM-LAYER.md)。物理仍由现有
 `vxl-phys` 管线执行；这两个 crate 不复制宽相/窄相/求解/积分。

@@ -53,6 +53,13 @@ impl FixedClock {
         self.tick = self.tick.saturating_add(1);
         self.tick
     }
+
+    /// **把时钟拨回指定 tick**（状态回滚用）。
+    ///
+    /// 只该用在「世界也被一起回滚」的场合：单拨时钟会让 `time_s` 与体位置对不上。
+    pub fn set_tick(&mut self, tick: u64) {
+        self.tick = tick;
+    }
 }
 
 #[cfg(test)]

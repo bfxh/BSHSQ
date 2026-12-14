@@ -76,8 +76,8 @@ Rust 与 Lean 是**同一套语义的两份实现**：Rust 负责跑，Lean 负�
 
 ## 5. 定理 ↔ Rust 入口对照
 
-Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Audit.lean` / `Runtime.lean`，
-`lake build` 零警告、**零 `sorry`**。
+Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Audit.lean` / `Runtime.lean` /
+`Rewind.lean`，`lake build` 零警告、**零 `sorry`**（18 jobs）。
 
 | Lean 定理 | 内容 | Rust 对应 |
 |---|---|---|
@@ -105,6 +105,10 @@ Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Audit.
 | `gated_chain_from_damaged_stays` | 破损之后任意长链都停在原地 | 歪档连一帧都跑不起来 |
 | `checkpointed_sound` | 自动留底的每一份都过审 | `StoryRunner::advance` 前自动 `checkpoint` |
 | `restore_keeps_breaks` | 回滚到健康快照后仍健康 | `StoryRunner::rollback` |
+| `rewind_syncs_frame` | 成功回滚后世界帧号 = 配对里记的那一帧 | `Runtime::rewind` 写回 `world.tick` + `clock.set_tick` |
+| `rewind_shrinks` | 回滚一次账本恰好少一份 | `Runtime::rewind` 同步收窄 `saves` |
+| `rewind_some_of_nonempty` | 有配对就一定退得动 | `rewind` 先查配对再动状态 |
+| `rewind_none_of_empty` | 没配对就只能返回空（两边都不动） | `RuntimeError::NoSavePoint` 先查后动 |
 
 ## 6. 纠错机制（引擎侧，不是剧情侧）
 
@@ -174,6 +178,32 @@ vxl_story::load(graph, cur, done, flags, epoch) -> Result<StoryRunner, LoadError
 **抹掉起点 done 位 → 产不出运行时**（`Damaged` + `needs_rollback`）；抹掉已过节点的位 →
 补演无路，`salvage` 必须原样退回、状态一个字节不改。
 
+### 7.2 叙事 × 物理配对回滚：`Runtime::rewind` / `rewind_to`
+
+**只退剧情不退物理，是比不让退更糟的状态**：剧情说“门还没开”，门内的体却已经被推到门后了。
+所以运行时给每次**被接受的** `advance_story` 配一份物理存档点（`SavePoint`：全体的
+`position/rotation/linvel/angvel/awake/sleep_timer` + `world.tick` + 剧情 `epoch/cur`）：
+推进前留底、被拒丢弃，栈深与检查点同为 16。`attach_story` 先留一份基点，保证“退到第一格”也退得动。
+
+- `rewind()` 退一格、`rewind_to(beat)` 一步退回指定节点，**剧情与物理一起退**；
+- 恢复语义是**配对存档点**：世界回到“剧情仍停在该节点”的那一帧，不是“退 N 帧”（后者要每帧存全量，
+  10 万体约 12 MB/帧）；
+- 先查配对再动状态：找不到配对的存档点返回 `NoSavePoint`，剧情**一个字节都没退**（两边绝不单边动）；
+- 写回是“位置 + 姿态 + 双速度 + 睡眠标志 + 睡眠计时”，角速度走 `set_angvel_raw`（**不唤醒**）——
+  回滚要把“睡着”也一起恢复，不能借道会 `wake` 的 `set_angvel`；顺带清 `force/torque`，避免旧冲量跨帧。
+
+**最大的坑在宽相**：`BvhBroadPhase` 的 AABB 是增量维护的（睡眠体与静态体沿用上帧值，注释里明写
+“绝不 clear”），`detect_sleep_flip` 只清 `cache_fat`。恢复把体搬回旧位置后，睡着的体在增量分支里
+被 `continue` 跳过 ⇒ 树里的叶子停在旧位置 ⇒ **贴地的盒子在树里查不到**，后续任何窄相都拿不到它。
+所以 `BroadPhase` 新增默认空方法 `invalidate()`，`BvhBroadPhase` 实现为清 `leaves`（下次
+`leaves.len() != n` ⇒ `full = true` ⇒ AABB 全算 + 树重建），由 `World::invalidate_broadphase()`
+暴露给运行时，恢复路径必调。代价是一次全量重建（10 万体 ≈16 ms），回滚是低频操作，可以接受。
+
+回归门 `tests/story_rewind.rs`（6 条）：回滚后**位置与双速度逐位相等、世界与时钟同 tick**；
+`rewind_to` 回到指定节点那一帧；空检查点栈回滚被拒且状态不动；接入即有 1 个基点、被拒推进不占坑；
+跨世界恢复判 `SaveShape`；以及**宽相重建**——把睡着的盒子搬到 20 m 高空（叶子跟着上去）再恢复回贴地，
+`query_aabb` 必须在贴地处查到它（去掉 `invalidate` 这条门立刻红，实测命中只剩地面 `[0]`）。
+
 ## 8. 边界（没有证明的部分）
 
 - Lean 证的是抽象模型：`Accepted` 关系、三值求值与补演判定；**不证** Rust 的内存布局、
@@ -189,7 +219,10 @@ vxl_story::load(graph, cur, done, flags, epoch) -> Result<StoryRunner, LoadError
   一旦建了绑定表，`set_kinematic_*` 只放行**当前节点**绑定的体（`NotBoundToBeat`），
   剧情没走到那一段，玩家就推不动那个对象。不建绑定表 = 不限制（默认、向后兼容）。
 - **试错有三档深度**：`advance` 自动留底 → `rollback()` 退一格 → `rollback_to(beat)` 一次
-  退回指定节点（栈深 16）。找不到目标时状态一个字节不改。
+  退回指定节点（栈深 16）。找不到目标时状态一个字节不改。物理侧同深：`rewind()` / `rewind_to()`。
+- **配对存档点不进 `VXLS`**：`save::encode` 写的是剧情（含检查点栈），不写物理存档点 ——
+  所以“读档后剧情能退、物理还退不动”。要跨档回滚物理，得让上层把 `SavePoint` 一起落盘
+  （体状态是 `f32` 大块，格式留给集成方按自己的压缩口径定）。
 - 不是物理引擎的一部分：不依赖 `vxl-phys`，也不被 `vxl-phys` 依赖；只有
   `vxl-phys-sim-runtime` 单向依赖本层。
 

@@ -18,9 +18,11 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod rewind;
 mod story_link;
 
 pub use config::RuntimeConfig;
+pub use rewind::SavePoint;
 
 use vxl_phys::{BodyBuildExt, BodyId, KinematicExt, World};
 use vxl_phys_sim::{
@@ -56,6 +58,15 @@ pub enum RuntimeError {
         /// 当前剧情节点。
         beat: BeatId,
     },
+    /// 找不到与目标剧情节点配对的物理存档点（剧情**没退**，两边仍对齐）。
+    NoSavePoint(BeatId),
+    /// 物理存档点的体数与当前世界不符（不属同一个世界，拒绝写回）。
+    SaveShape {
+        /// 存档里的体数。
+        expected: usize,
+        /// 当前世界的体数。
+        found: usize,
+    },
 }
 
 impl From<SceneError> for RuntimeError {
@@ -84,6 +95,13 @@ impl std::fmt::Display for RuntimeError {
             Self::NotBoundToBeat { id, beat } => {
                 write!(f, "body {id:?} is not bound to beat {}", beat.0)
             }
+            Self::NoSavePoint(id) => {
+                write!(f, "no physics save point paired with beat {}", id.0)
+            }
+            Self::SaveShape { expected, found } => write!(
+                f,
+                "save point shape mismatch: saved {expected} bodies, world has {found}"
+            ),
         }
     }
 }
@@ -99,6 +117,8 @@ impl std::error::Error for RuntimeError {
             | Self::NoStory
             | Self::StoryDamaged(_)
             | Self::StoryFrozen(_)
+            | Self::NoSavePoint(_)
+            | Self::SaveShape { .. }
             | Self::NotBoundToBeat { .. } => None,
         }
     }
@@ -120,6 +140,9 @@ pub struct Runtime {
     /// **剧情节点 → 场景体号**。空 = 不限制驱动（默认、向后兼容）；一旦有绑定，
     /// 每帧只允许驱动**当前节点**绑定的体 —— 剧情没到那一段，玩家就推不动它。
     beat_bodies: Vec<(BeatId, Vec<SimId>)>,
+    /// **物理存档点栈**：与剧情检查点同深、同一次触发（`advance_story` 前留底），
+    /// 让 `rewind*` 能把世界和剧情一起退。上限见 [`rewind::MAX_SAVES`]。
+    saves: Vec<SavePoint>,
 }
 
 impl Runtime {
@@ -166,6 +189,7 @@ impl Runtime {
             snapshot_dirty: true,
             story: StoryLink::empty(),
             beat_bodies: Vec::new(),
+            saves: Vec::new(),
         })
     }
 
@@ -273,6 +297,9 @@ impl Runtime {
     /// 接上叙事层；此后玩家驱动要过 [`Self::story_allows_motion`] 的闸。
     pub fn attach_story(&mut self, runner: StoryRunner) {
         self.story.attach(runner);
+        // 基点：剧情起点也要有配对的物理存档点，否则「退到第一格」只能退剧情。
+        let base = self.capture_save();
+        self.push_save(base);
     }
 
     /// 摘掉叙事层，驱动闸恢复恒放行。
@@ -292,7 +319,13 @@ impl Runtime {
 
     /// 推进一格叙事。被拒时叙事层已把这次拒绝写进自己的日志，这里只报错。
     pub fn advance_story(&mut self, edge: u32) -> Result<Step, RuntimeError> {
-        self.story.advance(edge)
+        // 推进前留底：这份世界状态对应「剧情还停在当前节点」。被拒时丢弃，不占坑。
+        let save = self.capture_save();
+        let out = self.story.advance(edge);
+        if out.is_ok() {
+            self.push_save(save);
+        }
+        out
     }
 
     /// 叙事放行闸：未接入时恒 `Ok`；接入后要求审计为空且当前节点不是终态。
