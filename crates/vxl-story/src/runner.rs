@@ -133,6 +133,15 @@ impl StoryRunner {
         self.state.set_flag(id, value)
     }
 
+    /// **调试/测试专用**：抹掉一个节点的“已完成”记账，返回是否真的抹了。
+    ///
+    /// 生产路径不该有调用者 —— 抹掉已完成节点就是造一份「缺前置」型歪档。
+    /// 它存在的理由：伤害必须**可复现**，否则自愈、读档门、回滚这三条路只能靠
+    /// 手改二进制来测。抹完不自动留检查点：破的是当前状态，不是历史。
+    pub fn damage_done(&mut self, id: BeatId) -> bool {
+        self.state.forget_done(id)
+    }
+
     /// 存一个检查点（显式打点；`advance` 已自动打，这个入口留给“非剧情变更前手动留底”）。
     pub fn checkpoint(&mut self) {
         let cp = self.state.checkpoint();

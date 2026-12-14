@@ -132,6 +132,15 @@ impl std::error::Error for RuntimeError {
     }
 }
 
+/// 一帧自愈推进的结果（[`Runtime::step_recovering`]）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Tick {
+    /// 这一帧为了自愈退了几格（0 = 根本没坏，直接推进）。
+    pub rewound: u32,
+    /// 推进之后剧情停在哪（没接叙事层时为 `BeatId(0)`）。
+    pub at: BeatId,
+}
+
 /// 场景 + BSHSQ 世界 + 固定步时钟。
 pub struct Runtime {
     world: World,
@@ -231,6 +240,36 @@ impl Runtime {
         }
         self.step();
         Ok(())
+    }
+
+    /// **一帧（带自愈）**：叙事被审计判破损时，先退回最近的健康检查点，再推进这一帧。
+    ///
+    /// 与 [`Self::step_gated`] 的分工：那个是「坏了就冻住、等上层决定」，
+    /// 这个是「坏了先自己退到还能演的地方」。一次账本错位（跳拍、少记一拍、
+    /// 外部工具改档）不该把玩家永久卡在墙里 —— 退回去还能继续演，才叫试错机制。
+    ///
+    /// 规矩：
+    /// - 只退到**审计全绿**的检查点：退完仍破损就继续退，最多把历史退完；
+    /// - 退不动（没检查点、没有配对存档点）就按原地冻结报错，世界与时钟一格不动
+    ///   （`rewind` 先定位后动手，失败不留半个状态）；
+    /// - 退成功后照常推进一帧，返回退了几个与停在哪个节点。
+    pub fn step_recovering(&mut self) -> Result<Tick, RuntimeError> {
+        let mut fuel = self.saves.len() as u32 + 1;
+        let mut rewound = 0u32;
+        while self.story.damaged() > 0 {
+            if fuel == 0 {
+                return Err(RuntimeError::StoryDamaged(self.story.damaged()));
+            }
+            fuel -= 1;
+            self.rewind()?;
+            rewound += 1;
+        }
+        self.step();
+        let at = match self.story() {
+            Some(runner) => runner.state().cur(),
+            None => BeatId(0),
+        };
+        Ok(Tick { rewound, at })
     }
 
     /// **装载后预沉降**：先推进一帧拿到接触集，再把「有真实接触且速度近零」的体置睡，

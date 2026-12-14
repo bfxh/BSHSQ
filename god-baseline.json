@@ -1436,9 +1436,9 @@
    "max_type_members": 7
   },
   "crates/vxl-phys-sim-runtime/src/lib.rs": {
-   "file_lines": 430,
+   "file_lines": 469,
    "max_fn_lines": 34,
-   "max_type_members": 23
+   "max_type_members": 24
   },
   "crates/vxl-phys-sim-runtime/src/rewind.rs": {
    "file_lines": 220,
@@ -1503,6 +1503,11 @@
   "crates/vxl-phys-sim-runtime/tests/story_gate.rs": {
    "file_lines": 161,
    "max_fn_lines": 31,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-sim-runtime/tests/story_heal.rs": {
+   "file_lines": 160,
+   "max_fn_lines": 51,
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/story_link.rs": {
@@ -3056,9 +3061,9 @@
    "max_type_members": 0
   },
   "crates/vxl-story/src/runner.rs": {
-   "file_lines": 204,
+   "file_lines": 213,
    "max_fn_lines": 19,
-   "max_type_members": 17
+   "max_type_members": 18
   },
   "crates/vxl-story/src/save.rs": {
    "file_lines": 394,
@@ -3066,9 +3071,9 @@
    "max_type_members": 2
   },
   "crates/vxl-story/src/state.rs": {
-   "file_lines": 221,
+   "file_lines": 236,
    "max_fn_lines": 34,
-   "max_type_members": 14
+   "max_type_members": 15
   },
   "crates/vxl-story/src/tri.rs": {
    "file_lines": 98,
@@ -4246,7 +4251,7 @@
   },
   "crates/vxl-phys-sim-runtime::Runtime": {
    "fields": 10,
-   "methods": 27
+   "methods": 28
   },
   "crates/vxl-phys-sim-runtime::RuntimeConfig": {
    "fields": 1,
@@ -4275,6 +4280,10 @@
   "crates/vxl-phys-sim-runtime::StoryLink": {
    "fields": 0,
    "methods": 8
+  },
+  "crates/vxl-phys-sim-runtime::Tick": {
+   "fields": 2,
+   "methods": 0
   },
   "crates/vxl-phys-sim-runtime::crate": {
    "fields": 0,
@@ -4850,11 +4859,11 @@
   },
   "crates/vxl-story::StoryRunner": {
    "fields": 5,
-   "methods": 17
+   "methods": 18
   },
   "crates/vxl-story::StoryState": {
    "fields": 4,
-   "methods": 14
+   "methods": 15
   }
  }
 }

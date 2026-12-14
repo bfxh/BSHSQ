@@ -155,6 +155,21 @@ impl StoryState {
         })
     }
 
+    /// **调试/测试专用**：抹掉一个节点的“已完成”记账，返回是否真的抹了。
+    ///
+    /// 生产路径没有调用者 —— 它的用途是让伤害**可复现**（QA 手滑、外部工具改档、
+    /// 演出脚本跳拍），好在自愈与读档门上做回归。抹完之后审计大概率转红，
+    /// 那正是要测的东西。
+    pub(crate) fn forget_done(&mut self, id: BeatId) -> bool {
+        match self.done.get_mut(id.index()) {
+            Some(slot) if *slot => {
+                *slot = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// 深拷贝当前状态，供回滚使用。
     pub fn checkpoint(&self) -> Checkpoint {
         Checkpoint {

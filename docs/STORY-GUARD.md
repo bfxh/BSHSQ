@@ -77,7 +77,8 @@ Rust 与 Lean 是**同一套语义的两份实现**：Rust 负责跑，Lean 负�
 ## 5. 定理 ↔ Rust 入口对照
 
 Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Reach.lean` / `Audit.lean` /
-`Runtime.lean` / `Rewind.lean` / `Recover.lean`，`lake build` 零警告、**零 `sorry`**（22 jobs）。
+`Runtime.lean` / `Rewind.lean` / `Recover.lean` / `Heal.lean`，`lake build` 零警告、
+**零 `sorry`**（24 jobs）。
 
 | Lean 定理 | 内容 | Rust 对应 |
 |---|---|---|
@@ -119,6 +120,9 @@ Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Reach.
 | `firstHealthy_spec` | 胜出的是“健康且前面全坏”的那一格 | `restore_newest_healthy` 的挑槽顺序 |
 | `firstHealthy_none` | 交不出格时每个槽都坏 | 全坏 ⇒ 返回错误且世界不动 |
 | `all_false_none` | 全坏就一定交不出格（不随便给一格） | 同上（反方向） |
+| `rolls_healthy` | 回滚的落点必然过审 | `rewind` 只落到检查点上 |
+| `heal_healthy` | 自愈交出的状态必然过审 | `step_recovering` 的循环条件（破损就继续退） |
+| `heal_stuck_without_roll` | 没得退就只能原地不动 | 无检查点/无配对 ⇒ 报错且世界不动 |
 
 ## 6. 纠错机制（引擎侧，不是剧情侧）
 
@@ -134,6 +138,11 @@ Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Reach.
   保留给“非剧情变更前手动留底”。回滚也写日志（`LogEntry::Rolled`）。
 - **读档强制审计**：读档只走 `load`，它在交出运行时之前审计一次；`from_parts` 仍公开，
   但只校验形状，且 `StoryRunner::with_state` 已收成 crate 内 —— 外面拼不出“带病运行时”。详见 §7。
+- **运行中自愈**：`Runtime::step_recovering` —— 叙事被判破损时，先退回最近的**健康**检查点
+  （剧情与物理一起退，`rewind` 的配对规矩照旧），退到审计全绿再推进这一帧，
+  返回 `Tick { rewound, at }` 让上层如实提示“退回了哪一段”。退不动就按原地冻结报错，
+  世界与时钟一格不动 —— 宁可冻住，也不假装修好。`step_gated` 仍是“不自动退”的严格口径，
+  两条路并存：要绝对确定性（回放、基准）走 `step_gated`，要玩家不卡死走 `step_recovering`。
 - **事实不可撤销**：`set_flag` 允许 `deny/pending → pass`，但 `pass` 之后不能改回，
   防止“已经发生的事被重写”。
 - **闸的成本（实测，`examples/gate_cost.rs`）**：`step_gated` 每帧全量审计、故意不缓存，
@@ -344,6 +353,9 @@ bodies body_count × 57           （pos 12 | rot 16 | linvel 12 | angvel 12 | a
   剧情没走到那一段，玩家就推不动那个对象。不建绑定表 = 不限制（默认、向后兼容）。
 - **试错有三档深度**：`advance` 自动留底 → `rollback()` 退一格 → `rollback_to(beat)` 一次
   退回指定节点（栈深 16）。找不到目标时状态一个字节不改。物理侧同深：`rewind()` / `rewind_to()`。
+- **自愈只在历史范围内退**：`step_recovering` 能退多远，等于“还有几份检查点 + 配对存档点”
+  （上限 16）。历史用完仍破损就报错冻结 —— 它修的是**账本错位**（跳拍、少记一拍），
+  修不了“图本身坏了 / 存档缺前置”，后两条走补演（`salvage`）与读档门（§7.5）。
 - **配对存档点不进 `VXLS`**：`save::encode` 写的是剧情（含检查点栈），不写物理存档点。
   要连世界一起存，用运行时的 `VXLR`（§7.3）—— 但它只带**当前那一帧**，回滚历史不落盘
   （每推进一格存全量世界，10 万体约 12 MB/份）。
@@ -354,7 +366,9 @@ bodies body_count × 57           （pos 12 | rot 16 | linvel 12 | angvel 12 | a
 
 ```bash
 cargo test -p vxl-story
+cargo test -p vxl-phys-sim-runtime
 cargo run -p vxl-story --example story_demo
+cargo run -p vxl-phys-cli -- story 3
 
 export PATH="$HOME/.elan/bin:$PATH"
 cd crates/vxl-story/lean && lake build

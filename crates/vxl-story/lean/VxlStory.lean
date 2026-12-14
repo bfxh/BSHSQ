@@ -7,3 +7,4 @@ import VxlStory.Reach
 import VxlStory.Runtime
 import VxlStory.Rewind
 import VxlStory.Recover
+import VxlStory.Heal
