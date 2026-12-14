@@ -19,11 +19,13 @@
 
 mod config;
 mod rewind;
+mod save_ring;
 mod save_runtime;
 mod story_link;
 
 pub use config::RuntimeConfig;
 pub use rewind::SavePoint;
+pub use save_ring::{LoadReport, SaveRing, RING_SLOTS};
 pub use save_runtime::{
     seal as seal_save, SaveIoError, MAGIC as SAVE_MAGIC, VERSION as SAVE_VERSION,
 };
@@ -147,6 +149,9 @@ pub struct Runtime {
     /// **物理存档点栈**：与剧情检查点同深、同一次触发（`advance_story` 前留底），
     /// 让 `rewind*` 能把世界和剧情一起退。上限见 [`rewind::MAX_SAVES`]。
     saves: Vec<SavePoint>,
+    /// **自动存档环**：坏档不等于进度全丢 —— 从新到旧试，第一个健康的胜出。
+    /// 只存字节，不占世界的结构；容量见 [`save_ring::RING_SLOTS`]。
+    ring: SaveRing,
 }
 
 impl Runtime {
@@ -194,6 +199,7 @@ impl Runtime {
             story: StoryLink::empty(),
             beat_bodies: Vec::new(),
             saves: Vec::new(),
+            ring: SaveRing::default(),
         })
     }
 

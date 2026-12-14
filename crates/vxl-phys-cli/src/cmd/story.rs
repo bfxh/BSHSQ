@@ -178,11 +178,48 @@ fn runtime_save_round_trip(runtime: &mut Runtime) -> String {
     };
     let cur = runtime.story().map_or(u32::MAX, |r| r.state().cur().0);
     let tamper = tamper_probe(&bytes, runtime);
+    let ring = ring_probe(runtime);
     format!(
-        "运行时存档 {} 字节（tick {tick}）：y {a} → 跑远 {b} → 读档 {c}；节点 {cur}，回滚基点 {} 份；{tamper}\n",
+        "运行时存档 {} 字节（tick {tick}）：y {a} → 跑远 {b} → 读档 {c}；节点 {cur}，回滚基点 {} 份；{tamper}；{ring}\n",
         bytes.len(),
         runtime.save_points()
     )
+}
+
+/// 存档环演示：最新那份坏了，还能退到上一格 —— 坏档不等于进度全丢。
+fn ring_probe(runtime: &mut Runtime) -> String {
+    if runtime.push_autosave().is_err() {
+        return "环：写档失败".to_string();
+    }
+    runtime.step();
+    if runtime.push_autosave().is_err() {
+        return "环：写档失败".to_string();
+    }
+    let newest = runtime.ring().newest_first().next().map(|(slot, _)| slot);
+    if let Some(slot) = newest {
+        if let Some(bytes) = runtime.ring_mut().slot_mut(slot) {
+            let at = bytes.len().saturating_sub(1);
+            if let Some(byte) = bytes.get_mut(at) {
+                *byte ^= 1;
+            }
+        }
+    }
+    let alive = runtime.snapshot().body(SimId(1)).map(|b| b.position.y);
+    match runtime.restore_newest_healthy() {
+        Ok(report) => {
+            let back = runtime.snapshot().body(SimId(1)).map(|b| b.position.y);
+            let (alive, back) = match (alive, back) {
+                (Some(a), Some(b)) => (format!("{a:.3}"), format!("{b:.3}")),
+                _ => ("?".into(), "?".into()),
+            };
+            format!(
+                "环 {} 格：最新坏 → 跳过 {} 份，y {alive} → 退回 {back}",
+                runtime.ring().capacity(),
+                report.skipped
+            )
+        }
+        Err(err) => format!("环：全坏（{err}）"),
+    }
 }
 
 /// 歪档演示：把第一个体位置字节的最低位翻掉，世界不许动。

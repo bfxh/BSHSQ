@@ -6,3 +6,4 @@ import VxlStory.Audit
 import VxlStory.Reach
 import VxlStory.Runtime
 import VxlStory.Rewind
+import VxlStory.Recover

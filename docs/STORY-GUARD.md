@@ -77,7 +77,7 @@ Rust 与 Lean 是**同一套语义的两份实现**：Rust 负责跑，Lean 负�
 ## 5. 定理 ↔ Rust 入口对照
 
 Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Reach.lean` / `Audit.lean` /
-`Runtime.lean` / `Rewind.lean`，`lake build` 零警告、**零 `sorry`**（20 jobs）。
+`Runtime.lean` / `Rewind.lean` / `Recover.lean`，`lake build` 零警告、**零 `sorry`**（22 jobs）。
 
 | Lean 定理 | 内容 | Rust 对应 |
 |---|---|---|
@@ -116,6 +116,9 @@ Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Reach.
 | `reach_trans` | 可达可传递，补演能分段接力 | `salvage` 每轮重算 `route` |
 | `unreachable_blocks_chain` | 不可达 ⇒ 任何长度的补演都到不了 | `needs_rollback` 的 BFS 判据 |
 | `needs_rollback_rules_out_salvage` | 判“要回滚”时目标里必有一个补不到 | `needs_rollback` 为真 ⇒ `salvage` 必返 `Err`（非保守，是必要） |
+| `firstHealthy_spec` | 胜出的是“健康且前面全坏”的那一格 | `restore_newest_healthy` 的挑槽顺序 |
+| `firstHealthy_none` | 交不出格时每个槽都坏 | 全坏 ⇒ 返回错误且世界不动 |
+| `all_false_none` | 全坏就一定交不出格（不随便给一格） | 同上（反方向） |
 
 ## 6. 纠错机制（引擎侧，不是剧情侧）
 
@@ -242,6 +245,25 @@ bodies body_count × 57           （pos 12 | rot 16 | linvel 12 | angvel 12 | a
 `saves` 只剩 1 份；魔数/版本/截断三种拒法且世界不动；抹掉 `VXLS` 起点位再封口 → `Story(_)` 且世界不动；
 跨场景体数不符 → `Shape` 且世界不动；没接叙事层 → `NoStory`；读档后 `rewind()` 被拒、推进一格后又能退；
 **穷举单比特翻转**（每个字节每一位各翻一次）无一被接受；未封口的改动拒、封口后放行。
+
+### 7.4 存档环：坏档不等于进度全丢
+
+一份档坏了不该逼玩家从头来。`SaveRing`（`push_autosave` / `restore_newest_healthy`）留 3 个槽，
+写入按环形推进（最旧的被覆盖），读档**从新往旧**试，第一个通过校验与审计的胜出：
+
+- **只读不写**：挑槽阶段不碰世界；全坏就返回最后一次错误，世界停在读档前那一帧；
+- **只跳坏档**：被跳过的槽一定解不开（校验/结构/审计之一），不是“随机挑一个能开的”；
+- **退到最近的好档**：宁可退一格，也不退十格 —— 除非那几格真的都坏了；
+- 返回 `LoadReport { slot, skipped }`：上层能据此提示“最近那份坏了，已回到上一格”，
+  而不是悄悄换一份档继续跑。
+
+挑档的规格在 Lean 里锚成 `VxlStory/Recover.lean`：`HealthyAt` 把“这一格健康 + 前面全坏”
+压成一条谓词，`firstHealthy_spec` 说胜出格一定满足它（“不跳好档”与“只跳坏档”合起来
+就是“退到最近的好档”），`firstHealthy_none` / `all_false_none` 说全坏才交不出格。
+
+回归门 `tests/save_ring.rs`（6 条）：空环报 `Short`；没坏档退最新且 `skipped == 0`；
+最新坏 → 正好跳 1 份并退到上一格；两头坏、中间好 → 退到中间那份（少跳一格都不行）；
+全坏 → 报错且世界与剧情一个字节不动；环满覆盖最旧且 `len` 不超容量。
 
 ## 8. 边界（没有证明的部分）
 
