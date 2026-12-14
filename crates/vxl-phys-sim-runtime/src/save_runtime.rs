@@ -25,7 +25,7 @@
 
 use std::fmt;
 
-use vxl_story::SaveError;
+use vxl_story::{LoadError, SaveError};
 
 use crate::rewind::{apply_parts, BodyPose};
 use crate::RuntimeError;
@@ -123,6 +123,20 @@ impl fmt::Display for SaveIoError {
 }
 
 impl std::error::Error for SaveIoError {}
+
+/// 读档结果：干净放行，还是补演修过。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LoadOutcome {
+    /// 审计一次通过，一个节点都没补。
+    Clean,
+    /// 读进来是“缺前置”型歪档，向前补演 `beats` 个节点后转为健康。
+    ///
+    /// 上层应当如实告诉玩家“这一档跳过了一段，已补齐”，而不是当成正常读档。
+    Repaired {
+        /// 补演的节点数（按 `done_count` 增量算）。
+        beats: usize,
+    },
+}
 
 impl From<RuntimeError> for SaveIoError {
     fn from(value: RuntimeError) -> Self {
@@ -238,8 +252,57 @@ impl crate::Runtime {
     /// 世界、帧号、时钟、剧情四者严格对齐。
     pub fn decode_save(&mut self, bytes: &[u8]) -> Result<(), SaveIoError> {
         let parsed = parse(bytes)?;
-        // 剧情先解码（末步强制审计）：破损档在这里就被挡住，世界一个字节没动。
         let runner = vxl_story::decode(&parsed.story).map_err(SaveIoError::Story)?;
+        self.install(parsed, runner)
+    }
+
+    /// 读档，**并且允许向前补演自愈**。
+    ///
+    /// 与 [`Self::decode_save`] 的差别只有一条：读进来如果是“缺前置”型歪档，
+    /// 先试着沿声明边补演到全绿（`Damaged::salvage`），补成了就继续，返回
+    /// [`LoadOutcome::Repaired`]；补不成就原样拒绝 —— 世界一个字节不动。
+    ///
+    /// 为什么值得留这条路：读档失败等于玩家进度全丢。缺前置是最常见的歪档形态
+    /// （跳了一段、少记了一拍），而且**能补**的时候补演不会替玩家通关 ——
+    /// 每一步都走 `advance`，门禁与前置照常裁决。
+    ///
+    /// 边界要讲清：补演只把**叙事账本**补齐，不推进世界 —— 世界仍是存档那一帧。
+    /// 补演停在“审计转绿”那一刻，不会替玩家把剩下的节点演完；上层据此重放或预沉降。
+    pub fn decode_save_repairing(&mut self, bytes: &[u8]) -> Result<LoadOutcome, SaveIoError> {
+        let parsed = parse(bytes)?;
+        let (runner, outcome) = match vxl_story::decode(&parsed.story) {
+            Ok(runner) => (runner, LoadOutcome::Clean),
+            Err(SaveError::Load(LoadError::Damaged(damaged))) => {
+                let before = damaged.state().done_count();
+                match damaged.salvage() {
+                    Ok(runner) => {
+                        let after = runner.state().done_count();
+                        let beats = after.saturating_sub(before);
+                        (runner, LoadOutcome::Repaired { beats })
+                    }
+                    // 补不动：把补演退回后的破损档原样交回，世界仍然没动。
+                    Err(back) => {
+                        return Err(SaveIoError::Story(SaveError::Load(LoadError::Damaged(
+                            back,
+                        ))))
+                    }
+                }
+            }
+            Err(other) => return Err(SaveIoError::Story(other)),
+        };
+        self.install(parsed, runner)?;
+        Ok(outcome)
+    }
+
+    /// 读档的唯一落笔点：世界、时钟、剧情、回滚基点四者一起对齐。
+    ///
+    /// 体数与当前场景不符是**这条路上最后一道校验**（`apply_parts` 拒），
+    /// 所以它必须能把错误传出去 —— 不能吞。
+    fn install(
+        &mut self,
+        parsed: Parsed,
+        runner: vxl_story::StoryRunner,
+    ) -> Result<(), SaveIoError> {
         apply_parts(self.world_mut(), &parsed.bodies, parsed.tick)?;
         self.clock.set_tick(parsed.tick);
         // 历史从读档处重新开始：清空旧的配对，再由 `attach_story` 记下这一帧当基点。

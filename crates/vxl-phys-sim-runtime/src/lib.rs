@@ -27,7 +27,7 @@ pub use config::RuntimeConfig;
 pub use rewind::SavePoint;
 pub use save_ring::{LoadReport, SaveRing, RING_SLOTS};
 pub use save_runtime::{
-    seal as seal_save, SaveIoError, MAGIC as SAVE_MAGIC, VERSION as SAVE_VERSION,
+    seal as seal_save, LoadOutcome, SaveIoError, MAGIC as SAVE_MAGIC, VERSION as SAVE_VERSION,
 };
 
 use vxl_phys::{BodyBuildExt, BodyId, KinematicExt, World};

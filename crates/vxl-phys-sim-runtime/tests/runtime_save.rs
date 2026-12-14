@@ -8,13 +8,44 @@
 
 use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene, SceneError};
-use vxl_phys_sim_runtime::{seal_save, Runtime, SaveIoError};
+use vxl_phys_sim_runtime::{seal_save, LoadOutcome, Runtime, SaveIoError};
 use vxl_story::{build, Beat, BeatId, Edge, Guard, Tri};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// 头部长度（v2 起 30 字节：多了 8 字节校验和）。
 const HEAD: usize = 30;
+/// `VXLS` 自己的头长度：done 位图从这里起。
+const VXLS_HEAD: usize = 38;
+
+/// 四拍链条：序章 → 见门 → 钥匙 → 结局。
+fn long_story() -> Result<vxl_story::StoryRunner, vxl_story::GraphError> {
+    let beats = vec![
+        Beat::root("序章"),
+        Beat::normal("见门", [BeatId(0)]),
+        Beat::normal("钥匙", [BeatId(1)]),
+        Beat::terminal("结局", [BeatId(2)]),
+    ];
+    let edges = vec![
+        Edge::new(BeatId(0), BeatId(1), Guard::open()),
+        Edge::new(BeatId(1), BeatId(2), Guard::open()),
+        Edge::new(BeatId(2), BeatId(3), Guard::open()),
+    ];
+    build(beats, edges)
+}
+
+/// 把 done 位图里第 `beat` 位设成 `on`。位序：第 `38 + beat/8` 字节的第 `beat%8` 位。
+fn set_done_bit(bytes: &mut [u8], beat: usize, on: bool) {
+    let at = HEAD + VXLS_HEAD + beat / 8;
+    let mask = 1u8 << (beat % 8);
+    if let Some(byte) = bytes.get_mut(at) {
+        if on {
+            *byte |= mask;
+        } else {
+            *byte &= !mask;
+        }
+    }
+}
 
 /// 地面 + 动态盒 + 运动学体（恒醒，避免「全睡早退」把帧吞掉）。
 fn scene() -> Result<Scene, SceneError> {
@@ -309,6 +340,76 @@ fn load_resets_rewind_depth_honestly() -> TestResult {
     rt.rewind()?;
     if cur(&rt) != Some(BeatId(1)) {
         return Err("读档后形成的配对退不回去".into());
+    }
+    Ok(())
+}
+
+/// 自愈路径：缺前置型歪档能往前走 ⇒ 补演补齐、交运行时，并如实报 `Repaired`。
+///
+/// 造档方式：正常的 `cur=1、done=[0,1]` 存档，把结局(3)的 done 位强行点亮 ——
+/// 结局的前置(2)没做，这就是“跳过一段”的典型歪档；而 2 在 `cur` 之后，路走得通。
+#[test]
+fn repairing_decode_heals_forward_damage() -> TestResult {
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(long_story()?);
+    rt.step();
+    rt.advance_story(0)?;
+    rt.step();
+    let mut bytes = rt.encode_save()?;
+    // 先把档里剧情换成“cur=1、done=[0,1]”的正常态：上面刚推进到 1，已是这个态。
+    set_done_bit(&mut bytes, 3, true);
+    seal_save(&mut bytes)?;
+
+    let tick = rt.world().tick;
+    let outcome = rt.decode_save_repairing(&bytes)?;
+    match outcome {
+        LoadOutcome::Repaired { beats } => {
+            if beats == 0 {
+                return Err("补演了却报 0 个节点".into());
+            }
+        }
+        LoadOutcome::Clean => return Err("歪档不该报 Clean".into()),
+    }
+    // 补演停在“审计转绿”那一刻：它补齐前置（cur 推到 2），不替玩家把结局演完。
+    if rt.story().map(|s| s.state().cur()) != Some(BeatId(2)) {
+        return Err("补演应停在前置补齐处（cur=2）".into());
+    }
+    let audit = rt.story().map(|s| s.audit().len()).unwrap_or(1);
+    if audit != 0 {
+        return Err(format!("补演后审计仍有 {audit} 条破损").into());
+    }
+    if rt.world().tick != tick {
+        return Err("补演读档没把帧号对齐".into());
+    }
+    Ok(())
+}
+
+/// 补不动的那种歪档：目标在 `cur` 之前 ⇒ 拒绝，世界一个字节不动。
+#[test]
+fn repairing_decode_refuses_unreachable_damage() -> TestResult {
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(long_story()?);
+    rt.step();
+    for edge in 0..3u32 {
+        rt.advance_story(edge)?;
+        rt.step();
+    }
+    // 现在 cur=3（结局），done 全满；把“钥匙”(2) 的位抹掉 ⇒ 结局缺前置，而 3 之后无路。
+    let mut bytes = rt.encode_save()?;
+    set_done_bit(&mut bytes, 2, false);
+    seal_save(&mut bytes)?;
+
+    let tick = rt.world().tick;
+    let pos = rt.world().bodies.position[1];
+    match rt.decode_save_repairing(&bytes) {
+        Err(SaveIoError::Story(_)) => {}
+        other => return Err(format!("补不动的歪档应被拒，实际 {other:?}").into()),
+    }
+    if rt.world().tick != tick || rt.world().bodies.position[1] != pos {
+        return Err("被拒的自愈读档动了世界".into());
+    }
+    if rt.story().map(|s| s.state().cur()) != Some(BeatId(3)) {
+        return Err("被拒的自愈读档动了剧情".into());
     }
     Ok(())
 }
