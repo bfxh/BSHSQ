@@ -126,3 +126,35 @@ fn roundtrip_through_bytes_keeps_the_gate() -> TestResult {
         other => Err(format!("expected StoryRejected (flag still blocked), got {other:?}").into()),
     }
 }
+
+#[test]
+fn bound_body_is_refused_outside_its_beat() -> TestResult {
+    let mut runtime = Runtime::new(scene()?)?;
+    runtime.attach_story(story()?);
+    // 把运动学体绑到「序章」：这一拍玩家能推它。
+    runtime.bind_beat_body(BeatId(0), SimId(2));
+    runtime.set_kinematic_velocity(SimId(2), Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO)?;
+    // 推进到「见门」之后，同一只手就推不动了。
+    runtime.advance_story(0)?;
+    match runtime.set_kinematic_velocity(SimId(2), Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO) {
+        Err(RuntimeError::NotBoundToBeat { id, beat }) => {
+            if id != SimId(2) || beat != BeatId(1) {
+                return Err(format!("wrong binding report: {id:?} @ {beat:?}").into());
+            }
+            Ok(())
+        }
+        other => Err(format!("expected NotBoundToBeat, got {other:?}").into()),
+    }
+}
+
+#[test]
+fn unbound_runtime_keeps_driving() -> TestResult {
+    let mut runtime = Runtime::new(scene()?)?;
+    runtime.attach_story(story()?);
+    // 一行绑定都没建 ⇒ 不限制驱动（向后兼容）。
+    runtime.set_kinematic_velocity(SimId(2), Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO)?;
+    if !runtime.beat_bodies(BeatId(0)).is_empty() {
+        return Err("unbound runtime reported bindings".into());
+    }
+    Ok(())
+}

@@ -183,6 +183,11 @@ vxl_story::load(graph, cur, done, flags, epoch) -> Result<StoryRunner, LoadError
 - 与运行时的接法是**两条路**：`attach_story` 在终态/歪档时冻结运动学驱动（`step()` 本身不推剧情；
   剧情节点由上层推进）；`Runtime::step_gated()` 是游戏口径的 tick —— 每帧先审计，叙事破损就
   **一帧都不推进**，世界停在原地等补齐。纯物理口径（基准、回放、无故事模拟）走 `step()`。
+- **叙事 ↔ 体号的连接点**：`Runtime::bind_beat_body(beat, sim)` 把场景体绑到剧情节点；
+  一旦建了绑定表，`set_kinematic_*` 只放行**当前节点**绑定的体（`NotBoundToBeat`），
+  剧情没走到那一段，玩家就推不动那个对象。不建绑定表 = 不限制（默认、向后兼容）。
+- **试错有三档深度**：`advance` 自动留底 → `rollback()` 退一格 → `rollback_to(beat)` 一次
+  退回指定节点（栈深 16）。找不到目标时状态一个字节不改。
 - 不是物理引擎的一部分：不依赖 `vxl-phys`，也不被 `vxl-phys` 依赖；只有
   `vxl-phys-sim-runtime` 单向依赖本层。
 

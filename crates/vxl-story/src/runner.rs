@@ -149,6 +149,21 @@ impl StoryRunner {
         Ok(cp)
     }
 
+    /// 回退到指定剧情节点：从最近往前找第一个以 `at` 为当前节点的检查点，
+    /// 把它以上的全部弹出后恢复 —— 一次退回几步前，而不是只退一格。
+    ///
+    /// 找不到就原样返回 `NoSuchCheckpoint`（状态一个字节不改）。
+    /// 栈深上限 `MAX_CHECKPOINTS`，所以能退回的范围就是最近 16 个节点。
+    pub fn rollback_to(&mut self, at: BeatId) -> Result<Checkpoint, Violation> {
+        let pos = self
+            .checkpoints
+            .iter()
+            .rposition(|cp| cp.cur() == at)
+            .ok_or(Violation::NoSuchCheckpoint(at))?;
+        self.checkpoints.truncate(pos + 1);
+        self.rollback()
+    }
+
     /// 到 `target` 的补演清单。
     pub fn repair_plan(&self, target: BeatId) -> Vec<BeatId> {
         repair::plan(&self.graph, &self.state, target)

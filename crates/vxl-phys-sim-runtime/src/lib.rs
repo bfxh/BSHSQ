@@ -49,6 +49,13 @@ pub enum RuntimeError {
     StoryFrozen(BeatId),
     /// 叙事推进被拒（原因见 `vxl_story::Violation`，叙事层已记日志）。
     StoryRejected(Violation),
+    /// 该体没有绑定在当前剧情节点上（接了绑定表之后才可能发生）。
+    NotBoundToBeat {
+        /// 被拒的体。
+        id: SimId,
+        /// 当前剧情节点。
+        beat: BeatId,
+    },
 }
 
 impl From<SceneError> for RuntimeError {
@@ -74,6 +81,9 @@ impl std::fmt::Display for RuntimeError {
             Self::StoryDamaged(count) => write!(f, "story state is damaged: {count} break(s)"),
             Self::StoryFrozen(id) => write!(f, "story is frozen at terminal beat {}", id.0),
             Self::StoryRejected(violation) => write!(f, "story rejected the step: {violation}"),
+            Self::NotBoundToBeat { id, beat } => {
+                write!(f, "body {id:?} is not bound to beat {}", beat.0)
+            }
         }
     }
 }
@@ -88,7 +98,8 @@ impl std::error::Error for RuntimeError {
             | Self::NotKinematic(_)
             | Self::NoStory
             | Self::StoryDamaged(_)
-            | Self::StoryFrozen(_) => None,
+            | Self::StoryFrozen(_)
+            | Self::NotBoundToBeat { .. } => None,
         }
     }
 }
@@ -106,6 +117,9 @@ pub struct Runtime {
     /// （非 idle 的 `step`、`presettle`、`world_mut`、运动学驱动）都必须把它标 `true`。
     snapshot_dirty: bool,
     story: StoryLink,
+    /// **剧情节点 → 场景体号**。空 = 不限制驱动（默认、向后兼容）；一旦有绑定，
+    /// 每帧只允许驱动**当前节点**绑定的体 —— 剧情没到那一段，玩家就推不动它。
+    beat_bodies: Vec<(BeatId, Vec<SimId>)>,
 }
 
 impl Runtime {
@@ -151,6 +165,7 @@ impl Runtime {
             snapshot,
             snapshot_dirty: true,
             story: StoryLink::empty(),
+            beat_bodies: Vec::new(),
         })
     }
 
@@ -166,6 +181,9 @@ impl Runtime {
     }
 
     /// **带叙事闸的 tick**：叙事状态被审计判为破损时**一帧都不推进**，世界停在原地等补齐。
+    ///
+    /// 返回 `Err` 的那条路在 `self.step()` **之前** return，所以时钟、世界、快照三者
+    /// 一个都没动 —— “冻结”不只是没映射，是连时间都不消耗。
     ///
     /// 与 [`Self::step`] 的分工：`step` 是物理口径（基准、回放、没有故事的纯模拟都走它）；
     /// 这里是游戏口径 —— 故事崩了，物理世界就不许继续跑，"歪档"连一帧都演不了。
@@ -282,6 +300,46 @@ impl Runtime {
         self.story.ensure_live()
     }
 
+    /// **把场景体绑到剧情节点**：此后只有“当前节点”绑定的体允许被驱动。
+    ///
+    /// 这是叙事与体号的唯一连接点：剧情没走到“开门”，门那个运动学体就推不动。
+    /// 不调用任何绑定 = 不限制（默认、向后兼容）。
+    pub fn bind_beat_body(&mut self, beat: BeatId, id: SimId) {
+        match self.beat_bodies.iter_mut().find(|(b, _)| *b == beat) {
+            Some((_, ids)) => {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            None => self.beat_bodies.push((beat, vec![id])),
+        }
+    }
+
+    /// 某节点绑定的体（未绑定时为空切片）。
+    pub fn beat_bodies(&self, beat: BeatId) -> &[SimId] {
+        match self.beat_bodies.iter().find(|(b, _)| *b == beat) {
+            Some((_, ids)) => ids,
+            None => &[],
+        }
+    }
+
+    /// 驱动前的绑定闸：没建绑定表恒放行；建了就只放行当前节点绑定的体。
+    fn ensure_bound(&self, id: SimId) -> Result<(), RuntimeError> {
+        if self.beat_bodies.is_empty() {
+            return Ok(());
+        }
+        let cur = match self.story.runner() {
+            Some(runner) => runner.state().cur(),
+            // 没有叙事层就没有“当前节点”，绑定表不该限制纯物理驱动。
+            None => return Ok(()),
+        };
+        if self.beat_bodies(cur).contains(&id) {
+            Ok(())
+        } else {
+            Err(RuntimeError::NotBoundToBeat { id, beat: cur })
+        }
+    }
+
     /// 速度驱动一个运动学体；非运动学体明确拒绝。
     pub fn set_kinematic_velocity(
         &mut self,
@@ -290,6 +348,7 @@ impl Runtime {
         ang: vxl_phys::Vec3,
     ) -> Result<(), RuntimeError> {
         self.story.ensure_live()?;
+        self.ensure_bound(id)?;
         let body = self.body_of(id)?;
         if self.scene.bodies()[id.0 as usize].kind != BodyKind::Kinematic {
             return Err(RuntimeError::NotKinematic(id));
@@ -306,6 +365,7 @@ impl Runtime {
         target: vxl_phys::Vec3,
     ) -> Result<(), RuntimeError> {
         self.story.ensure_live()?;
+        self.ensure_bound(id)?;
         let body = self.body_of(id)?;
         if self.scene.bodies()[id.0 as usize].kind != BodyKind::Kinematic {
             return Err(RuntimeError::NotKinematic(id));

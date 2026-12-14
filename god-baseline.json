@@ -1436,9 +1436,9 @@
    "max_type_members": 7
   },
   "crates/vxl-phys-sim-runtime/src/lib.rs": {
-   "file_lines": 325,
-   "max_fn_lines": 31,
-   "max_type_members": 20
+   "file_lines": 385,
+   "max_fn_lines": 32,
+   "max_type_members": 23
   },
   "crates/vxl-phys-sim-runtime/src/story_link.rs": {
    "file_lines": 92,
@@ -1461,7 +1461,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/story_gate.rs": {
-   "file_lines": 129,
+   "file_lines": 161,
    "max_fn_lines": 31,
    "max_type_members": 0
   },
@@ -3006,9 +3006,9 @@
    "max_type_members": 0
   },
   "crates/vxl-story/src/runner.rs": {
-   "file_lines": 179,
+   "file_lines": 194,
    "max_fn_lines": 19,
-   "max_type_members": 14
+   "max_type_members": 15
   },
   "crates/vxl-story/src/save.rs": {
    "file_lines": 356,
@@ -3026,8 +3026,8 @@
    "max_type_members": 0
   },
   "crates/vxl-story/src/violation.rs": {
-   "file_lines": 91,
-   "max_fn_lines": 25,
+   "file_lines": 94,
+   "max_fn_lines": 26,
    "max_type_members": 3
   },
   "crates/vxl-story/tests/load_gate.rs": {
@@ -3036,8 +3036,8 @@
    "max_type_members": 0
   },
   "crates/vxl-story/tests/rollback_steps.rs": {
-   "file_lines": 111,
-   "max_fn_lines": 24,
+   "file_lines": 140,
+   "max_fn_lines": 22,
    "max_type_members": 0
   },
   "crates/vxl-story/tests/save_bytes.rs": {
@@ -4175,8 +4175,8 @@
    "methods": 3
   },
   "crates/vxl-phys-sim-runtime::Runtime": {
-   "fields": 7,
-   "methods": 20
+   "fields": 8,
+   "methods": 23
   },
   "crates/vxl-phys-sim-runtime::RuntimeConfig": {
    "fields": 1,
@@ -4756,7 +4756,7 @@
   },
   "crates/vxl-story::StoryRunner": {
    "fields": 5,
-   "methods": 14
+   "methods": 15
   },
   "crates/vxl-story::StoryState": {
    "fields": 4,

@@ -37,6 +37,8 @@ pub enum Violation {
     FlagRegress(u16),
     /// 检查点与当前状态形状不一致（来自另一张图或另一容量）。
     CheckpointShape,
+    /// 检查点栈里没有以该节点为当前节点的点（`rollback_to` 找不到目标）。
+    NoSuchCheckpoint(BeatId),
     /// 节点下标越界（重建状态时）。
     BeatOutOfRange(u32),
     /// 状态形状与图不匹配（已完成集合的长度不等于节点数）。
@@ -65,6 +67,7 @@ impl fmt::Display for Violation {
             Self::FlagOutOfRange(i) => write!(f, "flag {i} out of range"),
             Self::FlagRegress(i) => write!(f, "flag {i} cannot regress"),
             Self::CheckpointShape => write!(f, "checkpoint shape mismatch"),
+            Self::NoSuchCheckpoint(b) => write!(f, "no checkpoint at beat {}", b.0),
             Self::BeatOutOfRange(b) => write!(f, "beat {b} out of range"),
             Self::StateShape { expected, found } => {
                 write!(
