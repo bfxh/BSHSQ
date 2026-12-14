@@ -233,7 +233,29 @@ cargo run --release -p vxl-phys-sim-runtime --example sim_bench -- \
 回归门 `tests/idle_early_exit.rs`：全睡帧零耗时 + 位置一根不动 + `tick` 照常推进；
 唤醒后下一帧立刻恢复；有运动学体 / 有气动域时不早退。
 
+### 全醒最坏帧（`--awake`）
+
+早退和快照复用都只对"世界不动"生效。真实游戏每秒都在动，所以要有一条**所有体同时醒着**
+的基线：`--awake` 每 tick 把全体置醒（零冲量、位置不动），管线整段按实跑。
+
+| 体数（24 线程、200 tick） | step_p50 | step_p99 | solve 占比 |
+|---|---|---|---|
+| 1k | 1.06 ms | 1.99 ms | 70% |
+| 10k | 5.68 ms | 15.4 ms | 55% |
+| 100k | **51.9 ms** | **116 ms** | **74%** |
+
+100k 分相 p50：`fields 0.23 / ivel 0.93 / broad 7.45 / narrow 3.63 / solve 37.45 /
+ipos 0.46 / ccd 0.31`；`islands = manifolds = 100000`（每个盒子只和自己的那块地板接触）。
+
+**solve 的并行效率只有 4.5×**：串行（`--threads 1`）135 ms → 24 线程 30 ms，
+理想应是 135/24 ≈ 5.6 ms。串行 135 ms 解 80 万次约束（10 万接触 × 2 子步 × 4 迭代）
+≈ 169 ns/次，摊到 24 线程本该 ~6 ms —— 多出来的 ~24 ms 正好对上
+**每帧每子步 `CreateThread` 23 次**（`solve_groups_parallel` 走裸 `std::thread::scope`，
+不是池）。这与 `update_aabbs` 那次是同一个坑，只是这次在 solver 里，而且更贵：
+2 子步 × 23 = 46 次/帧。下一件最值当：把 solver 的并行段接到 `jobs`（池化）上。
+
 ## 4. Lean 模型
+
 
 目录：`crates/vxl-phys-sim/lean/`。本地 Lean 4.36，零外部库，直接：
 

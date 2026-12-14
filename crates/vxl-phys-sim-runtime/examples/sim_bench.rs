@@ -32,6 +32,7 @@ sim_bench [options]
   --drop <m>        初始离地高度，默认 0（贴地）
   --substeps <n>    每 tick 子步数，默认跟随 RuntimeConfig；1 用于读单次宽相细分
   --presettle       装载后预沉降（先跑一帧再把落定体置睡），压掉冷启的几十帧
+  --awake           全醒最坏帧：每 tick 把全体置醒（零冲量、位置不动），管线整段跑起来
   --phases          逐 tick 采分相耗时，并打印尖峰分解
   --help            打印本帮助
 ";
@@ -44,6 +45,9 @@ struct Args {
     drop_height: f32,
     substeps: u32,
     presettle: bool,
+    /// **全醒最坏帧**：每 tick 把所有体置醒（零冲量）。测的是"玩家真在跑"的那条全管线，
+    /// 早退与快照复用在这档都不生效 —— 它才是没被优化过、唯一真实的读数。
+    awake: bool,
     phases: bool,
 }
 
@@ -94,6 +98,7 @@ fn parse_args() -> Args {
         drop_height: 0.0,
         substeps: 0,
         presettle: false,
+        awake: false,
         phases: false,
     };
     let mut it = std::env::args().skip(1);
@@ -112,6 +117,7 @@ fn parse_args() -> Args {
             "--drop" => args.drop_height = parse_value(&next_arg(&mut it, "--drop"), "高度"),
             "--phases" => args.phases = true,
             "--presettle" => args.presettle = true,
+            "--awake" => args.awake = true,
             "--substeps" => {
                 args.substeps = parse_value(&next_arg(&mut it, "--substeps"), "子步数");
                 if args.substeps == 0 {
@@ -472,6 +478,15 @@ fn run_one(n: usize, args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     for _ in 0..args.ticks {
+        if args.awake {
+            // **全醒最坏帧的驱动**（不计入 `step` 读数：真实游戏里这一步是上一层在做）。
+            // 零冲量 ⇒ 位置不动、速度为零，但全体醒着 ⇒ 早退不命中、快照每帧重填，
+            // 宽相/窄相/解算/积分整段按实跑。
+            let w = runtime.world_mut();
+            for a in w.bodies.awake.iter_mut() {
+                *a = true;
+            }
+        }
         if args.phases {
             runtime.reset_diagnostics();
         }
