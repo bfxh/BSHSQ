@@ -301,22 +301,27 @@ impl<'a> Cursor<'a> {
 }
 
 /// 写一条体记录（与上面的当前帧同一字段顺序：pos / rot / linvel / angvel / awake / sleep）。
+///
+/// 先拼成 57 字节的小数组再一次性追加：按字段逐段 `extend` 是每条记录 15 次
+/// 容量检查与拷贝，10 万体就是 600 万次 —— 存档成本会翻倍。
 fn put_pose(out: &mut Vec<u8>, p: &BodyPose) {
-    put(out, &p.position.x.to_le_bytes());
-    put(out, &p.position.y.to_le_bytes());
-    put(out, &p.position.z.to_le_bytes());
-    put(out, &p.rotation.x.to_le_bytes());
-    put(out, &p.rotation.y.to_le_bytes());
-    put(out, &p.rotation.z.to_le_bytes());
-    put(out, &p.rotation.w.to_le_bytes());
-    put(out, &p.linvel.x.to_le_bytes());
-    put(out, &p.linvel.y.to_le_bytes());
-    put(out, &p.linvel.z.to_le_bytes());
-    put(out, &p.angvel.x.to_le_bytes());
-    put(out, &p.angvel.y.to_le_bytes());
-    put(out, &p.angvel.z.to_le_bytes());
-    put(out, &[u8::from(p.awake)]);
-    put(out, &p.sleep_timer.to_le_bytes());
+    let mut rec = [0u8; BODY_BYTES];
+    rec[0..4].copy_from_slice(&p.position.x.to_le_bytes());
+    rec[4..8].copy_from_slice(&p.position.y.to_le_bytes());
+    rec[8..12].copy_from_slice(&p.position.z.to_le_bytes());
+    rec[12..16].copy_from_slice(&p.rotation.x.to_le_bytes());
+    rec[16..20].copy_from_slice(&p.rotation.y.to_le_bytes());
+    rec[20..24].copy_from_slice(&p.rotation.z.to_le_bytes());
+    rec[24..28].copy_from_slice(&p.rotation.w.to_le_bytes());
+    rec[28..32].copy_from_slice(&p.linvel.x.to_le_bytes());
+    rec[32..36].copy_from_slice(&p.linvel.y.to_le_bytes());
+    rec[36..40].copy_from_slice(&p.linvel.z.to_le_bytes());
+    rec[40..44].copy_from_slice(&p.angvel.x.to_le_bytes());
+    rec[44..48].copy_from_slice(&p.angvel.y.to_le_bytes());
+    rec[48..52].copy_from_slice(&p.angvel.z.to_le_bytes());
+    rec[52] = u8::from(p.awake);
+    rec[53..57].copy_from_slice(&p.sleep_timer.to_le_bytes());
+    put(out, &rec);
 }
 
 fn put(out: &mut Vec<u8>, part: &[u8]) {
@@ -341,38 +346,9 @@ impl crate::Runtime {
         let runner = self.story().ok_or(SaveIoError::NoStory)?;
         let story = vxl_story::encode(runner);
         let bodies = self.world().bodies.len();
-        let mut out = Vec::with_capacity(HEADER_BYTES + story.len() + bodies * BODY_BYTES);
-        put(&mut out, &MAGIC);
-        put(&mut out, &VERSION.to_le_bytes());
-        put(&mut out, &self.world().tick.to_le_bytes());
-        put(&mut out, &(bodies as u32).to_le_bytes());
-        put(&mut out, &(story.len() as u32).to_le_bytes());
-        put(&mut out, &0u64.to_le_bytes()); // 校验和占位，最后一趟再封口
-        put(&mut out, &story);
-        for i in 0..bodies {
-            let b = &self.world().bodies;
-            put(&mut out, &b.position[i].x.to_le_bytes());
-            put(&mut out, &b.position[i].y.to_le_bytes());
-            put(&mut out, &b.position[i].z.to_le_bytes());
-            let q = b.rot(i);
-            put(&mut out, &q.x.to_le_bytes());
-            put(&mut out, &q.y.to_le_bytes());
-            put(&mut out, &q.z.to_le_bytes());
-            put(&mut out, &q.w.to_le_bytes());
-            let v = b.linvel[i];
-            put(&mut out, &v.x.to_le_bytes());
-            put(&mut out, &v.y.to_le_bytes());
-            put(&mut out, &v.z.to_le_bytes());
-            let w = b.angvel(i);
-            put(&mut out, &w.x.to_le_bytes());
-            put(&mut out, &w.y.to_le_bytes());
-            put(&mut out, &w.z.to_le_bytes());
-            put(&mut out, &[u8::from(b.awake[i])]);
-            put(&mut out, &b.sleep_timer[i].to_le_bytes());
-        }
         // 历史段（v3）：旧 → 新，最多 `depth` 份，且只带**严格早于当前 epoch** 的
         // —— 与当前帧同 epoch 的那份就是当前状态本身，重复写只是白占几 MB。
-        let cur_epoch = self.story().map_or(0, |runner| runner.state().epoch());
+        let cur_epoch = runner.state().epoch();
         let older: Vec<&crate::SavePoint> = self
             .saves
             .iter()
@@ -380,6 +356,34 @@ impl crate::Runtime {
             .collect();
         let skip = older.len().saturating_sub(depth);
         let history = older.get(skip..).unwrap_or(&[]);
+        // 一次分配到位：历史让档变大 4 倍，靠 `Vec` 自己翻倍会把 20 MB 拷好几遍。
+        let room = HEADER_BYTES
+            + story.len()
+            + 4
+            + bodies * BODY_BYTES
+            + history.len() * (HISTORY_HEAD + bodies * BODY_BYTES);
+        let mut out = Vec::with_capacity(room);
+        put(&mut out, &MAGIC);
+        put(&mut out, &VERSION.to_le_bytes());
+        put(&mut out, &self.world().tick.to_le_bytes());
+        put(&mut out, &(bodies as u32).to_le_bytes());
+        put(&mut out, &(story.len() as u32).to_le_bytes());
+        put(&mut out, &0u64.to_le_bytes()); // 校验和占位，最后一趟再封口
+        put(&mut out, &story);
+        {
+            let b = &self.world().bodies;
+            for i in 0..bodies {
+                let pose = BodyPose {
+                    position: b.position[i],
+                    rotation: b.rot(i),
+                    linvel: b.linvel[i],
+                    angvel: b.angvel(i),
+                    awake: b.awake[i],
+                    sleep_timer: b.sleep_timer[i],
+                };
+                put_pose(&mut out, &pose);
+            }
+        }
         put(&mut out, &(history.len() as u32).to_le_bytes());
         for sp in history {
             put(&mut out, &sp.story_epoch().to_le_bytes());

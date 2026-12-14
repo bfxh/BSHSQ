@@ -1420,6 +1420,11 @@
    "max_fn_lines": 58,
    "max_type_members": 0
   },
+  "crates/vxl-phys-sim-runtime/examples/save_cost.rs": {
+   "file_lines": 126,
+   "max_fn_lines": 30,
+   "max_type_members": 0
+  },
   "crates/vxl-phys-sim-runtime/examples/sim_bench.rs": {
    "file_lines": 573,
    "max_fn_lines": 106,
@@ -1456,7 +1461,7 @@
    "max_type_members": 8
   },
   "crates/vxl-phys-sim-runtime/src/save_runtime.rs": {
-   "file_lines": 583,
+   "file_lines": 587,
    "max_fn_lines": 76,
    "max_type_members": 5
   },
@@ -1481,8 +1486,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/property_walk.rs": {
-   "file_lines": 215,
-   "max_fn_lines": 76,
+   "file_lines": 229,
+   "max_fn_lines": 23,
    "max_type_members": 5
   },
   "crates/vxl-phys-sim-runtime/tests/runtime_config.rs": {
