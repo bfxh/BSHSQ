@@ -141,8 +141,10 @@ fn round_trip_restores_world_and_story() -> TestResult {
     if cur(&rt) != want_cur || epoch(&rt) != want_epoch {
         return Err("读档后剧情节点/epoch 不一致".into());
     }
-    if rt.save_points() != 1 {
-        return Err(format!("读档后应压成 1 份基点，实际 {}", rt.save_points()).into());
+    // v3 把历史一起落盘：这里存档时有 2 份（接档基点 + 推进前那一份），
+    // 读回来再加一份「当前帧基点」⇒ 3 份；不再是“读档只剩 1 份”。
+    if rt.save_points() != 3 {
+        return Err(format!("读档后应有 3 份配对，实际 {}", rt.save_points()).into());
     }
     Ok(())
 }
@@ -167,10 +169,8 @@ fn decode_rejects_bad_magic_version_and_truncation() -> TestResult {
         return Err("版本不符没被拒".into());
     }
 
-    if !matches!(
-        rt.decode_save(&good[..good.len() - 1]),
-        Err(SaveIoError::Short)
-    ) {
+    // 截断一位：短到读不全（`Short`）或缺一截被校验和抓到（`Checksum`），都不许放行。
+    if rt.decode_save(&good[..good.len() - 1]).is_ok() {
         return Err("截断没被拒".into());
     }
     if rt.world().tick != tick {
@@ -312,33 +312,66 @@ fn encode_without_story_is_refused() -> TestResult {
 
 /// 读档把回滚历史压成一份基点：**没有配对的世界帧就拒绝回滚**（剧情一个字节不改），
 /// 读档之后新推进的那一格照样能退。
+/// 读档后的回滚深度：v3 带历史 ⇒ 退得动；v2 没历史 ⇒ 明确拒绝，不假装能退。
 #[test]
 fn load_resets_rewind_depth_honestly() -> TestResult {
     let mut rt = Runtime::new(scene()?)?;
     rt.attach_story(story()?);
     rt.step();
+    let at_start_tick = rt.world().tick;
     rt.advance_story(0)?;
     rt.step();
     let bytes = rt.encode_save()?;
     rt.decode_save(&bytes)?;
 
+    // v3：历史一起落盘，读回来还能退回「推进之前」那一帧。
     let before = cur(&rt);
-    // 档里带着剧情检查点（VXLS v2），但世界帧没跟着落盘 ⇒ 必须拒绝，不能只退剧情。
-    if rt.rewind().is_ok() {
+    let cp = rt.rewind()?;
+    if cp.cur() != BeatId(0) {
+        return Err(format!("应退回序章，实际 {}", cp.cur().0).into());
+    }
+    if cur(&rt) != Some(BeatId(0)) || cur(&rt) == before {
+        return Err("回滚没把剧情退回去".into());
+    }
+    if rt.world().tick != at_start_tick {
+        return Err(format!(
+            "应退回推进前那一帧 {at_start_tick}，实际 {}",
+            rt.world().tick
+        )
+        .into());
+    }
+
+    // v2：同一份档把历史段切掉（版本写回 2、重新封口）⇒ 只剩剧情检查点、没有配对世界帧，
+    // 回滚必须拒绝，而且剧情一个字节都不动。
+    let story_len = u32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]) as usize;
+    let bodies = u32::from_le_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]) as usize;
+    let cut = 30 + story_len + bodies * 57;
+    let mut v2 = bytes.get(..cut).ok_or("档比头还短")?.to_vec();
+    v2[4] = 2;
+    v2[5] = 0;
+    vxl_phys_sim_runtime::seal_save(&mut v2)?;
+
+    let mut old = Runtime::new(scene()?)?;
+    old.attach_story(story()?);
+    old.decode_save(&v2)?;
+    let before = cur(&old);
+    if old.rewind().is_ok() {
         return Err("缺配对世界帧时不该退得动".into());
     }
-    if cur(&rt) != before {
+    if cur(&old) != before {
         return Err("被拒的回滚动了剧情".into());
     }
 
-    // 读档之后的推进重新形成配对，回滚恢复可用。
-    rt.story_mut().ok_or("叙事层不在")?.set_flag(0, Tri::Open)?;
-    rt.advance_story(1)?;
-    if cur(&rt) != Some(BeatId(2)) {
+    // 读档之后的推进重新形成配对，回滚恢复可用（与档里有没有历史无关）。
+    old.story_mut()
+        .ok_or("叙事层不在")?
+        .set_flag(0, Tri::Open)?;
+    old.advance_story(1)?;
+    if cur(&old) != Some(BeatId(2)) {
         return Err("读档后推进失败".into());
     }
-    rt.rewind()?;
-    if cur(&rt) != Some(BeatId(1)) {
+    old.rewind()?;
+    if cur(&old) != Some(BeatId(1)) {
         return Err("读档后形成的配对退不回去".into());
     }
     Ok(())

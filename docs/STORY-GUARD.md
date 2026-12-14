@@ -110,8 +110,9 @@ Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Reach.
 | `rewind_shrinks` | 回滚一次账本恰好少一份 | `Runtime::rewind` 同步收窄 `saves` |
 | `rewind_some_of_nonempty` | 有配对就一定退得动 | `rewind` 先查配对再动状态 |
 | `rewind_none_of_empty` | 没配对就只能返回空（两边都不动） | `RuntimeError::NoSavePoint` 先查后动 |
-| `base_rewind_uses_loaded_frame` | 读档后能退一步，退的正是读档那一帧 | `decode_save` 重置成一份基点 |
-| `base_rewind_then_empty` | 读档后退一步就空，再退只能拒绝 | 同上（历史不落盘） |
+| `base_rewind_uses_loaded_frame` | **v2 档**读档后能退一步，退的正是读档那一帧 | `decode_save` 遇无历史段 |
+| `base_rewind_then_empty` | v2 档退一步就空，再退只能拒绝 | 同上（v2 无历史段） |
+| `restored_rewind_of_nonempty` | **v3 档**只要历史段非空就退得动 | `install` 把 `hist` 重放成 `saves` |
 | `chain_reach` | 被接受的推进链只能落在可达节点上 | `StoryGraph::reachable` 与 `advance` 同图 |
 | `reach_take_edge` | 可达且非原地 ⇒ 第一条边走得到 | `route` 交回的路径非空 |
 | `reach_trans` | 可达可传递，补演能分段接力 | `salvage` 每轮重算 `route` |
@@ -239,9 +240,11 @@ vxl_story::load(graph, cur, done, flags, epoch) -> Result<StoryRunner, LoadError
 `VXLS` 只写剧情，读回来「剧情能退、物理退不动」。`VXLR` 在它外面套一层，把**当前世界**也写进去：
 
 ```text
-magic "VXLR" 4 | version u16 (=2) | world_tick u64 | body_count u32 | story_len u32 | sum u64
+magic "VXLR" 4 | version u16 (=3) | world_tick u64 | body_count u32 | story_len u32 | sum u64
 story  story_len × u8            （内含 VXLS v2，解码末步强制审计）
 bodies body_count × 57           （pos 12 | rot 16 | linvel 12 | angvel 12 | awake 1 | sleep 4）
+hist   history_count u32         （v3 起；v2 视为 0）
+       × [ epoch 8 | tick 8 | beat 4 | body_count 4 | bodies 57×n ]
 ```
 
 - **读档必审计**：`story` 段走 `vxl_story::decode`，破损档拿不到运行时，世界一个字节不动；
@@ -249,15 +252,23 @@ bodies body_count × 57           （pos 12 | rot 16 | linvel 12 | angvel 12 | a
 - **内容校验和**（v2 新增）：`sum` 是 FNV-1a 64，覆盖**除它自己以外的整个头部 + 全部载荷**。
   只做结构校验是不够的 —— 位翻转只要不破坏结构（比如某个 `pos.x` 的最低位、帧号）就会静默通过，
   世界从错误状态开始跑，这正是「歪档跑起来」。它防的是意外位翻转、半截写入与拼接，不是密码学对手。
+  历史段也在载荷里，所以历史被改一样被抓。
 - 有意改档必须重新封口（`seal_save`）；不封口的改动一律按篡改拒（`Checksum`）；
 - 写回与回滚共用 `rewind::apply_parts`：睡眠标志、`_raw` 角速度、清力、宽相重建的口径只有一份；
-- **历史不落盘**：读档把 `saves` 压成一份基点（`Ledger.base`），回滚历史从读档处重新开始；
-  档里那些旧剧情检查点没有配对世界帧，`rewind()` 会明确拒绝（`NoSavePoint`），而不是只退剧情。
+- **回滚历史一起落盘**（v3 新增）：尾部按「旧 → 新」带最多 `SAVE_HISTORY`（3）份存档点
+  （epoch + 帧号 + 全体状态）。读档后 `saves` = 这 3 份 + 当前帧基点 ⇒ `rewind()` 照常能连退三格，
+  每一格的剧情与世界都对得上。与当前 epoch 相同的那份不写（它就是当前状态本身）。
+  代价是每份整份世界（10 万体约 5.5 MB），所以默认只带 3 份、不压缩 —— 要更深的回退是
+  容量取舍，不是正确性取舍。补演过的档不带历史：补演改写了叙事账本，旧的物理配对与
+  新 epoch 对不上，硬接回去只会让 `rewind` 退到“剧情与物理错位”的状态。
+- v2 档没有历史段：读回来只有一份基点，`rewind()` 明确拒绝（`NoSavePoint`），不会只退剧情。
 
-回归门 `tests/runtime_save.rs`（8 条）：往返后位置/速度逐位相等 + 帧号/时钟/节点/epoch 全对齐、
-`saves` 只剩 1 份；魔数/版本/截断三种拒法且世界不动；抹掉 `VXLS` 起点位再封口 → `Story(_)` 且世界不动；
-跨场景体数不符 → `Shape` 且世界不动；没接叙事层 → `NoStory`；读档后 `rewind()` 被拒、推进一格后又能退；
-**穷举单比特翻转**（每个字节每一位各翻一次）无一被接受；未封口的改动拒、封口后放行。
+回归门 `tests/runtime_save.rs`（10 条）+ `tests/save_history.rs`（2 条）：往返后位置/速度逐位相等
++ 帧号/时钟/节点/epoch 全对齐、`saves` 带回历史（3 份配对）；魔数/版本/截断三种拒法且世界不动；
+抹掉 `VXLS` 起点位再封口 → `Story(_)` 且世界不动；跨场景体数不符 → `Shape` 且世界不动；
+没接叙事层 → `NoStory`；读档后 v3 能退一格、v2（切掉历史段重封口）被拒；
+**穷举单比特翻转**（每个字节每一位各翻一次）无一被接受；未封口的改动拒、封口后放行；
+读档后连退三格剧情与世界逐格对齐、历史封顶在 3 份后仍能退 3 格。
 
 ### 7.4 存档环：坏档不等于进度全丢
 
@@ -372,9 +383,9 @@ bodies body_count × 57           （pos 12 | rot 16 | linvel 12 | angvel 12 | a
 - **自愈只在历史范围内退**：`step_recovering` 能退多远，等于“还有几份检查点 + 配对存档点”
   （上限 16）。历史用完仍破损就报错冻结 —— 它修的是**账本错位**（跳拍、少记一拍），
   修不了“图本身坏了 / 存档缺前置”，后两条走补演（`salvage`）与读档门（§7.5）。
-- **配对存档点不进 `VXLS`**：`save::encode` 写的是剧情（含检查点栈），不写物理存档点。
-  要连世界一起存，用运行时的 `VXLR`（§7.3）—— 但它只带**当前那一帧**，回滚历史不落盘
-  （每推进一格存全量世界，10 万体约 12 MB/份）。
+- **配对存档点不进 `VXLS`，进 `VXLR`**：`save::encode` 写的是剧情（含检查点栈），不写物理存档点。
+  要连世界一起存，用运行时的 `VXLR`（§7.3）：v3 起尾部带最多 3 份回滚历史，所以读档后
+  仍能连退三格；更深的回退要靠调大 `SAVE_HISTORY`，代价是每份整份世界（10 万体约 5.5 MB）。
 - 不是物理引擎的一部分：不依赖 `vxl-phys`，也不被 `vxl-phys` 依赖；只有
   `vxl-phys-sim-runtime` 单向依赖本层。
 

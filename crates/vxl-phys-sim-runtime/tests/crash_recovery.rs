@@ -161,10 +161,29 @@ fn restart_after_crash_lands_on_newest_intact_save() -> TestResult {
         return Err("恢复后 step_gated 没推进".into());
     }
 
-    // ── 恢复后历史只有一份基点：退不动就明确拒绝，不假装能退。
+    // ── 恢复后历史**不再只剩一份基点**：v3 把回滚历史一起落盘，读回来还能退一格。
+    let before_rewind = rt.world().tick;
+    let y_before = rt.world().bodies.position[1].y;
+    let cp = rt.rewind()?;
+    if cp.cur() != vxl_story::BeatId(0) {
+        return Err(format!("应退回序章，实际 {}", cp.cur().0).into());
+    }
+    if rt.story().map(|s| s.audit().len()) != Some(0) {
+        return Err("退档后审计不干净".into());
+    }
+    if rt.world().tick >= before_rewind {
+        return Err(format!("退档没把帧号退回去：{before_rewind} → {}", rt.world().tick).into());
+    }
+    if (rt.world().bodies.position[1].y - y_before).abs() < 1e-6 {
+        return Err("退档没把世界退回去（位置没变）".into());
+    }
+
+    // 历史退完就明确拒绝：既不凭空造状态，也不假装能退。
     match rt.rewind() {
-        Err(vxl_phys_sim_runtime::RuntimeError::NoSavePoint(_)) => {}
-        other => return Err(format!("恢复后不该退得动，实际 {other:?}").into()),
+        Err(vxl_phys_sim_runtime::RuntimeError::StoryRejected(
+            vxl_story::Violation::CheckpointShape,
+        )) => {}
+        other => return Err(format!("历史退完应报 CheckpointShape，实际 {other:?}").into()),
     }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

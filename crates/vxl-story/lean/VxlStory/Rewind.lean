@@ -92,8 +92,19 @@ theorem accept_makes_rewindable (l : Ledger) (epoch : Nat) (frame : Nat) :
   unfold Ledger.accept
   exact List.append_ne_nil_of_right_ne_nil _ (List.cons_ne_nil _ _)
 
-/-- 读档后的账本：**只有一份基点**（剧情 epoch, 世界帧）。历史不落盘，
-    所以读档处就是新的最低点。 -/
+/-- 从落盘的历史重建账本（`VXLR` v3 的 `hist` 段）：`pairs` 旧 → 新，`frame` 是当前帧号。 -/
+def Ledger.restored (pairs : List SavePoint) (frame : Nat) : Ledger :=
+  { pairs, frame }
+
+/-- **带历史读档：只要历史段非空就退得动**（v3）。
+    v2 没有这一段，读回来只有 `Ledger.base` 那一份，退一步就空。 -/
+theorem restored_rewind_of_nonempty {pairs : List SavePoint} {frame : Nat}
+    (h : pairs ≠ []) :
+    ∃ r, (Ledger.restored pairs frame).rewind? = some r :=
+  rewind_some_of_nonempty (l := Ledger.restored pairs frame) h
+
+/-- 读档后的账本：**只有一份基点**（剧情 epoch, 世界帧）。这是 v2 的形状 ——
+    v3 的历史段由 `Ledger.restored` 建模。 -/
 def Ledger.base (epoch frame : Nat) : Ledger :=
   { pairs := [⟨epoch, frame⟩], frame := frame }
 

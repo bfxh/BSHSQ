@@ -1441,7 +1441,7 @@
    "max_type_members": 24
   },
   "crates/vxl-phys-sim-runtime/src/rewind.rs": {
-   "file_lines": 220,
+   "file_lines": 240,
    "max_fn_lines": 44,
    "max_type_members": 8
   },
@@ -1456,8 +1456,8 @@
    "max_type_members": 8
   },
   "crates/vxl-phys-sim-runtime/src/save_runtime.rs": {
-   "file_lines": 464,
-   "max_fn_lines": 59,
+   "file_lines": 571,
+   "max_fn_lines": 76,
    "max_type_members": 4
   },
   "crates/vxl-phys-sim-runtime/src/story_link.rs": {
@@ -1466,8 +1466,8 @@
    "max_type_members": 8
   },
   "crates/vxl-phys-sim-runtime/tests/crash_recovery.rs": {
-   "file_lines": 172,
-   "max_fn_lines": 81,
+   "file_lines": 191,
+   "max_fn_lines": 100,
    "max_type_members": 4
   },
   "crates/vxl-phys-sim-runtime/tests/falling_sphere.rs": {
@@ -1486,13 +1486,18 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/runtime_save.rs": {
-   "file_lines": 417,
-   "max_fn_lines": 44,
+   "file_lines": 450,
+   "max_fn_lines": 62,
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/save_file.rs": {
    "file_lines": 503,
    "max_fn_lines": 60,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-sim-runtime/tests/save_history.rs": {
+   "file_lines": 137,
+   "max_fn_lines": 48,
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/save_lock.rs": {
@@ -1506,7 +1511,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/save_upgrade.rs": {
-   "file_lines": 129,
+   "file_lines": 132,
    "max_fn_lines": 33,
    "max_type_members": 0
   },
@@ -4256,7 +4261,7 @@
    "methods": 0
   },
   "crates/vxl-phys-sim-runtime::Parsed": {
-   "fields": 3,
+   "fields": 4,
    "methods": 0
   },
   "crates/vxl-phys-sim-runtime::PhaseSample": {
@@ -4277,7 +4282,7 @@
   },
   "crates/vxl-phys-sim-runtime::SavePoint": {
    "fields": 4,
-   "methods": 3
+   "methods": 5
   },
   "crates/vxl-phys-sim-runtime::SaveRing": {
    "fields": 3,

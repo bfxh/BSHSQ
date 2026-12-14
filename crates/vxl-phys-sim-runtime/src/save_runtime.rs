@@ -5,9 +5,11 @@
 //! 读档后剧情与世界严格对齐，不会出现「故事在第 3 拍、世界在第 900 帧」的错位。
 //!
 //! ```text
-//! magic "VXLR" 4 | version u16 (=2) | world_tick u64 | body_count u32 | story_len u32 | sum u64
+//! magic "VXLR" 4 | version u16 (=3) | world_tick u64 | body_count u32 | story_len u32 | sum u64
 //! story  story_len × u8            （内含 VXLS v2，解码末步强制审计）
 //! bodies body_count × 57           （pos 12 | rot 16 | linvel 12 | angvel 12 | awake 1 | sleep 4）
+//! hist   history_count u32         （v3 起；v2 视为 0）
+//!        × [ epoch 8 | tick 8 | beat 4 | body_count 4 | bodies 57×n ]
 //! ```
 //!
 //! `sum` 是 FNV-1a 64，覆盖**除它自己以外的整个头部 + 全部载荷**：帧号、体数这些头字段
@@ -19,9 +21,10 @@
 //! - **先校验后落笔**：校验和、长度账、解码、体数比对全在写世界之前做完 —— 坏字节不会留下半个状态；
 //! - **改档要重新封口**：[`seal`] 给有意改字节的工具用，不封口的改动一律按篡改拒掉。
 //!
-//! 历史不落盘：`VXLR` 只带当前那一帧，读回来 `saves` 压成一份基点（回滚历史从读档处重新开始，
-//! 和大多数游戏一致）。要连历史一起存，等于每次推进存全量世界（10 万体 ≈12 MB/份），
-//! 口径留给集成方。
+//! **回滚历史一起落盘（v3 起）**：尾部按「旧 → 新」带最多 [`SAVE_HISTORY`] 份存档点
+//! （epoch + 帧号 + 全体状态），读档后 `saves` 直接恢复成多份 —— `rewind()` 照常能退几格，
+//! 而不是“读档之后只能退一格”。代价是每份整份世界（10 万体 ≈5.5 MB），所以默认只带 3 份、
+//! 不压缩：要更深的回退是容量取舍，不是正确性取舍。v2 档没有这一段，视为空（退不动就明确拒）。
 
 use std::fmt;
 
@@ -33,13 +36,23 @@ use crate::RuntimeError;
 /// 运行时存档魔数。
 pub const MAGIC: [u8; 4] = *b"VXLR";
 /// 当前版本。
-pub const VERSION: u16 = 2;
+///
+/// v3 = v2 + **回滚历史段**（尾部）：读档之后还能像存档前一样退好几格，而不是只剩一份基点。
+/// v2 仍可读（历史段视为空），v1 走 [`upgrade_v1`]。
+pub const VERSION: u16 = 3;
 /// 单个体的定长记录：pos(12) + rot(16) + linvel(12) + angvel(12) + awake(1) + sleep_timer(4)。
 const BODY_BYTES: usize = 57;
 /// 校验和字段在头里的偏移。
 const CHECKSUM_AT: usize = 22;
 /// 头部长度：magic 4 + version 2 + tick 8 + body_count 4 + story_len 4 + sum 8。
 const HEADER_BYTES: usize = 30;
+/// 历史段的每份定长头：epoch 8 + tick 8 + beat 4 + body_count 4。
+const HISTORY_HEAD: usize = 24;
+/// 落盘最多带几份历史（连同当前那份，一共 `SAVE_HISTORY + 1` 帧全量世界）。
+///
+/// 每份是整份世界（57 B/体），10 万体约 5.5 MB/份 ⇒ 默认 3 份约 16 MB。
+/// 不压缩、不做增量：那要么引第三方压缩库，要么自己写差分，两者都比“少带几份”贵。
+pub const SAVE_HISTORY: usize = 3;
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -120,7 +133,7 @@ pub fn upgrade_v1(bytes: &[u8]) -> Result<Vec<u8>, SaveIoError> {
     if bytes.len() != need {
         return Err(SaveIoError::Corrupt("v1 length mismatch"));
     }
-    let mut out = Vec::with_capacity(need + 8);
+    let mut out = Vec::with_capacity(need + 12);
     put(&mut out, &MAGIC);
     put(&mut out, &VERSION.to_le_bytes());
     let mid = match bytes.get(6..HEADER_V1) {
@@ -134,6 +147,8 @@ pub fn upgrade_v1(bytes: &[u8]) -> Result<Vec<u8>, SaveIoError> {
         None => return Err(SaveIoError::Short),
     };
     put(&mut out, payload);
+    // 升级出来的档没有历史段：v1 里本来就没存，别假装有。
+    put(&mut out, &0u32.to_le_bytes());
     seal(&mut out)?;
     Ok(out)
 }
@@ -232,6 +247,8 @@ struct Parsed {
     tick: u64,
     story: Vec<u8>,
     bodies: Vec<BodyPose>,
+    /// 回滚历史（旧 → 新）；v2 档为空。
+    history: Vec<crate::SavePoint>,
 }
 
 /// 游标：所有读取都做边界检查，越界一律 `Short`。
@@ -283,6 +300,25 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// 写一条体记录（与上面的当前帧同一字段顺序：pos / rot / linvel / angvel / awake / sleep）。
+fn put_pose(out: &mut Vec<u8>, p: &BodyPose) {
+    put(out, &p.position.x.to_le_bytes());
+    put(out, &p.position.y.to_le_bytes());
+    put(out, &p.position.z.to_le_bytes());
+    put(out, &p.rotation.x.to_le_bytes());
+    put(out, &p.rotation.y.to_le_bytes());
+    put(out, &p.rotation.z.to_le_bytes());
+    put(out, &p.rotation.w.to_le_bytes());
+    put(out, &p.linvel.x.to_le_bytes());
+    put(out, &p.linvel.y.to_le_bytes());
+    put(out, &p.linvel.z.to_le_bytes());
+    put(out, &p.angvel.x.to_le_bytes());
+    put(out, &p.angvel.y.to_le_bytes());
+    put(out, &p.angvel.z.to_le_bytes());
+    put(out, &[u8::from(p.awake)]);
+    put(out, &p.sleep_timer.to_le_bytes());
+}
+
 fn put(out: &mut Vec<u8>, part: &[u8]) {
     out.extend_from_slice(part);
 }
@@ -322,18 +358,38 @@ impl crate::Runtime {
             put(&mut out, &[u8::from(b.awake[i])]);
             put(&mut out, &b.sleep_timer[i].to_le_bytes());
         }
+        // 历史段（v3）：旧 → 新，最多 `SAVE_HISTORY` 份，且只带**严格早于当前 epoch** 的
+        // —— 与当前帧同 epoch 的那份就是当前状态本身，重复写只是白占几 MB。
+        let cur_epoch = self.story().map_or(0, |runner| runner.state().epoch());
+        let older: Vec<&crate::SavePoint> = self
+            .saves
+            .iter()
+            .filter(|sp| sp.story_epoch() < cur_epoch)
+            .collect();
+        let skip = older.len().saturating_sub(SAVE_HISTORY);
+        let history = older.get(skip..).unwrap_or(&[]);
+        put(&mut out, &(history.len() as u32).to_le_bytes());
+        for sp in history {
+            put(&mut out, &sp.story_epoch().to_le_bytes());
+            put(&mut out, &sp.tick().to_le_bytes());
+            put(&mut out, &sp.beat().0.to_le_bytes());
+            put(&mut out, &(bodies as u32).to_le_bytes());
+            for pose in sp.bodies() {
+                put_pose(&mut out, pose);
+            }
+        }
         seal(&mut out)?;
         Ok(out)
     }
 
     /// 读档：**先全部校验，再落笔**。任何一步失败都不留下半个状态。
     ///
-    /// 成功后 `saves` 压成一份基点（回滚历史从读档处重新开始），
+    /// 成功后 `saves` 换成「历史段 + 当前帧」：v3 档读回来还能照原样退几格；
     /// 世界、帧号、时钟、剧情四者严格对齐。
     pub fn decode_save(&mut self, bytes: &[u8]) -> Result<(), SaveIoError> {
         let parsed = parse(bytes)?;
         let runner = vxl_story::decode(&parsed.story).map_err(SaveIoError::Story)?;
-        self.install(parsed, runner)
+        self.install(parsed, runner, true)
     }
 
     /// 读档，**并且允许向前补演自愈**。
@@ -379,36 +435,53 @@ impl crate::Runtime {
             }
             Err(other) => return Err(SaveIoError::Story(other)),
         };
-        self.install(parsed, runner)?;
+        let keep_history = matches!(outcome, LoadOutcome::Clean);
+        self.install(parsed, runner, keep_history)?;
         Ok(outcome)
     }
 
-    /// 读档的唯一落笔点：世界、时钟、剧情、回滚基点四者一起对齐。
+    /// 读档的唯一落笔点：世界、时钟、剧情、回滚历史四者一起对齐。
     ///
     /// 体数与当前场景不符是**这条路上最后一道校验**（`apply_parts` 拒），
     /// 所以它必须能把错误传出去 —— 不能吞。
+    ///
+    /// `keep_history`：补演过的档不带历史 —— 补演改写了叙事账本，旧的物理存档点
+    /// 与新的 epoch 对不上，硬接回去只会让 `rewind` 退到“剧情与物理错位”的状态。
     fn install(
         &mut self,
         parsed: Parsed,
         runner: vxl_story::StoryRunner,
+        keep_history: bool,
     ) -> Result<(), SaveIoError> {
-        apply_parts(self.world_mut(), &parsed.bodies, parsed.tick)?;
-        self.clock.set_tick(parsed.tick);
-        // 历史从读档处重新开始：清空旧的配对，再由 `attach_story` 记下这一帧当基点。
+        let Parsed {
+            tick,
+            story: _,
+            bodies,
+            history,
+        } = parsed;
+        apply_parts(self.world_mut(), &bodies, tick)?;
+        self.clock.set_tick(tick);
+        // 旧历史整份作废：要么按档里的历史重放，要么从读档处重新开始（补演路径）。
         self.clear_saves();
+        if keep_history {
+            for sp in history {
+                self.push_save(sp);
+            }
+        }
         self.attach_story(runner);
         Ok(())
     }
 }
 
-/// 解析字节，返回（帧号、剧情段、全体状态）。不碰运行时。
+/// 解析字节，返回（帧号、剧情段、全体状态、回滚历史）。不碰运行时。
 fn parse(bytes: &[u8]) -> Result<Parsed, SaveIoError> {
     let mut cur = Cursor::new(bytes);
     if cur.take(4)? != MAGIC {
         return Err(SaveIoError::Magic);
     }
     let version = cur.u16()?;
-    if version != VERSION {
+    // v2 与 v3 都读：v2 没有历史段（视为空），不必让老档变废纸。
+    if version != VERSION && version != 2 {
         return Err(SaveIoError::Version(version));
     }
     let tick = cur.u64()?;
@@ -424,9 +497,6 @@ fn parse(bytes: &[u8]) -> Result<Parsed, SaveIoError> {
     if payload.len() < span {
         return Err(SaveIoError::Short);
     }
-    if payload.len() > span {
-        return Err(SaveIoError::Corrupt("trailing bytes"));
-    }
     let got = checksum_of(bytes.get(..CHECKSUM_AT).ok_or(SaveIoError::Short)?, payload);
     if got != want {
         return Err(SaveIoError::Checksum {
@@ -437,20 +507,38 @@ fn parse(bytes: &[u8]) -> Result<Parsed, SaveIoError> {
     let story = cur.take(story_len)?.to_vec();
     let mut bodies = Vec::with_capacity(body_count.min(1 << 20));
     for _ in 0..body_count {
-        let position = cur.vec3()?;
-        let rotation = vxl_phys::Quat::new(cur.f32()?, cur.f32()?, cur.f32()?, cur.f32()?);
-        let linvel = cur.vec3()?;
-        let angvel = cur.vec3()?;
-        let awake = cur.u8()? != 0;
-        let sleep_timer = cur.f32()?;
-        bodies.push(BodyPose {
-            position,
-            rotation,
-            linvel,
-            angvel,
-            awake,
-            sleep_timer,
-        });
+        bodies.push(read_pose(&mut cur)?);
+    }
+    let mut history = Vec::new();
+    if version >= 3 {
+        let count = cur.u32()? as usize;
+        if count > crate::rewind::MAX_SAVES {
+            return Err(SaveIoError::Corrupt("history too deep"));
+        }
+        for _ in 0..count {
+            // 连一份历史头都放不下：当场按结构破损拒，而不是读到半个头再报 `Short`。
+            if bytes.len().saturating_sub(cur.at) < HISTORY_HEAD {
+                return Err(SaveIoError::Corrupt("history short"));
+            }
+            let story_epoch = cur.u64()?;
+            let tick = cur.u64()?;
+            let beat = cur.u32()?;
+            let n = cur.u32()? as usize;
+            // 历史里的体数必须与当前帧一致：不同的世界不该出现在同一份档里。
+            if n != body_count {
+                return Err(SaveIoError::Corrupt("history body count"));
+            }
+            let mut poses = Vec::with_capacity(n.min(1 << 20));
+            for _ in 0..n {
+                poses.push(read_pose(&mut cur)?);
+            }
+            history.push(crate::SavePoint::from_parts(
+                tick,
+                story_epoch,
+                vxl_story::BeatId(beat),
+                poses,
+            ));
+        }
     }
     if cur.at != bytes.len() {
         return Err(SaveIoError::Corrupt("trailing bytes"));
@@ -459,5 +547,24 @@ fn parse(bytes: &[u8]) -> Result<Parsed, SaveIoError> {
         tick,
         story,
         bodies,
+        history,
+    })
+}
+
+/// 读一条体记录。
+fn read_pose(cur: &mut Cursor<'_>) -> Result<BodyPose, SaveIoError> {
+    let position = cur.vec3()?;
+    let rotation = vxl_phys::Quat::new(cur.f32()?, cur.f32()?, cur.f32()?, cur.f32()?);
+    let linvel = cur.vec3()?;
+    let angvel = cur.vec3()?;
+    let awake = cur.u8()? != 0;
+    let sleep_timer = cur.f32()?;
+    Ok(BodyPose {
+        position,
+        rotation,
+        linvel,
+        angvel,
+        awake,
+        sleep_timer,
     })
 }

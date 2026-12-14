@@ -52,13 +52,16 @@ fn story() -> Result<vxl_story::StoryRunner, vxl_story::GraphError> {
     build(beats, edges)
 }
 
-/// 把 v2 档改回 v1 形状：去掉校验和字段、版本号写 1。仅测试用。
-fn downgrade(v2: &[u8]) -> Vec<u8> {
-    let mut v1 = Vec::with_capacity(v2.len() - 8);
-    v1.extend_from_slice(&v2[..4]);
+/// 把 v3 档改回 v1 形状：去掉校验和、历史段，版本号写 1。仅测试用。
+fn downgrade(v3: &[u8]) -> Vec<u8> {
+    let story_len = u32::from_le_bytes([v3[18], v3[19], v3[20], v3[21]]) as usize;
+    let bodies = u32::from_le_bytes([v3[14], v3[15], v3[16], v3[17]]) as usize;
+    let cut = 30 + story_len + bodies * 57;
+    let mut v1 = Vec::with_capacity(cut - 8);
+    v1.extend_from_slice(&v3[..4]);
     v1.extend_from_slice(&1u16.to_le_bytes());
-    v1.extend_from_slice(&v2[6..22]);
-    v1.extend_from_slice(&v2[30..]);
+    v1.extend_from_slice(&v3[6..22]);
+    v1.extend_from_slice(&v3[30..cut]);
     v1
 }
 
@@ -67,7 +70,7 @@ fn v1_upgrades_to_the_very_same_bytes_and_loads() -> TestResult {
     let mut rt = Runtime::new(scene()?)?;
     rt.attach_story(story()?);
     rt.step();
-    rt.advance_story(0)?;
+    // 只推进世界、不推剧情：这份档没有历史段（v1 本来也没有），升级后才能逐位比对。
     rt.step();
     let v2 = rt.encode_save()?;
     let tick = rt.world().tick;
@@ -105,8 +108,8 @@ fn upgrade_refuses_anything_that_is_not_a_whole_v1() -> TestResult {
     let v2 = rt.encode_save()?;
 
     match upgrade_save_v1(&v2) {
-        Err(SaveIoError::Version(2)) => {}
-        other => return Err(format!("v2 档应报 Version(2)，实际 {other:?}").into()),
+        Err(SaveIoError::Version(3)) => {}
+        other => return Err(format!("当前版档应报 Version(3)，实际 {other:?}").into()),
     }
     match upgrade_save_v1(b"XXXX") {
         Err(SaveIoError::Magic) => {}

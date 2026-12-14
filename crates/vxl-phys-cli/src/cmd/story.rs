@@ -181,7 +181,7 @@ fn runtime_save_round_trip(runtime: &mut Runtime) -> String {
     let ring = ring_probe(runtime);
     let disk = disk_probe(runtime);
     format!(
-        "运行时存档 {} 字节（tick {tick}）：y {a} → 跑远 {b} → 读档 {c}；节点 {cur}，回滚基点 {} 份；{tamper}；{ring}；{disk}\n",
+        "运行时存档 {} 字节（tick {tick}）：y {a} → 跑远 {b} → 读档 {c}；节点 {cur}，读回来还带 {} 份回滚历史；{tamper}；{ring}；{disk}\n",
         bytes.len(),
         runtime.save_points()
     )

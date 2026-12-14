@@ -58,6 +58,26 @@ impl SavePoint {
     pub fn beat(&self) -> BeatId {
         self.beat
     }
+
+    /// 全体状态（`save_runtime` 落盘用）。
+    pub(crate) fn bodies(&self) -> &[BodyPose] {
+        &self.bodies
+    }
+
+    /// 从字节里读回来的一份存档点（`save_runtime` 用；形状已在校验和与长度账里验过）。
+    pub(crate) fn from_parts(
+        tick: u64,
+        story_epoch: u64,
+        beat: BeatId,
+        bodies: Vec<BodyPose>,
+    ) -> Self {
+        Self {
+            tick,
+            story_epoch,
+            beat,
+            bodies,
+        }
+    }
 }
 
 /// 从世界里抄一份全部体状态。`n` 取自世界本身，调用方不必对齐。
