@@ -1038,8 +1038,11 @@ dependencies = [
  "vxl-phys-acoustics",
  "vxl-phys-replay",
  "vxl-phys-sense",
+ "vxl-phys-sim",
+ "vxl-phys-sim-runtime",
  "vxl-phys-soft",
  "vxl-phys-terrain",
+ "vxl-story",
 ]
 
 [[package]]

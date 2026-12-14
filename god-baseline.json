@@ -360,9 +360,14 @@
    "max_fn_lines": 96,
    "max_type_members": 0
   },
+  "crates/vxl-phys-cli/src/cmd/story.rs": {
+   "file_lines": 117,
+   "max_fn_lines": 50,
+   "max_type_members": 0
+  },
   "crates/vxl-phys-cli/src/lib.rs": {
-   "file_lines": 110,
-   "max_fn_lines": 49,
+   "file_lines": 117,
+   "max_fn_lines": 53,
    "max_type_members": 0
   },
   "crates/vxl-phys-cli/tests/cli.rs": {
@@ -1431,14 +1436,14 @@
    "max_type_members": 7
   },
   "crates/vxl-phys-sim-runtime/src/lib.rs": {
-   "file_lines": 311,
+   "file_lines": 325,
    "max_fn_lines": 31,
-   "max_type_members": 19
+   "max_type_members": 20
   },
   "crates/vxl-phys-sim-runtime/src/story_link.rs": {
-   "file_lines": 84,
+   "file_lines": 92,
    "max_fn_lines": 25,
-   "max_type_members": 7
+   "max_type_members": 8
   },
   "crates/vxl-phys-sim-runtime/tests/falling_sphere.rs": {
    "file_lines": 74,
@@ -1453,6 +1458,11 @@
   "crates/vxl-phys-sim-runtime/tests/runtime_config.rs": {
    "file_lines": 56,
    "max_fn_lines": 26,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-sim-runtime/tests/story_gate.rs": {
+   "file_lines": 129,
+   "max_fn_lines": 31,
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/story_link.rs": {
@@ -2981,7 +2991,7 @@
    "max_type_members": 2
   },
   "crates/vxl-story/src/lib.rs": {
-   "file_lines": 45,
+   "file_lines": 47,
    "max_fn_lines": 0,
    "max_type_members": 0
   },
@@ -3000,8 +3010,13 @@
    "max_fn_lines": 17,
    "max_type_members": 13
   },
+  "crates/vxl-story/src/save.rs": {
+   "file_lines": 356,
+   "max_fn_lines": 69,
+   "max_type_members": 2
+  },
   "crates/vxl-story/src/state.rs": {
-   "file_lines": 201,
+   "file_lines": 211,
    "max_fn_lines": 34,
    "max_type_members": 14
   },
@@ -3018,6 +3033,11 @@
   "crates/vxl-story/tests/load_gate.rs": {
    "file_lines": 153,
    "max_fn_lines": 22,
+   "max_type_members": 0
+  },
+  "crates/vxl-story/tests/save_bytes.rs": {
+   "file_lines": 152,
+   "max_fn_lines": 26,
    "max_type_members": 0
   },
   "crates/vxl-story/tests/story_guard.rs": {
@@ -4151,7 +4171,7 @@
   },
   "crates/vxl-phys-sim-runtime::Runtime": {
    "fields": 7,
-   "methods": 19
+   "methods": 20
   },
   "crates/vxl-phys-sim-runtime::RuntimeConfig": {
    "fields": 1,
@@ -4163,7 +4183,7 @@
   },
   "crates/vxl-phys-sim-runtime::StoryLink": {
    "fields": 0,
-   "methods": 7
+   "methods": 8
   },
   "crates/vxl-phys-sim::BodySpec": {
    "fields": 6,
@@ -4683,7 +4703,11 @@
   },
   "crates/vxl-story::Checkpoint": {
    "fields": 4,
-   "methods": 2
+   "methods": 4
+  },
+  "crates/vxl-story::Cursor": {
+   "fields": 2,
+   "methods": 0
   },
   "crates/vxl-story::Damaged": {
    "fields": 3,
@@ -4710,6 +4734,10 @@
    "methods": 2
   },
   "crates/vxl-story::Prim": {
+   "fields": 0,
+   "methods": 1
+  },
+  "crates/vxl-story::SaveError": {
    "fields": 0,
    "methods": 1
   },

@@ -197,4 +197,14 @@ impl Checkpoint {
     pub fn epoch(&self) -> u64 {
         self.epoch
     }
+
+    /// 已完成集合（下标即 `BeatId`）。存档编码用。
+    pub fn done(&self) -> &[bool] {
+        &self.done
+    }
+
+    /// 标志位。存档编码用。
+    pub fn flags(&self) -> &[Tri] {
+        &self.flags
+    }
 }

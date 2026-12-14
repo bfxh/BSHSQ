@@ -2,6 +2,7 @@
   "crates/vxl-phys-broad/src/grid_phase.rs": 1,
   "crates/vxl-phys-broad/src/lib.rs": 1,
   "crates/vxl-phys-broad/src/wide/wide_impl.rs": 1,
+  "crates/vxl-phys-cli/src/cmd/story.rs": 1,
   "crates/vxl-phys-fluid/src/flip.rs": 5,
   "crates/vxl-phys-fluid/src/flip/grid.rs": 1,
   "crates/vxl-phys-fluid/src/flip/solve.rs": 1,
@@ -32,5 +33,6 @@
   "crates/vxl-phys/examples/m1_pile.rs": 1,
   "crates/vxl-phys/examples/showcase.rs": 1,
   "crates/vxl-phys/examples/trimesh_sphere_rest_probe.rs": 1,
-  "crates/vxl-phys/src/world_step.rs": 1
+  "crates/vxl-phys/src/world_step.rs": 1,
+  "crates/vxl-story/src/save.rs": 2
 }

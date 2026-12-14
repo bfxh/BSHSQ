@@ -28,6 +28,7 @@ pub mod guard;
 pub mod load_gate;
 pub mod repair;
 pub mod runner;
+pub mod save;
 pub mod state;
 pub mod tri;
 pub mod violation;
@@ -39,6 +40,7 @@ pub use guard::{all, any, done, flag, flag_blocked, not_done, Facts, Guard, Prim
 pub use load_gate::{load, Damaged, LoadError};
 pub use repair::{is_direct, plan, plan_targets};
 pub use runner::{build, LogEntry, StoryRunner, MAX_CHECKPOINTS, MAX_LOG};
+pub use save::{decode, encode, SaveError, MAGIC, VERSION};
 pub use state::{Checkpoint, StoryState, DEFAULT_FLAGS};
 pub use tri::Tri;
 pub use violation::{Step, Violation};

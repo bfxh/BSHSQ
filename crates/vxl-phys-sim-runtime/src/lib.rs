@@ -165,6 +165,20 @@ impl Runtime {
         debug_assert_eq!(self.clock.tick(), self.world.tick);
     }
 
+    /// **带叙事闸的 tick**：叙事状态被审计判为破损时**一帧都不推进**，世界停在原地等补齐。
+    ///
+    /// 与 [`Self::step`] 的分工：`step` 是物理口径（基准、回放、没有故事的纯模拟都走它）；
+    /// 这里是游戏口径 —— 故事崩了，物理世界就不许继续跑，"歪档"连一帧都演不了。
+    /// 终态不拦：故事结束不等于世界冻结，玩家驱动另有 [`Self::story_allows_motion`]。
+    pub fn step_gated(&mut self) -> Result<(), RuntimeError> {
+        let damaged = self.story.damaged();
+        if damaged > 0 {
+            return Err(RuntimeError::StoryDamaged(damaged));
+        }
+        self.step();
+        Ok(())
+    }
+
     /// **装载后预沉降**：先推进一帧拿到接触集，再把「有真实接触且速度近零」的体置睡，
     /// 返回置睡个数。
     ///

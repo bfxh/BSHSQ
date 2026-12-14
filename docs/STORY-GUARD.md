@@ -145,7 +145,25 @@ vxl_story::load(graph, cur, done, flags, epoch) -> Result<StoryRunner, LoadError
 - 补到审计全绿才经同一个 `finish` 出口交出运行时 —— 放行点只有一处。
 
 `Damaged::needs_rollback()` 用来区分两种破损：`MissingRequires` 可以向前补；
-`RootNotDone` / `CurrentNotDone` 属于“记错了”，只能回滚或重开。
+`RootNotDone` / `CurrentNotDone` 属于“记错了”，只能回滚或重开。**注意它只判破损的种类，
+不判“补演路是否真的存在”**：抹掉一个已在 `cur` 之前的节点，破损是 `MissingRequires` 型但
+向前无路可走 —— 所以正确用法是**先试 `salvage()`，它失败再回滚**，别只看 `needs_rollback()`。
+
+### 7.1 字节格式：`save::encode` / `save::decode`
+
+落盘不再由上层自己定。`save` 给了一个定长小端格式（`MAGIC "VXLS"`、`VERSION 1`），
+图与状态一起写、一起读；**`decode` 的最后一步永远是 `load_gate::load`** —— “读档必审计”
+在字节这一层同样成立：形状坏给 `SaveError::Load(Shape)`，审出破损给
+`SaveError::Load(Damaged)`，后者照样拿不到 `StoryRunner`。
+
+- 头部：`magic 4 | version u16 | flags_len u32 | beat_count u32 | edge_count u32 | root u32 | cur u32 | epoch u64`（34 字节，`done` 位图从第 34 字节起）；
+- 状态：`done` 位图 `ceil(beat_count/8)` + 每标志一字节（`0 Blocked / 1 Pending / 2 Open`）；
+- 图：逐节点 `name u16+utf8 | kind u8 | requires u16+u32×n`；逐边 `from/to u32 | all u16+prim×n | any u16+(group u16+prim×n)×n`；`prim` = `tag u8 + (flag u16 | beat u32)`；
+- 头部里的 `root` 与重建出的图比对，不一致按 `Corrupt` 拒（防“图换了、档还对”）。
+
+回归门 `tests/save_bytes.rs`：干净档逐位还原且**读回后还能继续推进**；截断 → `Short`、
+改魔数 → `Magic`、改版本 → `Version`；**抹掉起点 done 位 → 产不出运行时**（`Damaged` +
+`needs_rollback`）；抹掉已过节点的位 → 补演无路，`salvage` 必须原样退回、状态一个字节不改。
 
 ## 8. 边界（没有证明的部分）
 
@@ -153,10 +171,11 @@ vxl_story::load(graph, cur, done, flags, epoch) -> Result<StoryRunner, LoadError
   序列化、并发。Rust 侧由行为测试兜底。
 - `repair::plan` 的递归闭包没有在 Lean 里逐步建模；Lean 只证“直接前置判定”的
   完备性（`allDone_iff`），闭包展开由 Rust 的 `walk` 负责并有测试。
-- 没有接渲染、输入、对话系统；**也没有存档字节格式** —— `load` 收的是已解析成
-  `cur / done / flags / epoch` 的部件，落盘与反序列化由上层负责，本层只判“这份档能不能跑”。
-- 与运行时的接法是**闸不是时钟**：`vxl-phys-sim-runtime` 的 `attach_story` 会在
-  终态/歪档时冻结运动学驱动，但 `step()` 不会自动推剧情；剧情节点仍由上层推进。
+- 没有接渲染、输入、对话系统。字节格式见 §7.1（`save`），但那只是编解码，
+  Lean 不证序列化往返，往返由 `tests/save_bytes.rs` 行为兜底。
+- 与运行时的接法是**两条路**：`attach_story` 在终态/歪档时冻结运动学驱动（`step()` 本身不推剧情；
+  剧情节点由上层推进）；`Runtime::step_gated()` 是游戏口径的 tick —— 每帧先审计，叙事破损就
+  **一帧都不推进**，世界停在原地等补齐。纯物理口径（基准、回放、无故事模拟）走 `step()`。
 - 不是物理引擎的一部分：不依赖 `vxl-phys`，也不被 `vxl-phys` 依赖；只有
   `vxl-phys-sim-runtime` 单向依赖本层。
 

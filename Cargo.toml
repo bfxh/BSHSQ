@@ -28,10 +28,11 @@ members = [
     "crates/vxl-phys-ffi",
     "crates/vxl-phys-acoustics",
     "crates/vxl-phys-sense",
-    "crates/vxl-phys-cli",
     "crates/vxl-phys-sim",
     "crates/vxl-story",
     "crates/vxl-phys-sim-runtime",
+    # cli 排在 sim 层之后：`story` 子命令要调运行时与叙事层（DAG 要求被依赖者更早）。
+    "crates/vxl-phys-cli",
 ]
 
 [workspace.package]
@@ -71,6 +72,8 @@ vxl-phys-acoustics = { version = "0.1.0", path = "crates/vxl-phys-acoustics" }
 vxl-phys-sim = { version = "0.1.0", path = "crates/vxl-phys-sim" }
 # 叙事不变量层（零依赖）：运行时用它把「剧情是否放行」挂到玩家驱动上。
 vxl-story = { version = "0.1.0", path = "crates/vxl-story" }
+# 模拟器运行时层：CLI 的 `story` 子命令用它做"帧循环 + 叙事闸"的集成样板。
+vxl-phys-sim-runtime = { version = "0.1.0", path = "crates/vxl-phys-sim-runtime" }
 
 [profile.release]
 lto = "thin"

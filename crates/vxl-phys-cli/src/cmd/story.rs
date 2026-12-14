@@ -1,0 +1,116 @@
+//! `story`：叙事不变量层 + 物理运行时的最小帧循环样板。
+//!
+//! 演示三件事，都是给集成方照抄的：
+//! ① 每 tick 走 `Runtime::step_gated()` —— 叙事状态被判破损就**一帧都不推进**；
+//! ② 剧情按声明边推进，门禁没开会明确拒绝（不 panic、不静默跳过）；
+//! ③ 存档走 `vxl_story::encode` / `decode` 往返，读回来照样过审计才拿得到运行时。
+
+use vxl_phys::{Quat, Shape, Vec3};
+use vxl_phys_sim::scene::{BodyKind, Scene};
+use vxl_phys_sim_runtime::Runtime;
+use vxl_story::{build, decode, encode, Beat, BeatId, Edge, Guard, StoryRunner, Tri};
+
+/// 一块地板 + 一个落体 + 一个运动学体。
+fn scene() -> Result<Scene, String> {
+    let mut scene = Scene::new(Vec3::new(0.0, -9.81, 0.0)).map_err(|e| e.to_string())?;
+    scene
+        .push(
+            BodyKind::Static,
+            Shape::Box {
+                half: Vec3::new(6.0, 0.5, 6.0),
+            },
+            Vec3::new(0.0, -0.5, 0.0),
+            Quat::IDENTITY,
+            0.0,
+        )
+        .map_err(|e| e.to_string())?;
+    scene
+        .push(
+            BodyKind::Dynamic,
+            Shape::Box {
+                half: Vec3::splat(0.25),
+            },
+            Vec3::new(0.0, 3.0, 0.0),
+            Quat::IDENTITY,
+            1000.0,
+        )
+        .map_err(|e| e.to_string())?;
+    scene
+        .push(
+            BodyKind::Kinematic,
+            Shape::Box {
+                half: Vec3::splat(0.2),
+            },
+            Vec3::new(2.0, 1.0, 0.0),
+            Quat::IDENTITY,
+            0.0,
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(scene)
+}
+
+/// 三拍剧情：序章 →（开门，要「拿到钥匙」标志）→ 结局。
+fn story() -> Result<StoryRunner, String> {
+    let beats = vec![
+        Beat::root("序章"),
+        Beat::normal("见门", [BeatId(0)]),
+        Beat::terminal("结局", [BeatId(1)]),
+    ];
+    let edges = vec![
+        Edge::new(BeatId(0), BeatId(1), Guard::open()),
+        Edge::new(BeatId(1), BeatId(2), vxl_story::all([vxl_story::flag(0)])),
+    ];
+    build(beats, edges).map_err(|e| e.to_string())
+}
+
+/// 跑 `ticks` 帧，打印末态与叙事日志摘要。
+pub fn story_cmd(ticks: usize) -> Result<String, String> {
+    let mut runtime = Runtime::new(scene()?).map_err(|e| e.to_string())?;
+    // 存档往返：先编码、再解码（解码末步强制审计），拿回来的运行时才挂上去。
+    let saved = encode(&story()?);
+    let runner = decode(&saved).map_err(|e| e.to_string())?;
+    runtime.attach_story(runner);
+
+    let mut rejected = 0usize;
+    for tick in 0..ticks {
+        runtime.step_gated().map_err(|e| e.to_string())?;
+        match tick {
+            // 第一拍：序章 → 见门（无门禁）。
+            0 => {
+                runtime.advance_story(0).map_err(|e| e.to_string())?;
+            }
+            // 第二拍前先给钥匙；没给就推进必须被拒 —— 这里刻意先不给，让门禁拒一次。
+            1 => {
+                if runtime.advance_story(1).is_err() {
+                    rejected += 1;
+                    let runner = runtime.story_mut().ok_or("story detached")?;
+                    runner.set_flag(0, Tri::Open).map_err(|e| e.to_string())?;
+                }
+                runtime.advance_story(1).map_err(|e| e.to_string())?;
+            }
+            _ => {}
+        }
+    }
+
+    let (cur, epoch, breaks) = match runtime.story() {
+        Some(runner) => (
+            runner.state().cur().0,
+            runner.state().epoch(),
+            runner.audit().len(),
+        ),
+        None => (u32::MAX, 0, 0),
+    };
+    let snapshot = runtime.snapshot();
+    let bodies = snapshot.bodies.len();
+    let (tick, time_s) = (snapshot.tick, snapshot.time_s);
+    let mut out = String::new();
+    out.push_str(&format!(
+        "story: {} tick，{} 体，末态节点 {}，epoch {}，审计破损 {}，存档 {} 字节（成功往返），被拒推进 {}\n",
+        ticks, bodies, cur, epoch, breaks, saved.len(), rejected
+    ));
+    out.push_str(&format!("末态 tick {tick}，time {time_s:.3}s\n"));
+    if breaks > 0 {
+        return Err(out + "叙事破损：世界已停摆，需要回滚或补演");
+    }
+    Ok(out)
+}

@@ -71,6 +71,14 @@ impl StoryLink {
         verdict
     }
 
+    /// 当前状态的破损条数（0 = 健康）。**不看缓存**：这是每帧闸用的，宁可多算一次审计。
+    pub(crate) fn damaged(&self) -> usize {
+        match &self.runner {
+            None => 0,
+            Some(runner) => runner.audit().len(),
+        }
+    }
+
     /// 推进一格。被拒的原因由叙事层写进自己的日志，这里只转成运行时错误。
     pub(crate) fn advance(&mut self, edge: u32) -> Result<Step, RuntimeError> {
         self.live = false;
