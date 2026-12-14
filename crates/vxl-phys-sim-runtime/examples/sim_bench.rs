@@ -473,8 +473,7 @@ fn run_one(n: usize, args: &Args) -> Result<(), Box<dyn std::error::Error>> {
 
     for _ in 0..args.ticks {
         if args.phases {
-            runtime.world_mut().reset_timings();
-            runtime.world_mut().broad.reset_breakdown_tick();
+            runtime.reset_diagnostics();
         }
         let tick_start = Instant::now();
         runtime.step();

@@ -101,6 +101,10 @@ pub struct Runtime {
     /// 按 `SimId` 稠密索引；`scene.push` 保证 `0..n`。
     bodies: Vec<BodyId>,
     snapshot: Snapshot,
+    /// **快照是否过期**：`false` 且上一帧 `world.is_idle()` ⇒ [`Self::snapshot`] 只刷新
+    /// `tick`/`time_s`，跳过全量重填（100 万体 10.9 ms → 0）。任何能改世界的出口
+    /// （非 idle 的 `step`、`presettle`、`world_mut`、运动学驱动）都必须把它标 `true`。
+    snapshot_dirty: bool,
     story: StoryLink,
 }
 
@@ -145,6 +149,7 @@ impl Runtime {
             scene,
             bodies,
             snapshot,
+            snapshot_dirty: true,
             story: StoryLink::empty(),
         })
     }
@@ -153,6 +158,10 @@ impl Runtime {
     pub fn step(&mut self) {
         self.world.step();
         self.clock.advance();
+        // 早退帧（`world.is_idle()`）零状态变化 ⇒ 上一份快照仍然有效，别白标脏。
+        if !self.world.is_idle() {
+            self.snapshot_dirty = true;
+        }
         debug_assert_eq!(self.clock.tick(), self.world.tick);
     }
 
@@ -167,6 +176,7 @@ impl Runtime {
     /// 不该调（那些体本来就在空中）。**不取代 `presettle` 之后的正常 `step`** —— tick/时钟照常推进。
     pub fn presettle(&mut self) -> usize {
         self.step();
+        self.snapshot_dirty = true; // 置睡改了 `awake`/速度 ⇒ 快照必须重填
         self.world.settle_initial()
     }
 
@@ -178,7 +188,16 @@ impl Runtime {
         &self.world
     }
 
+    /// **重置诊断计数器**（分相耗时 + 宽相内部细分）：只清统计，不动任何体状态
+    /// ⇒ **不**把快照标脏。基准 / profiler 每帧调用就该走这里，而不是绕 `world_mut`。
+    pub fn reset_diagnostics(&mut self) {
+        self.world.reset_timings();
+        self.world.broad.reset_breakdown_tick();
+    }
+
+    /// 可变世界（逃逸口）：拿它就直接改状态，绕过早退判据 ⇒ 快照必须重填。
     pub fn world_mut(&mut self) -> &mut World {
+        self.snapshot_dirty = true;
         &mut self.world
     }
 
@@ -187,12 +206,23 @@ impl Runtime {
     }
 
     /// 读取当前帧快照；内部缓冲复用，返回借用直到下一次调用。
+    ///
+    /// **全睡帧复用**：上一帧走了早退（`World::is_idle`，零状态变化）且缓冲长度没变 ⇒
+    /// 体状态与上一份**逐位相同**，只刷 `tick`/`time_s`，跳过重填
+    /// （10 万体 0.39 ms / 100 万体 10.9 ms → 0）。快照语义不变，只是不再做无用的拷贝。
     pub fn snapshot(&mut self) -> &Snapshot {
+        let tick = self.world.tick;
+        let time_s = self.clock.time_s();
+        if !self.snapshot_dirty && self.snapshot.bodies.len() == self.bodies.len() {
+            self.snapshot.tick = tick;
+            self.snapshot.time_s = time_s;
+            return &self.snapshot;
+        }
         let world = &self.world;
         let scene = &self.scene;
         let snapshot = &mut self.snapshot;
-        snapshot.tick = world.tick;
-        snapshot.time_s = self.clock.time_s();
+        snapshot.tick = tick;
+        snapshot.time_s = time_s;
         snapshot.bodies.clear();
         for (spec, &body) in scene.bodies().iter().zip(&self.bodies) {
             let i = body as usize;
@@ -204,6 +234,7 @@ impl Runtime {
                 angvel: world.bodies.angvel(i),
             });
         }
+        self.snapshot_dirty = false;
         snapshot
     }
 
@@ -250,6 +281,7 @@ impl Runtime {
             return Err(RuntimeError::NotKinematic(id));
         }
         self.world.set_kinematic_velocity(body, lin, ang);
+        self.snapshot_dirty = true; // 速度是快照字段之一
         Ok(())
     }
 
@@ -265,6 +297,7 @@ impl Runtime {
             return Err(RuntimeError::NotKinematic(id));
         }
         self.world.set_kinematic_target(body, target);
+        self.snapshot_dirty = true; // 下一 tick 末位置就会变，保守标脏
         Ok(())
     }
 

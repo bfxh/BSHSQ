@@ -52,6 +52,7 @@ impl World {
             soft: SoftDomain::default(),
             aero: None,
             timings: PhaseTimings::default(),
+            idle: false,
         }
     }
 

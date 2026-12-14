@@ -39,9 +39,11 @@ impl World {
             && !self.providers.has_pending_conversion(self.tick);
         if idle {
             self.timings = PhaseTimings::default();
+            self.idle = true;
             self.tick += 1;
             return;
         }
+        self.idle = false;
         let substeps = self.config.substeps.max(1);
         let dt = self.config.dt / substeps as f32;
         // **运动自适应**（见 `detect_once_per_tick` 注）：只有准静态时才敢复用流形表。

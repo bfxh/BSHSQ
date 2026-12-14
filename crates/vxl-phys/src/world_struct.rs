@@ -40,4 +40,7 @@ pub struct World {
     /// **气动域**（T4）：`None` = 未开启 ⇒ `aero_pass` 首行短路 ⇒ 默认档逐位不变。
     pub(crate) aero: Option<vxl_phys_aero::AeroState>,
     pub(crate) timings: PhaseTimings,
+    /// **上一帧是否走了全睡早退**（该帧零状态变化）。供上层判断「快照/回滚点可复用」——
+    /// `Runtime::snapshot` 靠它跳过全量拷贝；任何能改世界的出口都必须把它当成已变化。
+    pub(crate) idle: bool,
 }

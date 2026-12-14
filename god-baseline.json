@@ -1416,7 +1416,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/examples/sim_bench.rs": {
-   "file_lines": 531,
+   "file_lines": 530,
    "max_fn_lines": 106,
    "max_type_members": 11
   },
@@ -1431,9 +1431,9 @@
    "max_type_members": 7
   },
   "crates/vxl-phys-sim-runtime/src/lib.rs": {
-   "file_lines": 278,
-   "max_fn_lines": 30,
-   "max_type_members": 18
+   "file_lines": 311,
+   "max_fn_lines": 31,
+   "max_type_members": 19
   },
   "crates/vxl-phys-sim-runtime/src/story_link.rs": {
    "file_lines": 84,
@@ -1443,6 +1443,11 @@
   "crates/vxl-phys-sim-runtime/tests/falling_sphere.rs": {
    "file_lines": 74,
    "max_fn_lines": 23,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-sim-runtime/tests/idle_snapshot.rs": {
+   "file_lines": 108,
+   "max_fn_lines": 28,
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/runtime_config.rs": {
@@ -2376,8 +2381,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_build.rs": {
-   "file_lines": 67,
-   "max_fn_lines": 33,
+   "file_lines": 68,
+   "max_fn_lines": 34,
    "max_type_members": 4
   },
   "crates/vxl-phys/src/world_build/config_guard.rs": {
@@ -2401,9 +2406,9 @@
    "max_type_members": 8
   },
   "crates/vxl-phys/src/world_health.rs": {
-   "file_lines": 76,
+   "file_lines": 85,
    "max_fn_lines": 30,
-   "max_type_members": 2
+   "max_type_members": 3
   },
   "crates/vxl-phys/src/world_kinematic.rs": {
    "file_lines": 64,
@@ -2426,7 +2431,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_step.rs": {
-   "file_lines": 420,
+   "file_lines": 422,
    "max_fn_lines": 88,
    "max_type_members": 6
   },
@@ -2516,9 +2521,9 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_struct.rs": {
-   "file_lines": 44,
+   "file_lines": 47,
    "max_fn_lines": 0,
-   "max_type_members": 23
+   "max_type_members": 24
   },
   "crates/vxl-phys/src/world_struct/ext/aero.rs": {
    "file_lines": 65,
@@ -4145,8 +4150,8 @@
    "methods": 3
   },
   "crates/vxl-phys-sim-runtime::Runtime": {
-   "fields": 6,
-   "methods": 18
+   "fields": 7,
+   "methods": 19
   },
   "crates/vxl-phys-sim-runtime::RuntimeConfig": {
    "fields": 1,
@@ -4669,8 +4674,8 @@
    "methods": 1
   },
   "crates/vxl-phys::World": {
-   "fields": 23,
-   "methods": 24
+   "fields": 24,
+   "methods": 25
   },
   "crates/vxl-story::Beat": {
    "fields": 3,
