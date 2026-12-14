@@ -65,6 +65,19 @@ fn y(rt: &Runtime) -> f32 {
     rt.world().bodies.position[1].y
 }
 
+/// 盘上有几份隔离档（`*.vxlr.bad` / `*.vxlr.bad.<n>`）。
+fn bad_files(dir: &std::path::Path) -> usize {
+    let mut n = 0;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().contains(".vxlr.bad") {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 #[test]
 fn commit_then_load_newest_roundtrips() -> TestResult {
     let dir = scratch("roundtrip");
@@ -213,6 +226,87 @@ fn corrupt_newest_on_disk_falls_back() -> TestResult {
     Ok(())
 }
 
+/// 坏档不许占坑：读的时候把它挪成 `*.vxlr.bad`，正式槽位只留给能读的档。
+#[test]
+fn corrupt_slot_is_quarantined_so_it_cannot_crowd_out_good_ones() -> TestResult {
+    let dir = scratch("quarantine");
+    let store = SaveDir::open(&dir, 2)?;
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(long_story()?);
+    let mut gens = Vec::new();
+    for _ in 0..3 {
+        rt.step();
+        gens.push(rt.save_to(&store)?);
+    }
+    let victim = gens[2];
+    let path = dir.join(format!("save-{victim:016}.vxlr"));
+    let bytes = std::fs::read(&path)?;
+    let cut = bytes.len().saturating_sub(3).max(1);
+    std::fs::write(&path, &bytes[..cut])?;
+
+    let loaded = rt.load_newest(&store)?;
+    if loaded.skipped != 1 || loaded.quarantined != vec![victim] {
+        return Err(format!("应隔离坏档 {victim}：{loaded:?}").into());
+    }
+    if loaded.gen != gens[1] {
+        return Err(format!("应退到 {}，实际 {}", gens[1], loaded.gen).into());
+    }
+    if path.exists() {
+        return Err("坏档还占着正式槽位".into());
+    }
+    if bad_files(&dir) != 1 {
+        return Err(format!("应留 1 份隔离现场，实际 {}", bad_files(&dir)).into());
+    }
+
+    // 再存一份：剪枝只数正式档，坏的那份已经不占坑，好档不该被它挤掉。
+    rt.step();
+    rt.save_to(&store)?;
+    let entries = store.entries()?;
+    if entries.len() != 2 {
+        return Err(format!("槽位 2 应只剩 2 份正式档，实际 {}", entries.len()).into());
+    }
+    if entries.iter().any(|(gen, _)| *gen == victim) {
+        return Err("隔离掉的代次又出现在正式档里".into());
+    }
+    let again = rt.load_newest(&store)?;
+    if again.skipped != 0 {
+        return Err(format!("留下的都该能读，却又跳了 {} 份", again.skipped).into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 隔离档留证据，但不许无界长：`prune` 只留最新 `slots` 份现场；同名隔离不覆盖上一次。
+#[test]
+fn quarantine_files_are_bounded_by_slots() -> TestResult {
+    let dir = scratch("bad-bounded");
+    let store = SaveDir::open(&dir, 2)?;
+    for gen in 1..=5u64 {
+        std::fs::write(dir.join(format!("save-{gen:016}.vxlr")), b"junk")?;
+        if !store.quarantine(gen)? {
+            return Err(format!("{gen} 该被隔离却没动").into());
+        }
+    }
+    if bad_files(&dir) != 5 {
+        return Err(format!("应有 5 份隔离现场，实际 {}", bad_files(&dir)).into());
+    }
+    store.prune()?;
+    if bad_files(&dir) != 2 {
+        return Err(format!("槽位 2 只该留 2 份现场，实际 {}", bad_files(&dir)).into());
+    }
+
+    // 同一代次再隔离一次：加 `.1` 后缀，不覆盖上一次的现场。
+    std::fs::write(dir.join("save-0000000000000005.vxlr"), b"junk again")?;
+    if !store.quarantine(5)? {
+        return Err("同名隔离没生效".into());
+    }
+    if bad_files(&dir) != 3 {
+        return Err(format!("同名隔离应另存一份，实际 {}", bad_files(&dir)).into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
 /// 盘上最新那份是“缺前置”型歪档 → 就地补演自愈，报 `Repaired`、审计归零。
 #[test]
 fn damaged_newest_heals_on_load() -> TestResult {
@@ -309,6 +403,9 @@ fn foreign_scene_save_is_skipped_not_loaded() -> TestResult {
     }
     if loaded.gen != mine {
         return Err(format!("应退到自己的 {mine}，实际 {}", loaded.gen).into());
+    }
+    if !loaded.quarantined.is_empty() {
+        return Err("别的场景的档是好的，不该被隔离".into());
     }
     if (y(&rt) - want).abs() > 1e-6 {
         return Err("读回来的不是自己场景的档".into());

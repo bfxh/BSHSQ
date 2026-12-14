@@ -219,19 +219,34 @@ fn disk_probe(runtime: &mut Runtime) -> String {
         .body(SimId(1))
         .map_or(f32::NAN, |b| b.position.y);
     let loaded = runtime.load_newest(&store);
+    // 先记下这次读档的结果：下面那段「截半再读」会把世界改到上一份去。
+    let back = runtime
+        .snapshot()
+        .body(SimId(1))
+        .map_or(f32::NAN, |b| b.position.y);
+    let path = dir.join(format!("save-{second:016}.vxlr"));
+    let mut extra = String::new();
+    if let Ok(bytes) = std::fs::read(&path) {
+        let cut = bytes.len().saturating_sub(3).max(1);
+        if std::fs::write(&path, &bytes[..cut]).is_ok() {
+            if let Ok(again) = runtime.load_newest(&store) {
+                extra = format!(
+                    "；再把最新那份截半 → 隔离 {} 份，退回 {}",
+                    again.quarantined.len(),
+                    again.gen
+                );
+            }
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
     match (loaded, saved) {
         (Ok(load), Some(saved)) => {
-            let back = runtime
-                .snapshot()
-                .body(SimId(1))
-                .map_or(f32::NAN, |b| b.position.y);
             format!(
-                "落盘 gen {first}→{second}，读回 {}：y {drifted:.3} → {back:.3}（存档时 {saved:.3}），跳过 {} 份",
+                "落盘 gen {first}→{second}，读回 {}：y {drifted:.3} → {back:.3}（存档时 {saved:.3}），跳过 {} 份{extra}",
                 load.gen, load.skipped
             )
         }
-        (Ok(load), None) => format!("落盘 gen {first}→{second}，读回 {}", load.gen),
+        (Ok(load), None) => format!("落盘 gen {first}→{second}，读回 {}{extra}", load.gen),
         (Err(err), _) => format!("落盘：读档失败（{err}）"),
     }
 }

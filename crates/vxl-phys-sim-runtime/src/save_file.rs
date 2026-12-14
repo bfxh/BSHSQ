@@ -49,6 +49,12 @@ fn tmp_name(gen: u64) -> String {
     format!("save-{gen:016}.tmp")
 }
 
+/// 坏档的隔离名：`*.vxlr.bad` 不是正式档（`parse_gen` 不认），
+/// 所以它既不参与读取、也不占剪枝的槽位，但证据留在盘上。
+fn bad_name(gen: u64) -> String {
+    format!("save-{gen:016}.vxlr.bad")
+}
+
 /// 从文件名里取代次；不是本格式的名字一律 `None`（`*.tmp` 也走这里被忽略）。
 fn parse_gen(name: &str) -> Option<u64> {
     let stem = name.strip_prefix("save-")?.strip_suffix(".vxlr")?;
@@ -56,6 +62,26 @@ fn parse_gen(name: &str) -> Option<u64> {
         return None;
     }
     stem.parse().ok()
+}
+
+/// 从残留临时名里取代次（`save-<gen>.tmp`）；代次不回收，它也算一号。
+fn tmp_gen(name: &str) -> Option<u64> {
+    let stem = name.strip_prefix("save-")?.strip_suffix(".tmp")?;
+    if stem.len() != 16 || !stem.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    stem.parse().ok()
+}
+
+/// 从隔离名里取代次（`save-<gen>.vxlr.bad` / `.vxlr.bad.<n>`）。
+fn parse_bad(name: &str) -> Option<u64> {
+    let rest = name.strip_prefix("save-")?;
+    let gen = rest.get(..16)?;
+    let tail = rest.get(16..)?;
+    if !tail.starts_with(".vxlr.bad") || !gen.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    gen.parse().ok()
 }
 
 /// 一个存放 `VXLR` 的目录：原子写 + 环形剪枝。
@@ -113,7 +139,7 @@ impl SaveDir {
     ///
     /// 返回新档的代次。中途崩掉只留 `*.tmp`，正式档要么是旧的、要么是完整的新档。
     pub fn commit(&self, bytes: &[u8]) -> Result<u64, StoreError> {
-        let next = self.newest_gen()?.map_or(0, |gen| gen + 1);
+        let next = self.max_gen_on_disk()?.map_or(1, |gen| gen + 1);
         let tmp = self.dir.join(tmp_name(next));
         let dst = self.dir.join(slot_name(next));
         {
@@ -131,6 +157,48 @@ impl SaveDir {
         Ok(fs::read(self.dir.join(slot_name(gen)))?)
     }
 
+    /// 盘上出现过的最大代次（正式档、隔离档、残留 `*.tmp` 都算）。
+    ///
+    /// 只按正式档算会让「刚被隔离掉的号」被下一次提交重新用掉：剪枝、取证、事后对账
+    /// 都会把两份不同的档当成同一份 —— 代次是单调的证据编号，不能回收。
+    fn max_gen_on_disk(&self) -> Result<Option<u64>, StoreError> {
+        let mut max: Option<u64> = None;
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let text = match name.to_str() {
+                Some(text) => text,
+                None => continue,
+            };
+            let tmp = tmp_gen(text);
+            let gen = parse_gen(text).or_else(|| parse_bad(text)).or_else(|| tmp);
+            if let Some(gen) = gen {
+                max = Some(max.map_or(gen, |seen| seen.max(gen)));
+            }
+        }
+        Ok(max)
+    }
+
+    /// 把一份坏档挪出正式槽位（改名为 `*.vxlr.bad`），返回是否真的挪了。
+    ///
+    /// 为什么要挪：坏档留在槽位里会**挤掉好档** —— 剪枝只数份数，最新那份坏了仍旧占一格，
+    /// 再存一次就把最老的好档删了。挪出去之后槽位只装能读的档，证据也还在盘上。
+    /// 同名 `.bad` 已存在时自动加 `.1`/`.2` 后缀：绝不覆盖上一次的现场。
+    pub fn quarantine(&self, gen: u64) -> Result<bool, StoreError> {
+        let from = self.dir.join(slot_name(gen));
+        if !from.exists() {
+            return Ok(false);
+        }
+        let mut target = self.dir.join(bad_name(gen));
+        let mut n = 0u32;
+        while target.exists() {
+            n += 1;
+            target = self.dir.join(bad_name(gen) + &format!(".{n}"));
+        }
+        fs::rename(&from, &target)?;
+        Ok(true)
+    }
+
     /// 只保留最新 `slots` 份，返回删掉的份数；顺手清掉失联的 `*.tmp`。
     ///
     /// 剪掉的永远是更旧的：`entries` 已按代次降序，`skip(slots)` 之后的才是该删的。
@@ -140,6 +208,7 @@ impl SaveDir {
         for (_, path) in entries.iter().skip(self.slots) {
             removed += remove_if_present(path)?;
         }
+        let mut bad: Vec<(u64, PathBuf)> = Vec::new();
         for entry in fs::read_dir(&self.dir)? {
             let entry = entry?;
             let name = entry.file_name();
@@ -150,9 +219,32 @@ impl SaveDir {
             // 残留 tmp 不参与读取，但会占盘；读路径绝不碰它。
             if text.starts_with("save-") && text.ends_with(".tmp") {
                 removed += remove_if_present(&entry.path())?;
+                continue;
+            }
+            if let Some(gen) = parse_bad(text) {
+                bad.push((gen, entry.path()));
             }
         }
+        // 隔离档留证据，但不许无界长：只留最新 `slots` 份，更旧的现场才清。
+        bad.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, path) in bad.iter().skip(self.slots) {
+            removed += remove_if_present(path)?;
+        }
         Ok(removed)
+    }
+}
+
+/// 字节被拒的档挪出槽位，返回被挪的代次。
+///
+/// 体数不符是「别的场景的档」：它本身是好的，挪走会让那个场景也读不到，所以只跳过不动它。
+/// 隔离失败（权限、占用）不该让还能读的档也读不到 —— 只记账，不退。
+fn quarantine_if_damaged(dir: &SaveDir, gen: u64, err: &crate::SaveIoError) -> Option<u64> {
+    if matches!(err, crate::SaveIoError::Shape { .. }) {
+        return None;
+    }
+    match dir.quarantine(gen) {
+        Ok(true) => Some(gen),
+        Ok(false) | Err(_) => None,
     }
 }
 
@@ -171,6 +263,8 @@ pub struct FileLoad {
     pub gen: u64,
     /// 在它之前被跳过的份数（读不出来 / 校验不符 / 补不动）。
     pub skipped: usize,
+    /// 被挪出槽位的坏档代次（`*.vxlr.bad`），按跳过顺序。
+    pub quarantined: Vec<u64>,
     /// 干净放行，还是补演修过。
     pub outcome: crate::LoadOutcome,
 }
@@ -227,6 +321,7 @@ impl crate::Runtime {
         Ok(FileLoad {
             gen,
             skipped: 0,
+            quarantined: Vec::new(),
             outcome,
         })
     }
@@ -241,6 +336,7 @@ impl crate::Runtime {
             return Err(FileError::Empty);
         }
         let mut skipped = 0usize;
+        let mut quarantined: Vec<u64> = Vec::new();
         let mut last: Option<FileError> = None;
         for (gen, path) in entries {
             let bytes = match fs::read(&path) {
@@ -256,11 +352,16 @@ impl crate::Runtime {
                     return Ok(FileLoad {
                         gen,
                         skipped,
+                        quarantined,
                         outcome,
                     })
                 }
                 Err(err) => {
                     skipped += 1;
+                    // 坏档不许占坑：它留着会在下次剪枝时挤掉好档。
+                    if let Some(bad) = quarantine_if_damaged(dir, gen, &err) {
+                        quarantined.push(bad);
+                    }
                     last = Some(FileError::Save(err));
                 }
             }
