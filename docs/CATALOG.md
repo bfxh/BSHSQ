@@ -188,7 +188,7 @@
 | crate | 层 | 职责 | 依赖 | 状态 |
 |---|---|---|---|---|
 | `vxl-phys-sim` | 模拟器场景层 | `Scene` / `BodySpec` / `FixedClock` / `Snapshot`；构建期校验 | `vxl-phys-core` | ✅ 带测试 |
-| `vxl-phys-sim-runtime` | 模拟器运行时层 | `Scene -> vxl_phys::World`、`RuntimeConfig` 配置面、固定步、快照读回（全睡帧复用）、运动学驱动、叙事放行闸（`attach_story`，终态/歪档冻结玩家驱动）、`step_gated`（游戏口径 tick：叙事破损一帧都不推进）、装载后预沉降（`presettle`，把冷启 31 帧压到 1 帧）、**快照复用**（全睡帧只刷 tick/time，1M 体 10.9 → 0 ms；`world_mut` 等出口标脏）、`reset_diagnostics`、**叙事×物理配对回滚**（`rewind`/`rewind_to`：每次被接受的叙事推进留一份 `SavePoint`，回滚时世界与时钟一起退；恢复强制宽相全量重建）、**整份运行时存档**（`encode_save`/`decode_save`，`VXLR` v1：剧情段 VXLS + 全体现状 57B/体；先校验后落笔，读档压成一份回滚基点）、`sim_bench` 基准、`story_scene` 关卡示例（接闸→拦捷径→冻结→回滚→读档门） | `vxl-phys`, `vxl-phys-sim`, `vxl-story` | ✅ 带球落盒 / 配置接线 / 叙事闸测试 + 基准 |
+| `vxl-phys-sim-runtime` | 模拟器运行时层 | `Scene -> vxl_phys::World`、`RuntimeConfig` 配置面、固定步、快照读回（全睡帧复用）、运动学驱动、叙事放行闸（`attach_story`，终态/歪档冻结玩家驱动）、`step_gated`（游戏口径 tick：叙事破损一帧都不推进）、装载后预沉降（`presettle`，把冷启 31 帧压到 1 帧）、**快照复用**（全睡帧只刷 tick/time，1M 体 10.9 → 0 ms；`world_mut` 等出口标脏）、`reset_diagnostics`、**叙事×物理配对回滚**（`rewind`/`rewind_to`：每次被接受的叙事推进留一份 `SavePoint`，回滚时世界与时钟一起退；恢复强制宽相全量重建）、**整份运行时存档**（`encode_save`/`decode_save`，`VXLR` v2：剧情段 VXLS + 全体现状 57B/体 + FNV-1a 64 内容校验和，覆盖除校验和字段外的整个头与载荷；先校验后落笔，读档压成一份回滚基点；`seal_save` 供有意改档后重新封口，不封口按篡改拒）、`sim_bench` 基准、`story_scene` 关卡示例（接闸→拦捷径→冻结→回滚→读档门） | `vxl-phys`, `vxl-phys-sim`, `vxl-story` | ✅ 带球落盒 / 配置接线 / 叙事闸测试 + 基准 |
 
 分层理由、性能边界与 Lean 模型见 [`SIM-LAYER.md`](SIM-LAYER.md)。物理仍由现有
 `vxl-phys` 管线执行；这两个 crate 不复制宽相/窄相/求解/积分。
@@ -199,7 +199,7 @@
 
 | crate | 层 | 职责 | 依赖 | 状态 |
 |---|---|---|---|---|
-| `vxl-story` | 叙事不变量层 | `StoryGraph` 构建期校验、三值门禁 `Tri`/`Guard`、`StoryState::advance`、`load` 读档门（重建即审计，歪档拿不到运行时）、`StoryRunner` 日志/检查点/补演、`audit` 闭包审计、`save::encode/decode` 存档字节格式（`VXLS` v2，图 + 状态 + 检查点栈一起落盘，解码末步强制审计）；Lean 证明同构模型 | 无 | ✅ 8 单测 + 19 集成测试 + Lean 零警告 |
+| `vxl-story` | 叙事不变量层 | `StoryGraph` 构建期校验、三值门禁 `Tri`/`Guard`、`StoryState::advance`、`load` 读档门（重建即审计，歪档拿不到运行时）、`StoryRunner` 日志/检查点/补演、`audit` 闭包审计、`save::encode/decode` 存档字节格式（`VXLS` v2，图 + 状态 + 检查点栈一起落盘，解码末步强制审计）；`StoryGraph::reachable` 与 `needs_rollback` 共用一份结构可达判定；Lean 证明同构模型（9 模块零 `sorry`） | 无 | ✅ 8 单测 + 21 集成测试 + Lean 零警告 |
 
 设计口径与定理对照见 [`STORY-GUARD.md`](STORY-GUARD.md)。
 它只回答“这一步能不能走、走错了怎么办、歪档能不能跑起来”，不接渲染与对话；

@@ -8,7 +8,7 @@
 use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene};
 use vxl_phys_sim::SimId;
-use vxl_phys_sim_runtime::Runtime;
+use vxl_phys_sim_runtime::{Runtime, SaveIoError};
 use vxl_story::{build, decode, encode, Beat, BeatId, Edge, Guard, StoryRunner, Tri};
 
 /// 一块地板 + 一个落体 + 一个运动学体。
@@ -177,9 +177,30 @@ fn runtime_save_round_trip(runtime: &mut Runtime) -> String {
         _ => ("?".into(), "?".into(), "?".into()),
     };
     let cur = runtime.story().map_or(u32::MAX, |r| r.state().cur().0);
+    let tamper = tamper_probe(&bytes, runtime);
     format!(
-        "运行时存档 {} 字节（tick {tick}）：y {a} → 跑远 {b} → 读档 {c}；节点 {cur}，回滚基点 {} 份\n",
+        "运行时存档 {} 字节（tick {tick}）：y {a} → 跑远 {b} → 读档 {c}；节点 {cur}，回滚基点 {} 份；{tamper}\n",
         bytes.len(),
         runtime.save_points()
     )
+}
+
+/// 歪档演示：把第一个体位置字节的最低位翻掉，世界不许动。
+///
+/// `VXLR` v2 的校验和覆盖「头（除校验和）+ 载荷」，所以这种“结构还合法、内容已经歪了”
+/// 的档会在落笔之前被拒 —— 玩家读到的不是半个世界，而是一条明确的错误。
+fn tamper_probe(bytes: &[u8], runtime: &mut Runtime) -> String {
+    const HEAD: usize = 30;
+    let story_len = bytes.get(18..22).map_or(0, |raw| {
+        u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize
+    });
+    let mut bad = bytes.to_vec();
+    if let Some(slot) = bad.get_mut(HEAD + story_len) {
+        *slot ^= 1;
+    }
+    match runtime.decode_save(&bad) {
+        Ok(()) => "翻掉一位 → 竟然通过（不该发生）".to_string(),
+        Err(SaveIoError::Checksum { .. }) => "翻掉一位 → 校验和不符，拒".to_string(),
+        Err(err) => format!("翻掉一位 → 拒（{err}）"),
+    }
 }

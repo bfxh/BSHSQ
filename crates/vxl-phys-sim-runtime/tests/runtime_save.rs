@@ -8,10 +8,13 @@
 
 use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene, SceneError};
-use vxl_phys_sim_runtime::{Runtime, SaveIoError};
+use vxl_phys_sim_runtime::{seal_save, Runtime, SaveIoError};
 use vxl_story::{build, Beat, BeatId, Edge, Guard, Tri};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// 头部长度（v2 起 30 字节：多了 8 字节校验和）。
+const HEAD: usize = 30;
 
 /// 地面 + 动态盒 + 运动学体（恒醒，避免「全睡早退」把帧吞掉）。
 fn scene() -> Result<Scene, SceneError> {
@@ -154,9 +157,11 @@ fn decode_rejects_damaged_story_before_touching_world() -> TestResult {
     let tick = rt.world().tick;
     let pos = rt.world().bodies.position[1];
 
-    // 头部 22 字节之后是 VXLS；VXLS 自己的 done 位图从第 38 字节起。
+    // 头部（30 字节）之后是 VXLS；VXLS 自己的 done 位图从第 38 字节起。
+    // 这里故意改完再封口：把“内容真坏”和“只是字节被改”分开测。
     let mut bad = rt.encode_save()?;
-    bad[22 + 38] = 0;
+    bad[HEAD + 38] = 0;
+    seal_save(&mut bad)?;
     match rt.decode_save(&bad) {
         Err(SaveIoError::Story(_)) => {}
         other => return Err(format!("破损剧情应被拒，实际 {other:?}").into()),
@@ -164,6 +169,72 @@ fn decode_rejects_damaged_story_before_touching_world() -> TestResult {
     if rt.world().tick != tick || rt.world().bodies.position[1] != pos {
         return Err("被拒的读档留下了半个状态".into());
     }
+    Ok(())
+}
+
+/// 任意**单比特**翻转都必须被拒 —— 包括头里的帧号、体数、校验和自己。
+///
+/// 这条测的不是“大部分能拦住”，而是穷举：一个档里每个字节的每一位都翻一次，
+/// 只要有一次被接受，就等于“歪了也能跑起来”。
+#[test]
+fn every_single_bit_flip_is_rejected() -> TestResult {
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    for _ in 0..3 {
+        rt.step();
+    }
+    rt.advance_story(0)?;
+    let good = rt.encode_save()?;
+    let tick = rt.world().tick;
+    let pos = rt.world().bodies.position[1];
+
+    let mut accepted = Vec::new();
+    for at in 0..good.len() {
+        for bit in 0..8u32 {
+            let mut bad = good.to_vec();
+            if let Some(slot) = bad.get_mut(at) {
+                *slot ^= 1u8 << bit;
+            }
+            if rt.decode_save(&bad).is_ok() {
+                accepted.push((at, bit));
+            }
+        }
+    }
+    if !accepted.is_empty() {
+        return Err(format!(
+            "有 {} 处单比特翻转被接受（首处 {at}/{bit}），歪档会跑起来",
+            accepted.len(),
+            at = accepted[0].0,
+            bit = accepted[0].1
+        )
+        .into());
+    }
+    if rt.world().tick != tick || rt.world().bodies.position[1] != pos {
+        return Err("被拒的读档动了世界".into());
+    }
+    Ok(())
+}
+
+/// 有意改档必须重新封口：不封口按篡改拒，封了口（且内容仍合法）就放行。
+#[test]
+fn edited_save_must_be_resealed() -> TestResult {
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    rt.step();
+    let mut bytes = rt.encode_save()?;
+
+    // 改第一个体的 pos.x 最低位：结构完全合法，只是数值差了一点点。
+    let story_len = u32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]) as usize;
+    let at = HEAD + story_len;
+    if let Some(slot) = bytes.get_mut(at) {
+        *slot ^= 1;
+    }
+    match rt.decode_save(&bytes) {
+        Err(SaveIoError::Checksum { .. }) => {}
+        other => return Err(format!("未封口的改动应被拒，实际 {other:?}").into()),
+    }
+    seal_save(&mut bytes)?;
+    rt.decode_save(&bytes)?;
     Ok(())
 }
 

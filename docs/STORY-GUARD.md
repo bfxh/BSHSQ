@@ -223,20 +223,25 @@ vxl_story::load(graph, cur, done, flags, epoch) -> Result<StoryRunner, LoadError
 `VXLS` 只写剧情，读回来「剧情能退、物理退不动」。`VXLR` 在它外面套一层，把**当前世界**也写进去：
 
 ```text
-magic "VXLR" 4 | version u16 (=1) | world_tick u64 | body_count u32 | story_len u32
+magic "VXLR" 4 | version u16 (=2) | world_tick u64 | body_count u32 | story_len u32 | sum u64
 story  story_len × u8            （内含 VXLS v2，解码末步强制审计）
 bodies body_count × 57           （pos 12 | rot 16 | linvel 12 | angvel 12 | awake 1 | sleep 4）
 ```
 
 - **读档必审计**：`story` 段走 `vxl_story::decode`，破损档拿不到运行时，世界一个字节不动；
-- **先校验后落笔**：解析、解码、体数比对全在写世界之前做完 —— 坏字节不留半个状态；
+- **先校验后落笔**：校验和、长度账、解码、体数比对全在写世界之前做完 —— 坏字节不留半个状态；
+- **内容校验和**（v2 新增）：`sum` 是 FNV-1a 64，覆盖**除它自己以外的整个头部 + 全部载荷**。
+  只做结构校验是不够的 —— 位翻转只要不破坏结构（比如某个 `pos.x` 的最低位、帧号）就会静默通过，
+  世界从错误状态开始跑，这正是「歪档跑起来」。它防的是意外位翻转、半截写入与拼接，不是密码学对手。
+- 有意改档必须重新封口（`seal_save`）；不封口的改动一律按篡改拒（`Checksum`）；
 - 写回与回滚共用 `rewind::apply_parts`：睡眠标志、`_raw` 角速度、清力、宽相重建的口径只有一份；
 - **历史不落盘**：读档把 `saves` 压成一份基点（`Ledger.base`），回滚历史从读档处重新开始；
   档里那些旧剧情检查点没有配对世界帧，`rewind()` 会明确拒绝（`NoSavePoint`），而不是只退剧情。
 
-回归门 `tests/runtime_save.rs`（6 条）：往返后位置/速度逐位相等 + 帧号/时钟/节点/epoch 全对齐、
-`saves` 只剩 1 份；魔数/版本/截断三种拒法且世界不动；抹掉 `VXLS` 起点位 → `Story(_)` 且世界不动；
-跨场景体数不符 → `Shape` 且世界不动；没接叙事层 → `NoStory`；读档后 `rewind()` 被拒、推进一格后又能退。
+回归门 `tests/runtime_save.rs`（8 条）：往返后位置/速度逐位相等 + 帧号/时钟/节点/epoch 全对齐、
+`saves` 只剩 1 份；魔数/版本/截断三种拒法且世界不动；抹掉 `VXLS` 起点位再封口 → `Story(_)` 且世界不动；
+跨场景体数不符 → `Shape` 且世界不动；没接叙事层 → `NoStory`；读档后 `rewind()` 被拒、推进一格后又能退；
+**穷举单比特翻转**（每个字节每一位各翻一次）无一被接受；未封口的改动拒、封口后放行。
 
 ## 8. 边界（没有证明的部分）
 
@@ -246,6 +251,10 @@ bodies body_count × 57           （pos 12 | rot 16 | linvel 12 | angvel 12 | a
   完备性（`allDone_iff`），闭包展开由 Rust 的 `walk` 负责并有测试。
 - 没有接渲染、输入、对话系统。字节格式见 §7.1（`save`），但那只是编解码，
   Lean 不证序列化往返，往返由 `tests/save_bytes.rs` 行为兜底。
+- **校验和不在 Lean 里**：`VXLR` 的 FNV-1a 64 是字节层的事，证它等于重述算法本身；
+  这里改用更强的行为口径 —— `tests/runtime_save.rs` 把存档的每个字节每一位各翻一次，
+  要求全部被拒。**单比特**之外的多比特碰撞没有穷举（FNV 不是密码学哈希），
+  要抗恶意篡改得换成带密钥的校验，那属于存档加密范畴，不在本层。
 - 与运行时的接法是**两条路**：`attach_story` 在终态/歪档时冻结运动学驱动（`step()` 本身不推剧情；
   剧情节点由上层推进）；`Runtime::step_gated()` 是游戏口径的 tick —— 每帧先审计，叙事破损就
   **一帧都不推进**，世界停在原地等补齐。纯物理口径（基准、回放、无故事模拟）走 `step()`。

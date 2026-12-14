@@ -24,7 +24,9 @@ mod story_link;
 
 pub use config::RuntimeConfig;
 pub use rewind::SavePoint;
-pub use save_runtime::{SaveIoError, MAGIC as SAVE_MAGIC, VERSION as SAVE_VERSION};
+pub use save_runtime::{
+    seal as seal_save, SaveIoError, MAGIC as SAVE_MAGIC, VERSION as SAVE_VERSION,
+};
 
 use vxl_phys::{BodyBuildExt, BodyId, KinematicExt, World};
 use vxl_phys_sim::{

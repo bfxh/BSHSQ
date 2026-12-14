@@ -5,14 +5,19 @@
 //! 读档后剧情与世界严格对齐，不会出现「故事在第 3 拍、世界在第 900 帧」的错位。
 //!
 //! ```text
-//! magic "VXLR" 4 | version u16 (=1) | world_tick u64 | body_count u32 | story_len u32
+//! magic "VXLR" 4 | version u16 (=2) | world_tick u64 | body_count u32 | story_len u32 | sum u64
 //! story  story_len × u8            （内含 VXLS v2，解码末步强制审计）
 //! bodies body_count × 57           （pos 12 | rot 16 | linvel 12 | angvel 12 | awake 1 | sleep 4）
 //! ```
 //!
-//! 两条硬约束，和叙事侧同源：
+//! `sum` 是 FNV-1a 64，覆盖**除它自己以外的整个头部 + 全部载荷**：帧号、体数这些头字段
+//! 被改一样会被拒。它防的不是密码学对手，而是意外位翻转、半截写入与拼接 —— 也就是
+//! “结构还合法、内容已经歪了”的那类坏档。
+//!
+//! 三条硬约束，和叙事侧同源：
 //! - **读档必审计**：`story` 段走 `vxl_story::decode`，破损档拿不到运行时，世界也不动；
-//! - **先校验后落笔**：解析、解码、体数比对全在写世界之前做完 —— 坏字节不会留下半个状态。
+//! - **先校验后落笔**：校验和、长度账、解码、体数比对全在写世界之前做完 —— 坏字节不会留下半个状态；
+//! - **改档要重新封口**：[`seal`] 给有意改字节的工具用，不封口的改动一律按篡改拒掉。
 //!
 //! 历史不落盘：`VXLR` 只带当前那一帧，读回来 `saves` 压成一份基点（回滚历史从读档处重新开始，
 //! 和大多数游戏一致）。要连历史一起存，等于每次推进存全量世界（10 万体 ≈12 MB/份），
@@ -28,11 +33,42 @@ use crate::RuntimeError;
 /// 运行时存档魔数。
 pub const MAGIC: [u8; 4] = *b"VXLR";
 /// 当前版本。
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 /// 单个体的定长记录：pos(12) + rot(16) + linvel(12) + angvel(12) + awake(1) + sleep_timer(4)。
 const BODY_BYTES: usize = 57;
-/// 头部长度：magic 4 + version 2 + tick 8 + body_count 4 + story_len 4。
-const HEADER_BYTES: usize = 22;
+/// 校验和字段在头里的偏移。
+const CHECKSUM_AT: usize = 22;
+/// 头部长度：magic 4 + version 2 + tick 8 + body_count 4 + story_len 4 + sum 8。
+const HEADER_BYTES: usize = 30;
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// FNV-1a 64：先喂头（校验和之前那截），再喂载荷。
+fn checksum_of(head: &[u8], payload: &[u8]) -> u64 {
+    let mut h = FNV_OFFSET;
+    for part in [head, payload] {
+        for byte in part {
+            h ^= u64::from(*byte);
+            h = h.wrapping_mul(FNV_PRIME);
+        }
+    }
+    h
+}
+
+/// 重算并写入校验和 —— **给有意改档的工具用**。
+///
+/// 手工改过字节就必须重新封口，否则 [`crate::Runtime::decode_save`] 会按“被篡改”拒掉。
+/// 正常读写路径不需要它；形状不对（不足一个头）返回 [`SaveIoError::Short`]。
+pub fn seal(bytes: &mut [u8]) -> Result<(), SaveIoError> {
+    if bytes.len() < HEADER_BYTES {
+        return Err(SaveIoError::Short);
+    }
+    let (head, rest) = bytes.split_at_mut(CHECKSUM_AT);
+    let sum = checksum_of(head, &rest[HEADER_BYTES - CHECKSUM_AT..]);
+    rest[..8].copy_from_slice(&sum.to_le_bytes());
+    Ok(())
+}
 
 /// 运行时存档的读写失败。
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -45,6 +81,13 @@ pub enum SaveIoError {
     Version(u16),
     /// 字段自相矛盾（长度对不上等）。
     Corrupt(&'static str),
+    /// 校验和不符：内容被改过（位翻转、半截写入、拼接）。
+    Checksum {
+        /// 头里写的值。
+        expected: u64,
+        /// 按内容算出来的值。
+        found: u64,
+    },
     /// 剧情段被拒（含审计破损：`VXLS` 的 `Load(Damaged)`）。
     Story(SaveError),
     /// 体数不符：这份档不属于当前场景。
@@ -65,6 +108,10 @@ impl fmt::Display for SaveIoError {
             Self::Magic => write!(f, "runtime save magic mismatch"),
             Self::Version(v) => write!(f, "runtime save version {v} unsupported"),
             Self::Corrupt(why) => write!(f, "runtime save corrupt: {why}"),
+            Self::Checksum { expected, found } => write!(
+                f,
+                "runtime save checksum mismatch: header {expected:#018x}, content {found:#018x}"
+            ),
             Self::Story(err) => write!(f, "runtime save story rejected: {err}"),
             Self::Shape { expected, found } => write!(
                 f,
@@ -158,6 +205,7 @@ impl crate::Runtime {
         put(&mut out, &self.world().tick.to_le_bytes());
         put(&mut out, &(bodies as u32).to_le_bytes());
         put(&mut out, &(story.len() as u32).to_le_bytes());
+        put(&mut out, &0u64.to_le_bytes()); // 校验和占位，最后一趟再封口
         put(&mut out, &story);
         for i in 0..bodies {
             let b = &self.world().bodies;
@@ -180,6 +228,7 @@ impl crate::Runtime {
             put(&mut out, &[u8::from(b.awake[i])]);
             put(&mut out, &b.sleep_timer[i].to_le_bytes());
         }
+        seal(&mut out)?;
         Ok(out)
     }
 
@@ -213,6 +262,26 @@ fn parse(bytes: &[u8]) -> Result<Parsed, SaveIoError> {
     let tick = cur.u64()?;
     let body_count = cur.u32()? as usize;
     let story_len = cur.u32()? as usize;
+    let want = cur.u64()?;
+    // 先做长度账与内容校验：长度不合、校验和不对，都在建 `BodyPose` 之前拒掉。
+    let span = body_count
+        .checked_mul(BODY_BYTES)
+        .and_then(|n| n.checked_add(story_len))
+        .ok_or(SaveIoError::Corrupt("length overflow"))?;
+    let payload = bytes.get(HEADER_BYTES..).ok_or(SaveIoError::Short)?;
+    if payload.len() < span {
+        return Err(SaveIoError::Short);
+    }
+    if payload.len() > span {
+        return Err(SaveIoError::Corrupt("trailing bytes"));
+    }
+    let got = checksum_of(bytes.get(..CHECKSUM_AT).ok_or(SaveIoError::Short)?, payload);
+    if got != want {
+        return Err(SaveIoError::Checksum {
+            expected: want,
+            found: got,
+        });
+    }
     let story = cur.take(story_len)?.to_vec();
     let mut bodies = Vec::with_capacity(body_count.min(1 << 20));
     for _ in 0..body_count {
