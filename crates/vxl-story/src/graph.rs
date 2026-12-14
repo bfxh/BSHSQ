@@ -137,6 +137,14 @@ impl StoryGraph {
             None => &[],
         }
     }
+
+    /// 结构可达：沿**声明边**能否从 `from` 走到 `to`（忽略门禁与前置）。
+    ///
+    /// 这是补演与回滚判断共用的那张图关系：为假时**任何**推进序列都到不了 `to`，
+    /// 补演再长也补不回来。门禁过不过、前置满没满不归它管，那是 `advance` 的事。
+    pub fn reachable(&self, from: BeatId, to: BeatId) -> bool {
+        crate::load_gate::route(self, from, to).is_some()
+    }
 }
 
 fn check_beats(beats: &[Beat]) -> Result<BeatId, GraphError> {

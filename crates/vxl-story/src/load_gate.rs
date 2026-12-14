@@ -114,7 +114,7 @@ impl Damaged {
         targets.is_empty()
             || targets
                 .iter()
-                .any(|goal| route(&self.graph, self.state.cur(), *goal).is_none())
+                .any(|goal| !self.graph.reachable(self.state.cur(), *goal))
     }
 
     /// 沿声明边向前补演，补到审计全绿才交出运行时。
@@ -251,7 +251,9 @@ fn walk_path(graph: &StoryGraph, state: &mut StoryState, path: &[u32]) -> Result
 }
 
 /// 忽略门禁的最短边路：补演先回答“走不走得到”，走不走得通由 `advance` 判。
-fn route(graph: &StoryGraph, from: BeatId, to: BeatId) -> Option<Vec<u32>> {
+///
+/// `pub(crate)` 只为让 [`StoryGraph::reachable`] 复用这一份 BFS —— 可达判定全库一个口径。
+pub(crate) fn route(graph: &StoryGraph, from: BeatId, to: BeatId) -> Option<Vec<u32>> {
     if from.index() == to.index() {
         return Some(Vec::new());
     }

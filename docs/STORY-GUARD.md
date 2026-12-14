@@ -76,8 +76,8 @@ Rust 与 Lean 是**同一套语义的两份实现**：Rust 负责跑，Lean 负�
 
 ## 5. 定理 ↔ Rust 入口对照
 
-Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Audit.lean` / `Runtime.lean` /
-`Rewind.lean`，`lake build` 零警告、**零 `sorry`**（18 jobs）。
+Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Reach.lean` / `Audit.lean` /
+`Runtime.lean` / `Rewind.lean`，`lake build` 零警告、**零 `sorry`**（20 jobs）。
 
 | Lean 定理 | 内容 | Rust 对应 |
 |---|---|---|
@@ -111,6 +111,11 @@ Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Audit.
 | `rewind_none_of_empty` | 没配对就只能返回空（两边都不动） | `RuntimeError::NoSavePoint` 先查后动 |
 | `base_rewind_uses_loaded_frame` | 读档后能退一步，退的正是读档那一帧 | `decode_save` 重置成一份基点 |
 | `base_rewind_then_empty` | 读档后退一步就空，再退只能拒绝 | 同上（历史不落盘） |
+| `chain_reach` | 被接受的推进链只能落在可达节点上 | `StoryGraph::reachable` 与 `advance` 同图 |
+| `reach_take_edge` | 可达且非原地 ⇒ 第一条边走得到 | `route` 交回的路径非空 |
+| `reach_trans` | 可达可传递，补演能分段接力 | `salvage` 每轮重算 `route` |
+| `unreachable_blocks_chain` | 不可达 ⇒ 任何长度的补演都到不了 | `needs_rollback` 的 BFS 判据 |
+| `needs_rollback_rules_out_salvage` | 判“要回滚”时目标里必有一个补不到 | `needs_rollback` 为真 ⇒ `salvage` 必返 `Err`（非保守，是必要） |
 
 ## 6. 纠错机制（引擎侧，不是剧情侧）
 
@@ -161,6 +166,13 @@ vxl_story::load(graph, cur, done, flags, epoch) -> Result<StoryRunner, LoadError
 `CurrentNotDone` 属于“记错了”，直接判回滚；全是 `MissingRequires` 时还要用 BFS 确认
 **从当前节点真能走到每个补演目标** —— 抹掉一个已在 `cur` 之前的节点就是“清单非空但路不存在”，
 同样判回滚。`plan()` 只用来展示“缺什么”，不代表“补得回来”。
+
+这条判据在 Lean 里锚成 `VxlStory/Reach.lean`：`Reach` 是“沿声明边可达”的归纳关系，
+`chain_reach` 说任何被接受的推进链只能落在可达节点上，`unreachable_blocks_chain` 说
+不可达的目标**任何长度**的补演都到不了。所以 BFS 判“要回滚”不是保守估计，是必要的 ——
+反过来说，`needs_rollback()` 多认一条边就等于让补演在到不了的目标上原地打转，
+少认一条边就等于把好档误判成歪档。这两侧都由 `StoryGraph::reachable` 单独承担，
+它在 `tests/load_gate.rs` 里被一份独立的栈式搜索在 256 张随机图（含环）上逐对证伪过。
 
 ### 7.1 字节格式：`save::encode` / `save::decode`
 
