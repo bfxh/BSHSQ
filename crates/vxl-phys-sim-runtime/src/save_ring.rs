@@ -524,28 +524,34 @@ impl Autosave {
         }
         let target = dir.to_owned();
         let watch = dir.to_owned();
-        let Some(worker) = self.worker.as_ref() else {
-            return Err(crate::FileError::Store(crate::StoreError::Io(
-                std::io::Error::other("autosave worker missing"),
-            )));
+        let send_failed = {
+            let Some(worker) = self.worker.as_ref() else {
+                return Err(crate::FileError::Store(crate::StoreError::Io(
+                    std::io::Error::other("autosave worker missing"),
+                )));
+            };
+            let Some(worker_tx) = worker.tx.as_ref() else {
+                return Err(crate::FileError::Store(crate::StoreError::Io(
+                    std::io::Error::other("autosave worker missing"),
+                )));
+            };
+            worker_tx
+                .send(AsyncJob {
+                    image,
+                    target,
+                    seq,
+                    reply: tx,
+                })
+                .is_err()
         };
-        let Some(worker_tx) = worker.tx.as_ref() else {
+        if send_failed {
+            // 常驻 worker 已退出（异常退出/通道断开）：丢掉死句柄，下一次写档重新拉起，
+            // 否则后续每拍都会卡在同一个死通道上，自动存档永久失效。
+            self.worker = None;
             return Err(crate::FileError::Store(crate::StoreError::Io(
-                std::io::Error::other("autosave worker missing"),
+                std::io::Error::other("autosave worker exited"),
             )));
-        };
-        worker_tx
-            .send(AsyncJob {
-                image,
-                target,
-                seq,
-                reply: tx,
-            })
-            .map_err(|_| {
-                crate::FileError::Store(crate::StoreError::Io(std::io::Error::other(
-                    "autosave worker exited",
-                )))
-            })?;
+        }
         self.pending = Some(Pending {
             done: Done {
                 tick: captured,
@@ -613,6 +619,8 @@ impl Autosave {
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => {
                 let failed = self.pending.take()?;
+                // 死 worker 不复用：下一次写档需要重新拉起，避免永久卡在断开的通道上。
+                self.worker = None;
                 self.observe(failed.done.started.elapsed(), rt.world().config.dt);
                 return Some(Err(crate::FileError::Store(crate::StoreError::Io(
                     std::io::Error::other("autosave worker exited without a result"),

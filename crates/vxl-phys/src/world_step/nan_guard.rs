@@ -87,8 +87,10 @@ pub(crate) fn guard_collect(world: &mut World, active: &mut Vec<u32>) {
             }
         }
     }
+    world.arenas.repaired.clear();
     for &i in &bad {
         guard_one(world, i as usize);
+        world.arenas.repaired.push(i);
     }
     // 被冻结的脏体原来可能已在 active 里（本趟先收集再修）：active 只保留清醒者。
     if !bad.is_empty() {

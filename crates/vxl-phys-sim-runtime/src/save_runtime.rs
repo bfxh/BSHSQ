@@ -187,7 +187,7 @@ pub fn upgrade_v1(bytes: &[u8]) -> Result<Vec<u8>, SaveIoError> {
     if bytes.len() != need {
         return Err(SaveIoError::Corrupt("v1 length mismatch"));
     }
-    let mut out = Vec::with_capacity(need + 12);
+    let mut out = Vec::with_capacity(need + (HEADER_BYTES - HEADER_V1) + 8);
     put(&mut out, &MAGIC);
     put(&mut out, &VERSION.to_le_bytes());
     let mid = match bytes.get(6..HEADER_V1) {

@@ -12,8 +12,8 @@
 
 use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene, SceneError};
-use vxl_phys_sim::Snapshot;
-use vxl_phys_sim_runtime::Runtime;
+use vxl_phys_sim::{SimId, Snapshot};
+use vxl_phys_sim_runtime::{Runtime, RuntimeConfig};
 
 /// 一排落定的盒子（动态）+ 底板（静态）。
 fn settled_scene(n: usize) -> Result<Scene, SceneError> {
@@ -134,6 +134,99 @@ fn world_mut_marks_snapshot_dirty() -> Result<(), Box<dyn std::error::Error>> {
     assert!(
         (snap.bodies[1].position.x - (x1 + 5.0)).abs() < 1e-6,
         "world_mut 之后快照必须重填：{}",
+        snap.bodies[1].position.x
+    );
+    Ok(())
+}
+
+#[test]
+fn idle_nan_guard_fix_is_visible_in_next_snapshot() -> Result<(), Box<dyn std::error::Error>> {
+    let mut rt = settled_runtime(2)?;
+    let _ = rt.snapshot(); // 干净的全睡快照
+    rt.world_mut().bodies.linvel[1] = Vec3::new(f32::NAN, 0.0, 0.0);
+    assert!(
+        rt.snapshot().bodies[1].linvel.x.is_nan(),
+        "step 前快照应如实反映外部写脏的世界"
+    );
+    rt.step(); // 全睡帧走 NaN 隔离修复睡眠体
+    assert!(
+        rt.world().bodies.linvel[1].x.is_finite(),
+        "世界里的 NaN 必须已被有限化"
+    );
+    assert!(
+        !rt.world().is_idle(),
+        "全睡帧做了 NaN 修复就不能再宣称本帧零状态变化"
+    );
+    let snap = rt.snapshot();
+    assert_eq!(
+        snap.bodies[1].linvel,
+        Vec3::ZERO,
+        "修复后的速度必须进入下一份快照，不能复用修复前的旧快照"
+    );
+    Ok(())
+}
+
+/// 两次 snapshot 调用之间体完成「醒→动→再睡」：末态 awake=false，增量也必须刷到它。
+#[test]
+fn skipped_snapshots_still_see_awake_then_sleeping_body() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut scene = Scene::new(Vec3::new(0.0, -9.81, 0.0))?;
+    scene.push(
+        BodyKind::Kinematic,
+        Shape::Box {
+            half: Vec3::new(4.0, 0.1, 4.0),
+        },
+        Vec3::new(0.0, -0.1, 0.0),
+        Quat::IDENTITY,
+        0.0,
+    )?;
+    scene.push(
+        BodyKind::Dynamic,
+        Shape::Box {
+            half: Vec3::splat(0.25),
+        },
+        Vec3::new(0.0, 0.25, 0.0),
+        Quat::IDENTITY,
+        1000.0,
+    )?;
+    let mut cfg = RuntimeConfig::new();
+    cfg.phys.sleep_time = 0.2;
+    let mut rt = Runtime::with_config(scene, cfg)?;
+    rt.presettle();
+    assert!(
+        !rt.world().bodies.awake[1],
+        "预沉降后运动学平台上的载荷应已入睡"
+    );
+    let x0 = rt.snapshot().bodies[1].position.x;
+
+    // 不调用 snapshot，驱动平台把睡着的载荷叫醒并带走，再让它重新睡下。
+    rt.set_kinematic_velocity(SimId(0), Vec3::new(0.2, 0.0, 0.0), Vec3::ZERO)?;
+    for _ in 0..40 {
+        rt.step();
+    }
+    rt.set_kinematic_velocity(SimId(0), Vec3::ZERO, Vec3::ZERO)?;
+    let mut slept = false;
+    for _ in 0..300 {
+        rt.step();
+        if !rt.world().bodies.awake[1] {
+            slept = true;
+            break;
+        }
+    }
+    assert!(slept, "载荷应重新入睡，才能构造“醒来又睡下”的增量盲区");
+    let x_world = rt.world().bodies.position[1].x;
+    assert!(
+        x_world > x0 + 0.05,
+        "载荷确实被平台带走了：x0={x0}, x={x_world}"
+    );
+    let snap = rt.snapshot();
+    assert_eq!(
+        snap.bodies[1].position.x, x_world,
+        "两次 snapshot 之间醒过又睡下的体必须刷新，不能停在旧快照"
+    );
+    assert!(
+        snap.bodies[1].position.x > x0 + 0.05,
+        "快照必须反映位移：x0={x0}, snap={}",
         snap.bodies[1].position.x
     );
     Ok(())

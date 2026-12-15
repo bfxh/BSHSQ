@@ -8,6 +8,8 @@ pub struct FrameArenas {
     pub hash: PhaseArena,
     /// 活跃体索引 scratch（动态/运动学且清醒，升序）：跨子步复用容量。
     pub(crate) active: Vec<u32>,
+    /// 本 tick 被 NaN 隔离就地修复的体号（含睡眠体）：增量快照据此刷新无法由活跃列表覆盖的行。
+    pub(crate) repaired: Vec<u32>,
 }
 
 impl FrameArenas {
@@ -15,7 +17,18 @@ impl FrameArenas {
         Self {
             hash: PhaseArena::with_capacity(HASH_SCRATCH_BYTES),
             active: Vec::new(),
+            repaired: Vec::new(),
         }
+    }
+
+    /// 本 tick 末的活跃体索引（动态/运动学且清醒，升序）。
+    pub fn active_ids(&self) -> &[u32] {
+        &self.active
+    }
+
+    /// 本 tick 被 NaN 隔离修复过的体号（事务级快照刷新用，只读）。
+    pub fn repaired_ids(&self) -> &[u32] {
+        &self.repaired
     }
 }
 

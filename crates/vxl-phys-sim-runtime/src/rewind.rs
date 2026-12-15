@@ -143,6 +143,9 @@ pub(crate) fn apply_parts(
         world.bodies.torque[i] = vxl_phys::Vec3::ZERO;
     }
     world.tick = tick;
+    // 写回走的是热组写口，标记会在下一步触发全表 NaN 保护扫描；恢复后的所有体状态都由
+    // 这里接管且已清理力累加器，消费掉标记即可回到按活跃体集合的快路径。
+    world.bodies.take_hot_touched();
     // 宽相必须整份重算（理由见模块文档）；warm-start 冲量也必须清 ——
     // 那是「另一条时间线」的接触历史，留着会让重演轨迹逐位偏移。
     world.invalidate_broadphase();

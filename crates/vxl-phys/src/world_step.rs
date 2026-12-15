@@ -24,6 +24,7 @@ impl World {
         // **全睡早退**（2026-12-14）：没有任何「醒着且会动」的体，也没有需要逐 tick 推进的
         // 域（流体 / 软体 / 介质场 / 气动）⇒ 本帧不会改变任何状态（位置、速度、接触、睡眠计时全不变）。
         // 只推进 tick（固定步时钟契约），整段管线跳过。
+        self.arenas.repaired.clear();
         // 实测（Windows 24 线程、10 万体全睡、预沉降后）：段和 1.56 ms → 只剩这次扫描（~0.1 ms）。
         // 恒活跃场景第一个分块即短路，代价可忽略；静态体恒 `awake`，所以判据不能只看 awake。
         // ⚠️ 气动（`aero`）必须排除：**静板受风也会有力**（`tests/aero_face_forces.rs` 抓到的正是这一条），
@@ -40,14 +41,17 @@ impl World {
         if idle {
             // 热组被外部改过（含睡眠体）：全睡早退也必须完成 NaN 有限化，不能把脏体留给
             // “未来某次有醒体的 tick”；guard_one 写热组会重新置位，故收尾再清一次。
-            if self.bodies.take_hot_touched() {
+            let touched = self.bodies.take_hot_touched();
+            if touched {
                 let mut active = std::mem::take(&mut self.arenas.active);
                 nan_guard::guard_collect(self, &mut active);
                 self.arenas.active = active;
                 self.bodies.take_hot_touched();
             }
             self.timings = PhaseTimings::default();
-            self.idle = true;
+            // 外部热写可能已改状态、NaN 修复更会真改状态：只要走过热组收口，就不能再宣称
+            // “本帧零状态变化”（否则 runtime 的快照复用会停在修复前/写入前的旧值）。
+            self.idle = !touched;
             self.tick += 1;
             return;
         }

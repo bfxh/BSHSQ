@@ -191,6 +191,9 @@ pub struct Runtime {
     snapshot_full: bool,
     /// 上次快照时每一行是否为「动态/运动学且清醒」：增量更新据此覆盖刚睡下那一帧。
     snapshot_active: Vec<bool>,
+    /// 自上次快照以来醒过/被 NaN 隔离修复过的世界体号：覆盖两次 snapshot 之间完成
+    /// 「醒→动→再睡」的体（末态 awake=false，按清醒位判断会漏刷）。
+    snapshot_touched: Vec<bool>,
     story: StoryLink,
     /// **剧情节点 → 场景体号**。空 = 不限制驱动（默认、向后兼容）；一旦有绑定，
     /// 每帧只允许驱动**当前节点**绑定的体 —— 剧情没到那一段，玩家就推不动它。
@@ -258,6 +261,7 @@ impl Runtime {
             snapshot_dirty: true,
             snapshot_full: true,
             snapshot_active: Vec::with_capacity(scene_len),
+            snapshot_touched: Vec::new(),
             story: StoryLink::empty(),
             beat_bodies: Vec::new(),
             saves: Vec::new(),
@@ -338,8 +342,25 @@ impl Runtime {
     pub fn step(&mut self) {
         self.world.step();
         self.clock.advance();
-        // 早退帧（`world.is_idle()`）零状态变化 ⇒ 上一份快照仍然有效，别白标脏。
+        // 早退帧（`World::is_idle`）零状态变化 ⇒ 上一份快照仍然有效，别白标脏。
         if !self.world.is_idle() {
+            // 累计本拍结束时仍清醒的体，以及本拍被 NaN 隔离修过（可能是睡眠体）的体；
+            // 两次 snapshot 调用之间若体完成「醒→动→再睡」，这张表保证下次增量不漏刷。
+            let world_len = self.world.bodies.len();
+            if self.snapshot_touched.len() < world_len {
+                self.snapshot_touched.resize(world_len, false);
+            }
+            let ids = self
+                .world
+                .arenas
+                .active_ids()
+                .iter()
+                .chain(self.world.arenas.repaired_ids());
+            for &id in ids {
+                if let Some(slot) = self.snapshot_touched.get_mut(id as usize) {
+                    *slot = true;
+                }
+            }
             self.snapshot_dirty = true;
         }
         debug_assert_eq!(self.clock.tick(), self.world.tick);
@@ -492,7 +513,8 @@ impl Runtime {
                 {
                     let i = body as usize;
                     let now = wb.is_dynamic_or_kinematic(i) && wb.awake[i];
-                    if now || active.get(row).copied().unwrap_or(false) {
+                    let touched = self.snapshot_touched.get(i).copied().unwrap_or(false);
+                    if touched || now || active.get(row).copied().unwrap_or(false) {
                         let state = &mut snapshot.bodies[row];
                         state.position = wb.position[i];
                         state.rotation = wb.rot(i);
@@ -507,6 +529,7 @@ impl Runtime {
         }
         self.snapshot_full = false;
         self.snapshot_dirty = false;
+        self.snapshot_touched.fill(false);
         &self.snapshot
     }
 

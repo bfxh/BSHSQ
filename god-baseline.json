@@ -1441,12 +1441,12 @@
    "max_type_members": 7
   },
   "crates/vxl-phys-sim-runtime/src/lib.rs": {
-   "file_lines": 645,
-   "max_fn_lines": 57,
+   "file_lines": 668,
+   "max_fn_lines": 59,
    "max_type_members": 27
   },
   "crates/vxl-phys-sim-runtime/src/rewind.rs": {
-   "file_lines": 254,
+   "file_lines": 257,
    "max_fn_lines": 49,
    "max_type_members": 8
   },
@@ -1456,8 +1456,8 @@
    "max_type_members": 17
   },
   "crates/vxl-phys-sim-runtime/src/save_ring.rs": {
-   "file_lines": 904,
-   "max_fn_lines": 73,
+   "file_lines": 912,
+   "max_fn_lines": 79,
    "max_type_members": 12
   },
   "crates/vxl-phys-sim-runtime/src/save_runtime.rs": {
@@ -1491,8 +1491,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/idle_snapshot.rs": {
-   "file_lines": 141,
-   "max_fn_lines": 32,
+   "file_lines": 234,
+   "max_fn_lines": 63,
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/property_walk.rs": {
@@ -2411,7 +2411,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/arenas.rs": {
-   "file_lines": 76,
+   "file_lines": 89,
    "max_fn_lines": 9,
    "max_type_members": 7
   },
@@ -2541,7 +2541,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_step.rs": {
-   "file_lines": 504,
+   "file_lines": 508,
    "max_fn_lines": 170,
    "max_type_members": 6
   },
@@ -2601,8 +2601,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_step/nan_guard.rs": {
-   "file_lines": 140,
-   "max_fn_lines": 24,
+   "file_lines": 142,
+   "max_fn_lines": 26,
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_step/narrow_pass.rs": {
@@ -4344,7 +4344,7 @@
    "methods": 0
   },
   "crates/vxl-phys-sim-runtime::Runtime": {
-   "fields": 16,
+   "fields": 17,
    "methods": 31
   },
   "crates/vxl-phys-sim-runtime::RuntimeConfig": {
@@ -4748,8 +4748,8 @@
    "methods": 3
   },
   "crates/vxl-phys::FrameArenas": {
-   "fields": 2,
-   "methods": 1
+   "fields": 3,
+   "methods": 3
   },
   "crates/vxl-phys::Frozen": {
    "fields": 5,
