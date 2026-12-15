@@ -392,7 +392,8 @@ guard  guard_count u32           （v4 起；v2/v3 视为 0）
   本拍直接跳过（`busy()` 可查），不排队堆积、不让帧循环等磁盘。
   盘失败同样由 `poll_disk` 以 `FileError::Store` 返回，字节仍进环、节拍照走。
   捕获后剧情回滚（当前 epoch 变小，或重走到同一 epoch 但剧情指纹变了）⇒ 这份档作废：
-  字节不进环、已写下的那一代就地 `quarantine`，返回 `DiskDone::Stale`；下一拍 `last`
+  字节不进环、返回 `DiskDone::Stale`；同时扫一遍盘上代次，把剧情 epoch 大于当前、
+  或同 epoch 但指纹不同的档（回滚点之后的全部“未来”）就地 `quarantine`；下一拍 `last`
   没推进，会立刻补写回滚后的当前状态 —— 否则重启会把玩家退回回滚前。
   CLI 已改用这条路径（每帧 `poll_disk`，循环后 `flush_disk`）。
   环、写档闸、节流三者合起来才是“跑得动、坏帧不写、坏档可退、崩了还在”的闭环；

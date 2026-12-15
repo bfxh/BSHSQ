@@ -539,3 +539,61 @@ fn replay_to_same_epoch_is_still_stale() -> TestResult {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// 回滚后不能只隔离“刚写的那份”：盘上所有回滚点之后的代次都要清掉。
+#[test]
+fn rollback_purges_every_future_disk_generation() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-purge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 4)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    // 回滚点之前的一份安全档：清扫不能把它也带走。
+    rt.save_to(&store)?;
+    rt.advance_story(0)?;
+    rt.save_to(&store)?;
+    rt.step();
+    rt.save_to(&store)?;
+    if store.entries()?.len() != 3 {
+        return Err("回滚前应有三份盘档（含回滚点之前的一份）".into());
+    }
+
+    let mut auto = Autosave::new(1);
+    if auto.tick_disk_async(&mut rt, &store)? != Some(1) {
+        return Err("回滚前应排上第三份后台档".into());
+    }
+    rt.rewind()?;
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(DiskDone::Stale(1)) => {}
+        other => return Err(format!("回滚后的后台档应作废，实得 {other:?}").into()),
+    }
+    if store.entries()?.len() != 1 {
+        return Err(format!(
+            "回滚点之后的盘档没清干净，应只剩回滚点之前 1 份，实剩 {} 份",
+            store.entries()?.len()
+        )
+        .into());
+    }
+
+    // 补写回滚后的状态，读档只能读到它。
+    if auto.tick_disk_async(&mut rt, &store)? != Some(0) {
+        return Err("作废后应能立刻补写".into());
+    }
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(DiskDone::Saved(0)) => {}
+        other => return Err(format!("补写当前状态应成功，实得 {other:?}").into()),
+    }
+    drop(rt);
+    let mut fresh = Runtime::new(scene()?)?;
+    fresh.attach_story(story()?);
+    guard(&mut fresh)?;
+    fresh.load_newest(&store)?;
+    if fresh.story().map(|r| r.state().epoch()) != Some(0) {
+        return Err("读回来的不是回滚后的 epoch".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

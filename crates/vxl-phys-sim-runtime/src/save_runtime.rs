@@ -90,6 +90,21 @@ pub fn seal(bytes: &mut [u8]) -> Result<(), SaveIoError> {
     Ok(())
 }
 
+/// 只读一份档的“剧情身份”：`(epoch, 剧情指纹)`，不解世界、不改任何状态。
+///
+/// 给“回滚后清扫盘上未来代次”用：剧情在目标之后（epoch 更大）或同 epoch
+/// 但状态不同（重走）的档，读回来都会把玩家推过回滚点。
+pub(crate) fn save_identity(bytes: &[u8]) -> Option<(u64, u64)> {
+    if bytes.len() < HEADER_BYTES || bytes.get(..4)? != MAGIC.as_slice() {
+        return None;
+    }
+    let story_len = u32_at(bytes, 18).ok()? as usize;
+    let end = HEADER_BYTES.checked_add(story_len)?;
+    let story = bytes.get(HEADER_BYTES..end)?;
+    let runner = vxl_story::decode(story).ok()?;
+    Some((runner.state().epoch(), story_digest(story)))
+}
+
 /// v1 的头长度：magic 4 + version 2 + tick 8 + body_count 4 + story_len 4（没有 sum）。
 const HEADER_V1: usize = 22;
 

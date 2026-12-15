@@ -480,6 +480,7 @@ impl Autosave {
             Ok(gen) => {
                 if stale {
                     let _ = done.dir.quarantine(gen);
+                    quarantine_future(&done.dir, rt);
                     Ok(DiskDone::Stale(done.tick))
                 } else {
                     if let Some(bytes) = bytes {
@@ -501,6 +502,31 @@ impl Autosave {
                 }
                 Err(err)
             }
+        }
+    }
+}
+
+/// 回滚后清扫盘上“未来”的代次：剧情 epoch 大于当前，或同 epoch 但状态不同。
+///
+/// 只隔离，不删；读档按代次从新往旧挑，剩下的都是回滚点及其之前的安全档。
+fn quarantine_future(dir: &crate::SaveDir, rt: &Runtime) {
+    let Some(runner) = rt.story() else {
+        return;
+    };
+    let current = runner.state().epoch();
+    let digest = crate::save_runtime::story_digest(&vxl_story::encode(runner));
+    let Ok(entries) = dir.entries() else {
+        return;
+    };
+    for (gen, _) in entries {
+        let Ok(bytes) = dir.read(gen) else {
+            continue;
+        };
+        let Some((epoch, saved)) = crate::save_runtime::save_identity(&bytes) else {
+            continue;
+        };
+        if epoch > current || (epoch == current && saved != digest) {
+            let _ = dir.quarantine(gen);
         }
     }
 }
