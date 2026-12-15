@@ -113,6 +113,9 @@ pub struct Autosave {
     last: Option<u64>,
     /// 上一份成功档的剧情 epoch：当前 epoch 更小就是外部回滚。
     last_epoch: Option<u64>,
+    /// 上一份成功档记下的回滚序号：`Runtime::rollback_seq` 前进过就是回滚，
+    /// 哪怕剧情已经重走回同一 epoch 也能识破。
+    last_seq: Option<u64>,
     /// 是否已经成功写过盘；回滚清 `last` 时不能把首档轻量化又打开。
     wrote: bool,
     /// `Some(千分比)` = 自适应；`None` = 固定节拍。
@@ -140,6 +143,9 @@ struct Done {
     tick: u64,
     /// 捕获时的剧情 epoch；完成时当前 epoch 更小 ⇒ 中途回滚过。
     epoch: u64,
+    /// 捕获时的回滚序号；完成时当前序号更大 ⇒ 捕获之后发生过回滚
+    /// （哪怕剧情已经重走回同一 epoch、指纹也相同）。
+    seq: u64,
     /// 捕获时的剧情状态指纹：同 epoch 也可能因重走而不同。
     digest: u64,
     /// 完成时若作废，用它把刚写下的那一代隔离掉。
@@ -194,6 +200,7 @@ impl Autosave {
             every: if every == 0 { 1 } else { every },
             last: None,
             last_epoch: None,
+            last_seq: None,
             wrote: false,
             budget: None,
             last_cost: None,
@@ -211,6 +218,7 @@ impl Autosave {
             every: 1,
             last: None,
             last_epoch: None,
+            last_seq: None,
             wrote: false,
             budget: Some(if per_mille == 0 {
                 1
@@ -292,16 +300,22 @@ impl Autosave {
         }
     }
 
-    /// 外部回滚（epoch 变小）后重置节拍并清掉盘上的未来代次。
+    /// 外部回滚后重置节拍并清掉盘上的未来代次。
     ///
-    /// 回滚可能发生在没有在飞档的时候（`Runtime::rewind`/剧情分支），
-    /// 只靠 poll 的 stale 判据抓不到；这里用“当前 epoch < 上一份成功档的 epoch”
-    /// 兜住，避免 `last` 停在回滚前把补写压到旧 tick 追上来。
+    /// 两条判据任一条成立就算回滚：
+    /// - 当前 epoch 小于上一份成功档的 epoch（退回去了）；
+    /// - 当前回滚序号大于上一份成功档记下的序号 —— 回滚后又**重走回同一 epoch**
+    ///   时 epoch 相同，只有序号能证明回滚发生过。
+    ///
+    /// 回滚没发生在在飞档期间时 poll 的 stale 判据抓不到；这里兜住，
+    /// 避免 `last` 停在回滚前把补写压到旧 tick 追上来。
     fn invalidate_if_rewound(&mut self, rt: &mut Runtime, dir: Option<&crate::SaveDir>) {
-        let Some(saved) = self.last_epoch else {
+        let Some(saved_epoch) = self.last_epoch else {
             return;
         };
-        if story_epoch(rt) >= saved {
+        let rewound = story_epoch(rt) < saved_epoch
+            || self.last_seq.is_some_and(|seq| rt.rollback_seq() > seq);
+        if !rewound {
             return;
         }
         // 先把在飞档收回来：它捕获在回滚之前，若让它继续 commit，
@@ -311,6 +325,7 @@ impl Autosave {
         }
         self.last = None;
         self.last_epoch = None;
+        self.last_seq = None;
         if let Some(dir) = dir {
             quarantine_future(dir, rt);
         }
@@ -330,6 +345,7 @@ impl Autosave {
             Ok(()) => {
                 self.last = Some(tick);
                 self.last_epoch = Some(story_epoch(rt));
+                self.last_seq = Some(rt.rollback_seq());
                 self.observe(started.elapsed(), rt.world().config.dt);
                 Ok(Some(tick))
             }
@@ -365,7 +381,7 @@ impl Autosave {
         dir: &crate::SaveDir,
         depth: usize,
     ) -> Result<Option<u64>, crate::FileError> {
-        rt.bind_save_dir(dir);
+        rt.bind_save_dir(dir).map_err(crate::FileError::Store)?;
         self.invalidate_if_rewound(rt, Some(dir));
         let tick = rt.world().tick;
         if !self.due(tick) {
@@ -391,6 +407,7 @@ impl Autosave {
         rt.world_mut().invalidate_warm_start();
         self.last = Some(tick);
         self.last_epoch = Some(epoch);
+        self.last_seq = Some(rt.rollback_seq());
         self.observe(started.elapsed(), rt.world().config.dt);
         match committed {
             Ok(_) => {
@@ -410,7 +427,7 @@ impl Autosave {
         rt: &mut Runtime,
         dir: &crate::SaveDir,
     ) -> Result<Option<u64>, crate::FileError> {
-        rt.bind_save_dir(dir);
+        rt.bind_save_dir(dir).map_err(crate::FileError::Store)?;
         self.invalidate_if_rewound(rt, Some(dir));
         if self.pending.is_some() {
             return Ok(None);
@@ -468,6 +485,7 @@ impl Autosave {
             done: Done {
                 tick: captured,
                 epoch,
+                seq,
                 digest,
                 dir: watch,
                 started,
@@ -493,7 +511,9 @@ impl Autosave {
         rt: &mut Runtime,
         dir: &crate::SaveDir,
     ) -> Result<FrameReport, crate::RuntimeError> {
-        rt.bind_save_dir(dir);
+        // 绑定失败不在这里中断帧：世界照常推进、在飞档照常收；队列错误由下面
+        // `tick_disk_async` 的同一个绑定结果落进 `queue_error`，健康状态可查。
+        let _bound = rt.bind_save_dir(dir);
         let advanced = rt.step_recovering()?;
         let polled = self.poll_disk(rt);
         let tick = rt.world().tick;
@@ -578,12 +598,13 @@ impl Autosave {
         let (bytes, result) = payload;
         let current = rt.story().map(|r| r.state().epoch()).unwrap_or(0);
         // 回滚：epoch 直接变小。重走到同一 epoch：剧情状态指纹必须一致。
-        // worker 被屏障闸拒绝（`RolledBack`）同样说明捕获之后回滚过：即使剧情已经
-        // 重走到同一 epoch、指纹也相同，那份捕获仍属于旧时间线，照样作废。
+        // worker 被屏障闸拒绝（`RolledBack`）或当前回滚序号已经越过捕获时的序号，
+        // 同样说明捕获之后发生过回滚：即使剧情已经重走到同一 epoch、指纹也相同，
+        // 那份捕获仍属于旧时间线，照样作废。
         let rolled_back = matches!(
             &result,
             Err(crate::FileError::Store(crate::StoreError::RolledBack))
-        );
+        ) || rt.rollback_seq() > done.seq;
         let stale = rolled_back
             || if current < done.epoch {
                 true
@@ -607,6 +628,7 @@ impl Autosave {
             // 会把补写一路压到旧 tick 追上来，这期间盘上可能一份都没有。
             self.last = None;
             self.last_epoch = None;
+            self.last_seq = None;
             return Ok(DiskDone::Stale(done.tick));
         }
         match result {
@@ -616,6 +638,7 @@ impl Autosave {
                     rt.world_mut().invalidate_warm_start();
                     self.last = Some(done.tick);
                     self.last_epoch = Some(done.epoch);
+                    self.last_seq = Some(rt.rollback_seq());
                     self.wrote = true;
                 }
                 Ok(DiskDone::Saved(done.tick))
@@ -627,6 +650,7 @@ impl Autosave {
                     rt.world_mut().invalidate_warm_start();
                     self.last = Some(done.tick);
                     self.last_epoch = Some(done.epoch);
+                    self.last_seq = Some(rt.rollback_seq());
                 }
                 Err(err)
             }

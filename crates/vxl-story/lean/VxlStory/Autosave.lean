@@ -115,4 +115,47 @@ theorem commit_after_barrier_accepted {b : Barrier} {s : Saved} {diskMax : Nat}
   rw [hgen, nextGen]
   exact Nat.lt_succ_of_le hmax
 
+/-- **同门串行的两次提交不会撞号**：每次提交在门内读到盘上最大代次并发 `+1`，
+    第二次读到的是第一次落下的代次，于是两次拿到的号必然不同（严格递增）。 -/
+theorem serial_commit_gen_lt {g₁ g₂ : Nat} (h : g₂ = nextGen g₁) : g₁ < g₂ := by
+  rw [h, nextGen]
+  exact Nat.lt_succ_self g₁
+
+/-- 同上，直接以“不相等”说：独立 opener / 跨进程也过同一把门时不会覆盖对方。 -/
+theorem serial_commits_distinct {m g₁ g₂ : Nat}
+    (h₁ : g₁ = nextGen m) (h₂ : g₂ = nextGen g₁) : g₁ ≠ g₂ := by
+  cases h₁
+  exact Nat.ne_of_lt (serial_commit_gen_lt h₂)
+
+/-- 自动存档节拍的上一笔记账：上一份成功档的 epoch 与回滚序号。 -/
+structure Cadence where
+  /-- 上一份成功档的剧情 epoch。 -/
+  lastEpoch : Nat
+  /-- 上一份成功档记下的回滚序号。 -/
+  lastSeq : Nat
+deriving Repr, DecidableEq
+
+/-- 是否检测到回滚：回滚序号前进，或剧情 epoch 变小。 -/
+def Rewound (curSeq curEpoch : Nat) (c : Cadence) : Prop :=
+  curSeq > c.lastSeq ∨ curEpoch < c.lastEpoch
+
+/-- **重走过同一 epoch 也能识破回滚**：序号前进时，即使 epoch 相同甚至更高，
+    节拍照样重置 —— 否则补写会被压到旧 tick 追上来，盘上可能一直空着。 -/
+theorem replay_same_epoch_still_rewound {curSeq curEpoch : Nat} {c : Cadence}
+    (hseq : curSeq > c.lastSeq) : Rewound curSeq curEpoch c :=
+  Or.inl hseq
+
+/-- `Rewound` 的可判定版本，对应 Rust 侧 `invalidate_if_rewound` 的两条判据。 -/
+def rewoundB (curSeq curEpoch : Nat) (c : Cadence) : Bool :=
+  curSeq > c.lastSeq || curEpoch < c.lastEpoch
+
+theorem rewoundB_iff (curSeq curEpoch : Nat) (c : Cadence) :
+    rewoundB curSeq curEpoch c = true ↔ Rewound curSeq curEpoch c := by
+  simp [rewoundB, Rewound]
+
+/-- 没回滚的充要条件：序号没前进且 epoch 没变小 —— 只有这时才保持原节拍。 -/
+theorem not_rewound_iff (curSeq curEpoch : Nat) (c : Cadence) :
+    ¬ Rewound curSeq curEpoch c ↔ curSeq ≤ c.lastSeq ∧ c.lastEpoch ≤ curEpoch := by
+  simp [Rewound, Nat.not_lt]
+
 end VxlStory

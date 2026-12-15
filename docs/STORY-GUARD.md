@@ -394,20 +394,27 @@ guard  guard_count u32           （v4 起；v2/v3 视为 0）
   `flush_disk` 在退出前等完最后一份。同一时间只允许一份在飞 —— 上一份没完成又到期，
   本拍直接跳过（`busy()` 可查），不排队堆积、不让帧循环等磁盘。
   盘失败同样由 `poll_disk` 以 `FileError::Store` 返回，字节仍进环、节拍照走。
-  捕获后剧情回滚（当前 epoch 变小，或重走到同一 epoch 但剧情指纹变了）⇒ 这份档作废：
-  字节不进环、返回 `DiskDone::Stale`；同时扫一遍盘上代次，把剧情 epoch 大于当前、
-  或同 epoch 但指纹不同的档（回滚点之后的全部“未来”）就地 `quarantine`；同时把 `last`
-  清空 —— 回滚后 tick 会变小，留着旧 `last` 会把补写压到旧 tick 追上来，这期间盘上可能
-  一份都没有；清空后下一拍立刻补写回滚后的当前状态，否则重启会把玩家退回回滚前。
+  捕获后剧情回滚（当前 epoch 变小、重走到同一 epoch 但剧情指纹变了，或捕获时记下的
+  回滚序号已落后）⇒ 这份档作废：字节不进环、返回 `DiskDone::Stale`；同时扫一遍盘上代次，
+  把剧情 epoch 大于当前、或同 epoch 但指纹不同的档（回滚点之后的全部“未来”）就地
+  `quarantine`；同时把 `last`/`last_epoch`/`last_seq` 清空 —— 回滚后 tick 会变小，
+  留着旧 `last` 会把补写压到旧 tick 追上来，这期间盘上可能一份都没有；清空后下一拍
+  立刻补写回滚后的当前状态，否则重启会把玩家退回回滚前。
   没有在飞档的外部回滚（`Runtime::rewind`、剧情分支）由 `tick*` 入口兜住：记住上一份
-  成功档的剧情 epoch，当前 epoch 更小就同样清 `last` 并清扫未来代次。
+  成功档的剧情 epoch 与 `Runtime::rollback_seq`，当前 epoch 更小**或序号前进**就同样清
+  `last` 并清扫未来代次 —— 回滚后又在下一拍之前重走回同一 epoch 时 epoch 相同，
+  只有序号能证明回滚发生过（Lean：`replay_same_epoch_still_rewound` /
+  `not_rewound_iff`，与 `invalidate_if_rewound` 两条判据一一对应）。
   回滚时若还有在飞档，先 `flush_disk` 把它收回来（丢弃/隔离）再清扫；否则清理完
   worker 又 commit 一份回滚前的档，盘上会重新出现未来代次。
   **回滚屏障（崩溃窗口）**：`Runtime::rewind*` 在**动状态之前**、如果已由自动存档入口
   绑定目录，会同步写 `rollback.bar`：`VXLB | version(2) | epoch | max_gen | seq | FNV-1a`
   （38B，原子 rename）。`max_gen` 是回滚发生时盘上出现过的最大代次；`seq` 是回滚序号。
-  `SaveDir` 的同进程克隆共用一把门：`mark_rollback` 与提交（`commit`/`commit_seq`）
-  串行执行 —— 屏障之后的第一次提交必然拿到 `max_gen + 1` 或更大的代次，
+  `SaveDir` 的克隆共享本地互斥量，独立 opener / 另一个进程则在门内再拿目录里
+  `commit.lock` 的 OS 独占文件锁（句柄关闭即释放，崩了由内核放）：`mark_rollback` 与提交
+  （`commit`/`commit_seq`）串行执行 —— 屏障之后的第一次提交必然拿到 `max_gen + 1`
+  或更大的代次（Lean：`serial_commit_gen_lt` / `serial_commits_distinct`：同门串行的
+  提交代次严格递增、不会撞号），
   不再用“预留一代”去赌在飞窗口（预留会让回滚后推进到更高 epoch 的第一份新档
   被当成未来档跳过）。后台 worker 提交走 `commit_seq(字节, 捕获时的 seq)`：
   “核屏障 + 发号 + rename”在同一把门内，捕获之后发生过回滚（屏障 `seq` 更大）⇒
@@ -420,8 +427,19 @@ guard  guard_count u32           （v4 起；v2/v3 视为 0）
   把回滚前的档读回来。屏障写失败**不是 best-effort**：`rewind*` 返回
   `RuntimeError::RollbackBarrier`，剧情与物理存档点一个字节不动，宁可这次回滚失败，
   也不留下“崩后会读回未来档”的窗口。屏障文件存在但长度、魔数、版本或 FNV 不完整时
-  返回 `StoreError::BarrierCorrupt`；`load*` 直接拒绝，后台 worker 不 commit。坏屏障
-  绝不当作“没有屏障”——那等于把未来档重新放回候选集。
+  返回 `StoreError::BarrierCorrupt`；`load*` 直接拒绝，`commit`/`commit_seq` 也在门内
+  先核屏障、fail-closed 拒绝提交（一个字节不写），后台 worker 不 commit。坏屏障
+  绝不当作“没有屏障”——那等于把未来档重新放回候选集。恢复是显式的：
+  `SaveDir::quarantine_barrier()` 把解不开的 `rollback.bar` 改名成 `rollback.bar.bad[.n]`
+  留证并返回是否真的隔离（无屏障/好屏障返回 `Ok(false)`，I/O 错照常上抛）；之后目录回到
+  “没有屏障”，读档按普通规则挑最新健康档 —— 原屏障挡住的未来档可能重新入选，这是显式
+  恢复要接受的代价，所以它不自动发生在读档路径里。绑定侧不再静默：
+  `Runtime::bind_save_dir` 返回 `Result<(), StoreError>`，并把
+  `Runtime::save_dir_health()` 记为 `SaveDirHealth`（`Unbound` / `Ready` /
+  `BarrierCorrupt` / `Unreadable`）；`tick_disk_with`/`tick_disk_async` 把坏屏障作为
+  `FileError::Store` 上抛，`frame` 照常推进世界并把同一个错误挂进 `FrameReport::queue_error`。
+  隔离后不必手动重绑：下一次自动存档入口（或绑定）发现健康状态不是 `Ready` 会重读屏障
+  并恢复 `Ready`；已 `Ready` 的同目录绑定走零 I/O 快路径。
   清扫后的不变量在 Lean 里锚成 `VxlStory/Autosave.lean`：
   `purged_not_future`（剩下的都不晚于回滚点）与 `future_not_mem_purge`
   （未来的一定被清掉），另有 `purge_subset` 保证不会凭空造档。
@@ -506,7 +524,7 @@ guard  guard_count u32           （v4 起；v2/v3 视为 0）
 目录锁同理：内核文件锁的“谁先拿谁赢”不在 Lean 里，行为口径是 `tests/save_lock.rs`
 ——第二个写入者被拒（`Locked`）、drop 即放、崩了由内核放、持锁照常提交与读回。
 
-回归门 `tests/save_file.rs`（16 条）：提交后读回逐位一致且代次递增；伪造 `*.tmp` 后
+回归门 `tests/save_file.rs`（18 条）：提交后读回逐位一致且代次递增；伪造 `*.tmp` 后
 `entries`/`newest_gen`/`load_newest` 全都不受影响；容量 2 连提 4 份 → 只剩最新两份且旧档真的不在盘上；
 最新那份截断 → 跳 1 份退到上一份；最新那份缺前置 → `Repaired` 且审计归零、帧号对齐；
 空目录 → `Empty`；`load_from` 按代次读旧档/新档都不串；**`load_from` 读到坏字节也隔离**
@@ -514,7 +532,10 @@ guard  guard_count u32           （v4 起；v2/v3 视为 0）
 换关卡后老档还留在原地）→ `load_newest` 跳过它退到自己的档，点名 `load_from` 按体数报 `Shape`
 且世界一个字节不动；坏档被读到时挪成 `*.vxlr.bad` 且**不再占槽**（再存一份，正式档全是能读的，
 隔离掉的号也不会被复用）；隔离现场最多 `slots` 份、同名再隔离加后缀不覆盖；旧版本号档
-（`VXLR` v1 桩）只被跳过、留在正式槽位里、不进隔离。
+（`VXLR` v1 桩）只被跳过、留在正式槽位里、不进隔离。另两条：坏屏障对普通 `commit` /
+`commit_seq` 同样 fail-closed（不落盘），`quarantine_barrier` 隔离后恢复可写；
+4 个独立 `SaveDir::open`（不是共享门的 clone）并发各提交 16 份，代次必须正好是
+`1..=64` 且每份内容不被覆盖 —— 文件锁同时覆盖跨进程。
 
 **崩溃恢复的端到端验收** `tests/crash_recovery.rs`：会话 ① 存三份档并记下第二份的现场；
 会话 ② 把最新那份截成半截、再留一个 `*.tmp`，用**全新运行时**从目录恢复 —— 必须落在第二份上

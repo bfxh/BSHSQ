@@ -705,3 +705,84 @@ fn commit_seq_refuses_a_save_superseded_by_rollback() -> TestResult {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// 坏屏障对普通 `commit` / `commit_seq` 同样 fail-closed：一个字节不写；
+/// `quarantine_barrier` 隔离后恢复可写。
+#[test]
+fn corrupt_barrier_blocks_commit_until_quarantined() -> TestResult {
+    let dir = scratch("barrier-commit");
+    let store = SaveDir::open(&dir, 3)?;
+    let bytes = vec![7u8; 16];
+    if store.commit(&bytes)? != 1 {
+        return Err("首份应是 gen1".into());
+    }
+    std::fs::write(dir.join("rollback.bar"), b"junk")?;
+    match store.commit(&bytes) {
+        Err(StoreError::BarrierCorrupt) => {}
+        other => return Err(format!("坏屏障下 commit 应被拒，实得 {other:?}").into()),
+    }
+    match store.commit_seq(&bytes, u64::MAX) {
+        Err(StoreError::BarrierCorrupt) => {}
+        other => return Err(format!("坏屏障下 commit_seq 应被拒，实得 {other:?}").into()),
+    }
+    if store.entries()?.len() != 1 {
+        return Err("坏屏障下提交仍落了盘".into());
+    }
+    if !store.quarantine_barrier()? {
+        return Err("坏屏障应被隔离".into());
+    }
+    if store.commit(&bytes)? != 2 {
+        return Err("隔离坏屏障后应恢复可写并拿到 gen2".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 独立 opener（不是共享门的 clone）同开一个目录并发提交：跨实例也必须串行发号，
+/// 每份档拿到互不相同的代次，内容不能被别的写入者覆盖。文件锁同时覆盖跨进程。
+#[test]
+fn independent_openers_commit_distinct_generations() -> TestResult {
+    let dir = scratch("openers");
+    let workers = 4usize;
+    let per = 16usize;
+    let slots = workers * per;
+    let _seed = SaveDir::open(&dir, slots)?;
+    let mut handles = Vec::new();
+    for worker in 0..workers {
+        let path = dir.to_path_buf();
+        handles.push(std::thread::spawn(
+            move || -> Result<Vec<(u64, Vec<u8>)>, String> {
+                let store = SaveDir::open(&path, slots).map_err(|err| err.to_string())?;
+                let mut out = Vec::with_capacity(per);
+                for round in 0..per {
+                    let mut bytes = vec![0u8; 32];
+                    bytes[..8].copy_from_slice(&(worker as u64).to_le_bytes());
+                    bytes[8..16].copy_from_slice(&(round as u64).to_le_bytes());
+                    let gen = store.commit(&bytes).map_err(|err| err.to_string())?;
+                    out.push((gen, bytes));
+                }
+                Ok(out)
+            },
+        ));
+    }
+    let mut all: Vec<(u64, Vec<u8>)> = Vec::with_capacity(slots);
+    for handle in handles {
+        let joined = handle.join().map_err(|_| "worker panicked")?;
+        let got = joined.map_err(|err| format!("worker failed: {err}"))?;
+        all.extend(got);
+    }
+    let mut gens: Vec<u64> = all.iter().map(|(gen, _)| *gen).collect();
+    gens.sort_unstable();
+    let expected: Vec<u64> = (1..=slots as u64).collect();
+    if gens != expected {
+        return Err(format!("独立 opener 并发提交撞号或跳号：{gens:?}").into());
+    }
+    let store = SaveDir::open(&dir, slots)?;
+    for (gen, bytes) in &all {
+        if &store.read(*gen)? != bytes {
+            return Err(format!("gen {gen} 的内容被别的写入者覆盖").into());
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

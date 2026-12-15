@@ -151,6 +151,20 @@ impl std::error::Error for RuntimeError {
     }
 }
 
+/// 绑定的存档目录健康状态（[`Runtime::bind_save_dir`] 的结果，可随时查询）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveDirHealth {
+    /// 还没绑定目录。
+    Unbound,
+    /// 目录可用：没有屏障，或屏障完好且回滚序号已恢复。
+    Ready,
+    /// `rollback.bar` 解不开（fail-closed）：读档与写档都会拒绝；用
+    /// [`SaveDir::quarantine_barrier`] 隔离坏屏障后，下一次绑定/写档自动恢复。
+    BarrierCorrupt,
+    /// 屏障文件读不出来（其它 I/O 错）；下一次绑定/写档会重试。
+    Unreadable,
+}
+
 /// 一帧自愈推进的结果（[`Runtime::step_recovering`]）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Tick {
@@ -190,6 +204,8 @@ pub struct Runtime {
     save_dir: Option<SaveDir>,
     /// 回滚序号：每次回滚 +1；后台 worker 捕获旧序号后不再 commit。
     rollback_seq: u64,
+    /// 最近一次绑定存档目录的健康状态（坏屏障不静默，见 [`Runtime::save_dir_health`]）。
+    save_dir_health: SaveDirHealth,
 }
 
 impl Runtime {
@@ -241,6 +257,7 @@ impl Runtime {
             guards: Vec::new(),
             save_dir: None,
             rollback_seq: 0,
+            save_dir_health: SaveDirHealth::Unbound,
         })
     }
 
@@ -248,14 +265,41 @@ impl Runtime {
     ///
     /// 自动存档入口（`Autosave::frame/tick_disk*`）会自动调用；手动驱动 `rewind`
     /// 又需要崩溃安全的调用方应显式绑定。
-    pub fn bind_save_dir(&mut self, dir: &SaveDir) {
-        if self.save_dir.as_ref() != Some(dir) {
-            self.save_dir = Some(dir.to_owned());
-            // 坏屏障不覆盖 `seq`：worker/读档会把它报成 `BarrierCorrupt`，不会静默放行。
-            if let Ok(Some(bar)) = dir.rollback_bar() {
+    ///
+    /// 坏屏障不静默：`rollback.bar` 解不开时返回 [`StoreError::BarrierCorrupt`]，
+    /// 并把 [`Runtime::save_dir_health`] 记为 [`SaveDirHealth::BarrierCorrupt`]。
+    /// 目录仍然记下，但读写都会 fail-closed，直到用 [`SaveDir::quarantine_barrier`]
+    /// 显式隔离坏屏障 —— 之后下一次绑定（或下一次自动存档入口）会重新读屏障并恢复。
+    /// 同一目录已健康绑定时走零 I/O 的快路径，不重读盘。
+    pub fn bind_save_dir(&mut self, dir: &SaveDir) -> Result<(), StoreError> {
+        if self.save_dir.as_ref() == Some(dir) && self.save_dir_health == SaveDirHealth::Ready {
+            return Ok(());
+        }
+        self.save_dir = Some(dir.to_owned());
+        match dir.rollback_bar() {
+            Ok(Some(bar)) => {
                 self.rollback_seq = bar.seq;
+                self.save_dir_health = SaveDirHealth::Ready;
+                Ok(())
+            }
+            Ok(None) => {
+                self.save_dir_health = SaveDirHealth::Ready;
+                Ok(())
+            }
+            Err(StoreError::BarrierCorrupt) => {
+                self.save_dir_health = SaveDirHealth::BarrierCorrupt;
+                Err(StoreError::BarrierCorrupt)
+            }
+            Err(err) => {
+                self.save_dir_health = SaveDirHealth::Unreadable;
+                Err(err)
             }
         }
+    }
+
+    /// 最近一次绑定存档目录的健康状态（坏屏障在这里可查，不再静默跳过）。
+    pub const fn save_dir_health(&self) -> SaveDirHealth {
+        self.save_dir_health
     }
 
     /// 当前回滚序号（后台写档捕获用：比屏障旧就不 commit）。

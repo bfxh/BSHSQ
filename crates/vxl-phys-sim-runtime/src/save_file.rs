@@ -85,6 +85,14 @@ fn tmp_name(gen: u64) -> String {
 /// 目录锁文件名（不是任何存档格式的名字，读取路径看不见它）。
 const LOCK_NAME: &str = "lock";
 
+/// 提交门的锁文件名：跨进程、跨独立 opener 串行“核屏障 → 发号 → rename”。
+/// 同样不是存档格式的名字；和 `LOCK_NAME` 的“谁能写”独占锁是两回事，
+/// 这份只在一次提交/落屏障期间持有。
+const GATE_NAME: &str = "commit.lock";
+
+/// 坏屏障隔离后的名字（保留证据，不再参与解析）。
+const BAD_BARRIER: &str = "rollback.bar.bad";
+
 /// 坏档的隔离名：`*.vxlr.bad` 不是正式档（`parse_gen` 不认），
 /// 所以它既不参与读取、也不占剪枝的槽位，但证据留在盘上。
 fn bad_name(gen: u64) -> String {
@@ -120,14 +128,28 @@ fn parse_bad(name: &str) -> Option<u64> {
     gen.parse().ok()
 }
 
-/// 同进程内把提交与落屏障串行化的门；`SaveDir::clone` 共享同一把。
+/// 提交/落屏障的串行门：`SaveDir::clone` 共享同一把本地互斥量；
+/// 独立 opener、甚至另一个进程，则靠目录里的 `commit.lock` 文件锁串行。
 ///
 /// 没有它，“核屏障 → 发号 → rename” 会和 “读最大代次 → 写屏障” 交错：
-/// 捕获在回滚前的 worker 可能在屏障落下之后才 rename，留下一份回滚前的档。
+/// 捕获在回滚前的 worker 可能在屏障落下之后才 rename，留下一份回滚前的档；
+/// 两个独立 opener 也会各自读到同一个“最大代次 + 1”，撞号后静默覆盖掉一份。
 /// 同一把门内完成检查与写入后，屏障之后的提交必然拿到 `max_gen + 1` 或更大的代次，
 /// 也再不会冒出回滚前捕获的档。
 #[derive(Clone, Default)]
 struct Gate(Arc<Mutex<()>>);
+
+/// 持门凭据：本地互斥量 + 跨进程文件锁（drop 时解锁）。
+struct GateGuard<'a> {
+    _local: MutexGuard<'a, ()>,
+    cross: fs::File,
+}
+
+impl Drop for GateGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.cross.unlock();
+    }
+}
 
 impl PartialEq for Gate {
     fn eq(&self, _other: &Self) -> bool {
@@ -200,12 +222,25 @@ impl SaveDir {
         })
     }
 
-    /// 拿门；锁中毒（持锁线程 panic）时不连环失败，照常继续。
-    fn gate_guard(&self) -> MutexGuard<'_, ()> {
-        match self.gate.0.lock() {
+    /// 拿门：本地互斥量（同一 `SaveDir` 的克隆共享）→ 目录里 `commit.lock` 的
+    /// OS 独占文件锁（独立 opener、其它进程都看得见）。锁中毒（持锁线程 panic）时
+    /// 本地互斥量照常继续；文件锁随句柄关闭释放，进程崩了不会留下死锁。
+    fn gate_guard(&self) -> Result<GateGuard<'_>, StoreError> {
+        let local = match self.gate.0.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
-        }
+        };
+        let cross = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.dir.join(GATE_NAME))?;
+        cross.lock()?;
+        Ok(GateGuard {
+            _local: local,
+            cross,
+        })
     }
 
     /// 目录路径。
@@ -247,7 +282,7 @@ impl SaveDir {
     /// 在下一帧补写之前崩掉，重启时 `load_newest` 也不会把回滚前的未来档当成最新。
     /// 返回钉住的 `max_gen`。
     pub fn mark_rollback(&self, epoch: u64, seq: u64) -> Result<u64, StoreError> {
-        let _gate = self.gate_guard();
+        let _gate = self.gate_guard()?;
         // 与提交在同一把门里发号：读到的就是屏障之前盘上的全部代次，
         // 屏障之后的第一份提交必然拿到 max_gen + 1 或更大，不会被读档当成未来档。
         let max_gen = self.max_gen_on_disk()?.unwrap_or(0);
@@ -292,13 +327,43 @@ impl SaveDir {
         }))
     }
 
+    /// **坏屏障的显式恢复入口**：把解不开的 `rollback.bar` 改名成
+    /// `rollback.bar.bad[.n]`（保留现场证据，同名不覆盖）。
+    ///
+    /// 返回是否真的隔离了一份坏屏障：屏障不存在或完好 ⇒ `Ok(false)`，
+    /// I/O 出错照常上抛。只动屏障文件、不碰任何档；恢复后目录回到“没有屏障”，
+    /// 读档按普通规则从新到旧挑第一个健康的 —— 原屏障挡住的“回滚前未来档”
+    /// 因此可能重新入选。这是显式恢复要接受的代价，所以它**不自动**发生在
+    /// 读档路径里：坏屏障始终 fail-closed，只有调用方明确调用它才放行。
+    /// 持门执行，不会与并发的 `mark_rollback`/提交交错。
+    pub fn quarantine_barrier(&self) -> Result<bool, StoreError> {
+        let _gate = self.gate_guard()?;
+        match self.rollback_bar() {
+            Ok(_) => Ok(false),
+            Err(StoreError::BarrierCorrupt) => {
+                let from = self.dir.join(BARRIER_FILE);
+                let mut target = self.dir.join(BAD_BARRIER);
+                let mut n = 0u32;
+                while target.exists() {
+                    n += 1;
+                    target = self.dir.join(format!("{BAD_BARRIER}.{n}"));
+                }
+                fs::rename(&from, &target)?;
+                Ok(true)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// **原子提交**：写 `save-<gen>.tmp` → `sync_all` → `rename` 成 `save-<gen>.vxlr`，再剪枝。
     ///
     /// 返回新档的代次。中途崩掉只留 `*.tmp`，正式档要么是旧的、要么是完整的新档。
-    /// 同一目录的 `clone` 共用一把门：并发提交串行发号，不会撞同一个代次。
+    /// 同一目录的克隆、独立 opener、别的进程都过同一把门（本地互斥量 + `commit.lock`
+    /// 文件锁）：并发提交串行发号，不会撞同一个代次。坏屏障存在时 fail-closed
+    /// （返回 [`StoreError::BarrierCorrupt`]，一个字节不写）。
     pub fn commit(&self, bytes: &[u8]) -> Result<u64, StoreError> {
-        let _gate = self.gate_guard();
-        self.commit_locked(bytes)
+        let _gate = self.gate_guard()?;
+        self.commit_locked(bytes, None)
     }
 
     /// 只在捕获时的回滚序号仍然有效时提交（后台 worker 用）。
@@ -307,19 +372,24 @@ impl SaveDir {
     /// [`StoreError::RolledBack`]，一个字节都不写；没发生过 ⇒ 拿到的代次必然大于
     /// 屏障的 `max_gen`，读档不会把它当成未来档。捕获在回滚前、抢在屏障落下瞬间
     /// 写入的旧时间线档也不会再有：它要么先拿到号（屏障的 `max_gen` 把它记进去，
-    /// 读档按 `FutureEpoch` 跳过），要么被这道检查拒绝。
+    /// 读档按 `FutureEpoch` 跳过），要么被这道检查拒绝。坏屏障照常 fail-closed。
     pub fn commit_seq(&self, bytes: &[u8], seq: u64) -> Result<u64, StoreError> {
-        let _gate = self.gate_guard();
-        if let Some(bar) = self.rollback_bar()? {
-            if bar.seq > seq {
-                return Err(StoreError::RolledBack);
-            }
-        }
-        self.commit_locked(bytes)
+        let _gate = self.gate_guard()?;
+        self.commit_locked(bytes, Some(seq))
     }
 
     /// 已持门时的提交流程。
-    fn commit_locked(&self, bytes: &[u8]) -> Result<u64, StoreError> {
+    ///
+    /// 屏障先核：解不开 ⇒ fail-closed（写了也没人读得回来）；带捕获序号且落后于
+    /// 屏障 ⇒ `RolledBack`，同样一个字节不写。
+    fn commit_locked(&self, bytes: &[u8], seq: Option<u64>) -> Result<u64, StoreError> {
+        if let Some(bar) = self.rollback_bar()? {
+            if let Some(seq) = seq {
+                if bar.seq > seq {
+                    return Err(StoreError::RolledBack);
+                }
+            }
+        }
         let next = self.max_gen_on_disk()?.map_or(1, |gen| gen + 1);
         let tmp = self.dir.join(tmp_name(next));
         let dst = self.dir.join(slot_name(next));

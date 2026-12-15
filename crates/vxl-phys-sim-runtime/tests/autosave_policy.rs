@@ -8,8 +8,8 @@ use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene, SceneError};
 use vxl_phys_sim::SimId;
 use vxl_phys_sim_runtime::{
-    Autosave, DiskDone, FileError, Runtime, RuntimeError, SaveDir, SaveIoError, StoreError,
-    WorldGuardExt, WorldReq,
+    Autosave, DiskDone, FileError, Runtime, RuntimeError, SaveDir, SaveDirHealth, SaveIoError,
+    StoreError, WorldGuardExt, WorldReq,
 };
 use vxl_story::{build, Beat, BeatId, Edge, GraphError, Guard, StoryRunner};
 
@@ -959,6 +959,67 @@ fn external_rewind_resets_the_schedule_without_a_pending_save() -> TestResult {
     Ok(())
 }
 
+/// 回滚后、下一拍之前又走回同一 epoch：epoch 与上一份档相同，只有回滚序号能证明
+/// 回滚发生过 —— 节拍同样要重置并立刻补写，不能被压到旧 tick 追上来。
+#[test]
+fn replay_to_the_same_epoch_before_the_next_beat_still_resets_the_schedule() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-replay-cadence-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    let mut auto = Autosave::new(1);
+    if auto.tick_disk(&mut rt, &store)? != Some(0) {
+        return Err("epoch0 应写一份".into());
+    }
+    rt.advance_story(0)?;
+    rt.step();
+    if auto.tick_disk(&mut rt, &store)? != Some(1) {
+        return Err("epoch1 应写一份".into());
+    }
+    // 回滚到 epoch0（世界 tick 也回到检查点），紧接着在下一拍之前又走回 epoch1。
+    rt.rewind()?;
+    rt.advance_story(0)?;
+    if rt.story().map(|r| r.state().epoch()) != Some(1) {
+        return Err("应已重走到 epoch 1".into());
+    }
+    let tick = rt.world().tick;
+    let queued = auto.tick_disk_async(&mut rt, &store)?;
+    if queued != Some(tick) {
+        return Err(format!(
+            "回滚后重走到同一 epoch：节拍没重置，应立刻补写 tick {tick}，实得 {queued:?}"
+        )
+        .into());
+    }
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(DiskDone::Saved(saved)) => {
+            if saved != tick {
+                return Err(format!("补写的应是当前 tick {tick}，实得 {saved}").into());
+            }
+        }
+        other => return Err(format!("回滚后的补写应成功，实得 {other:?}").into()),
+    }
+    if auto.last() != Some(tick) || rt.ring().is_empty() {
+        return Err("回滚后的补写没有记账或没进环".into());
+    }
+
+    // 重启读回的是回滚后新写的那份（代次越过屏障 max_gen），不是回滚前的未来档。
+    drop(auto);
+    drop(rt);
+    let mut fresh = Runtime::new(scene()?)?;
+    fresh.attach_story(story()?);
+    guard(&mut fresh)?;
+    let load = fresh.load_newest(&store)?;
+    if fresh.story().map(|r| r.state().cur()) != Some(BeatId(1)) || fresh.world().tick != tick {
+        return Err(format!("重启读回的不对：{load:?} tick={}", fresh.world().tick).into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
 /// 屏障写不进去：整次回滚拒绝，剧情与世界都不许动。
 #[test]
 fn barrier_failure_aborts_rewind_without_touching_state() -> TestResult {
@@ -972,7 +1033,7 @@ fn barrier_failure_aborts_rewind_without_touching_state() -> TestResult {
     guard(&mut rt)?;
     rt.advance_story(0)?;
     let before = rt.story().ok_or("story detached")?.state().epoch();
-    rt.bind_save_dir(&store);
+    rt.bind_save_dir(&store)?;
 
     // 把目录换成同名文件：mark_rollback 的 read_dir 必然失败。
     std::fs::remove_dir_all(&dir)?;
@@ -1010,6 +1071,133 @@ fn corrupt_barrier_is_reported_and_blocks_load() -> TestResult {
     match rt.load_newest(&store) {
         Err(FileError::Store(StoreError::BarrierCorrupt)) => {}
         other => return Err(format!("坏屏障应挡住读档，实得 {other:?}").into()),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 坏屏障不静默：`bind_save_dir` 报 `BarrierCorrupt` 并记进健康状态；
+/// 同步/异步写档与帧入口都按 fail-closed 拒绝，盘上一份不多。
+#[test]
+fn corrupt_barrier_surfaces_at_bind_and_fails_closed() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-barrier-health-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    rt.save_to(&store)?;
+    if rt.save_dir_health() != SaveDirHealth::Unbound {
+        return Err("未绑定时健康状态应是 Unbound".into());
+    }
+    std::fs::write(store.dir().join("rollback.bar"), b"half")?;
+
+    match rt.bind_save_dir(&store) {
+        Err(StoreError::BarrierCorrupt) => {}
+        other => return Err(format!("坏屏障应报 BarrierCorrupt，实得 {other:?}").into()),
+    }
+    if rt.save_dir_health() != SaveDirHealth::BarrierCorrupt {
+        return Err(format!(
+            "健康状态应是 BarrierCorrupt，实得 {:?}",
+            rt.save_dir_health()
+        )
+        .into());
+    }
+
+    let mut auto = Autosave::new(1);
+    match auto.tick_disk(&mut rt, &store) {
+        Err(FileError::Store(StoreError::BarrierCorrupt)) => {}
+        other => return Err(format!("坏屏障下同步写档应被拒，实得 {other:?}").into()),
+    }
+    match auto.tick_disk_async(&mut rt, &store) {
+        Err(FileError::Store(StoreError::BarrierCorrupt)) => {}
+        other => return Err(format!("坏屏障下异步写档应被拒，实得 {other:?}").into()),
+    }
+    if auto.busy() {
+        return Err("坏屏障下不该排上后台档".into());
+    }
+    // 帧入口照常推进，但队列错误如实挂在报告里。
+    let report = auto.frame(&mut rt, &store)?;
+    match &report.queue_error {
+        Some(FileError::Store(StoreError::BarrierCorrupt)) => {}
+        other => {
+            return Err(format!("帧报告的 queue_error 应是 BarrierCorrupt，实得 {other:?}").into())
+        }
+    }
+    if report.rewound != 0 || rt.save_dir_health() != SaveDirHealth::BarrierCorrupt {
+        return Err("坏屏障不该让帧自愈回退，也不该把健康状态洗白".into());
+    }
+    if store.entries()?.len() != 1 || !rt.ring().is_empty() {
+        return Err("坏屏障下写档没有 fail-closed".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 坏屏障的显式恢复：隔离成 `rollback.bar.bad` 保留证据；之后同一个绑定入口重试
+/// 即恢复 Ready，写档与读档都能继续。无屏障/好屏障返回 false，不误伤。
+#[test]
+fn quarantine_barrier_recovers_the_store_and_keeps_evidence() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-barrier-recover-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+    if store.quarantine_barrier()? {
+        return Err("没有屏障时不该隔离任何东西".into());
+    }
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    rt.save_to(&store)?;
+    let broken = vec![0xABu8; 38];
+    std::fs::write(store.dir().join("rollback.bar"), &broken)?;
+    match rt.bind_save_dir(&store) {
+        Err(StoreError::BarrierCorrupt) => {}
+        other => return Err(format!("坏屏障绑定应报 BarrierCorrupt，实得 {other:?}").into()),
+    }
+    if !store.quarantine_barrier()? {
+        return Err("坏屏障应被隔离".into());
+    }
+    if store.quarantine_barrier()? {
+        return Err("隔离之后没有屏障，不该再隔离第二次".into());
+    }
+    // 证据原样保留，不再参与解析。
+    if std::fs::read(store.dir().join("rollback.bar.bad"))? != broken {
+        return Err("隔离后的坏屏障字节应原样保留".into());
+    }
+    if store.rollback_bar()?.is_some() {
+        return Err("隔离后目录应回到无屏障状态".into());
+    }
+
+    // 不需要额外调 bind：下一次自动存档入口自己重读屏障并恢复。
+    let mut auto = Autosave::new(1);
+    if auto.tick_disk_async(&mut rt, &store)?.is_none() {
+        return Err("隔离坏屏障后应能继续写档".into());
+    }
+    if rt.save_dir_health() != SaveDirHealth::Ready {
+        return Err(format!("恢复后健康状态应是 Ready，实得 {:?}", rt.save_dir_health()).into());
+    }
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(DiskDone::Saved(_)) => {}
+        other => return Err(format!("恢复后的写档应成功，实得 {other:?}").into()),
+    }
+    let load = rt.load_newest(&store)?;
+    if load.skipped != 0 {
+        return Err(format!("恢复后读档不该跳份，实得 {load:?}").into());
+    }
+
+    // 完好的屏障不会被 quarantine_barrier 挪走。
+    rt.advance_story(0)?;
+    rt.rewind()?;
+    if store.rollback_bar()?.is_none() {
+        return Err("回滚后应有屏障".into());
+    }
+    if store.quarantine_barrier()? {
+        return Err("完好的屏障不该被隔离".into());
+    }
+    if store.rollback_bar()?.is_none() {
+        return Err("好屏障不该被挪走".into());
     }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
