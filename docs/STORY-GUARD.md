@@ -77,8 +77,8 @@ Rust 与 Lean 是**同一套语义的两份实现**：Rust 负责跑，Lean 负�
 ## 5. 定理 ↔ Rust 入口对照
 
 Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Reach.lean` / `Audit.lean` /
-`Runtime.lean` / `Rewind.lean` / `Recover.lean` / `Heal.lean`，`lake build` 零警告、
-**零 `sorry`**（24 jobs）。
+`Runtime.lean` / `Rewind.lean` / `Recover.lean` / `Heal.lean` / `WorldGate.lean`，`lake build` 零警告、
+**零 `sorry`**（26 jobs）。
 
 | Lean 定理 | 内容 | Rust 对应 |
 |---|---|---|
@@ -124,6 +124,10 @@ Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Reach.
 | `rolls_healthy` | 回滚的落点必然过审 | `rewind` 只落到检查点上 |
 | `heal_healthy` | 自愈交出的状态必然过审 | `step_recovering` 的循环条件（破损就继续退） |
 | `heal_stuck_without_roll` | 没得退就只能原地不动 | 无检查点/无配对 ⇒ 报错且世界不动 |
+| `gated_closed_stays` / `gated_never_moves_when_closed` | 世界条件不成立时这一步交不出新帧（时间一格不走） | `step_gated` 返回 `WorldBroken`、不调 `step` |
+| `gated_open_advances` | 条件成立才正常推进一帧 | `step_gated` 的健康分支 |
+| `recover_sound` | 自愈只会在条件成立时吐出帧 | `step_recovering` 的循环条件含世界审计 |
+| `recover_zero_broken` | 燃料为 0 且当前就坏 ⇒ 交不出结果 | 退无可退 ⇒ 报错、世界与时钟不动 |
 
 ## 6. 纠错机制（引擎侧，不是剧情侧）
 
@@ -150,6 +154,40 @@ Lean 文件：`Tri.lean` / `Guard.lean` / `Story.lean` / `Repair.lean` / `Reach.
   链式图 16 / 256 / 4096 拍各 2000 次（release）：0.008 / 0.134 / 0.959 µs 一次，
   4096 拍也只占 60 Hz 一帧的 0.0058%。所以“为了性能加缓存”没有收益，
   反而会引入“缓存的健康”这种可能过期的判断 —— 这一项按天花板定死：**不缓存**。
+
+### 6.1 世界不变量闸：故事不许跳过物理
+
+叙事层只看得见 DAG，看不见物理世界；两边脱钩就会出现「剧情到终章、玩家还在墙外」
+的跳档。引擎侧的第三个连接点（第一是 `bind_beat_body`，第二是回滚检查点）是
+**节点 → 世界谓词**：`WorldGuardExt::guard_beat(beat, reqs)`（`Runtime` 实现，
+用扩展 trait 收口：`Runtime` 的方法数已到紧界，再加就成上帝对象债务）。
+
+谓词只有三种，全部只读世界、不改世界：
+
+| 谓词 | 含义 | 典型用途 |
+|---|---|---|
+| `WorldReq::InBox { body, min, max }` | 体心在轴对齐盒内（含边界） | 「人必须走进这间屋子」 |
+| `WorldReq::SpeedBelow { body, max }` | 线速度模长不超过上限 | 「到这儿得停下来」 |
+| `WorldReq::AboveY { body, min }` | 体心高度不低于下限 | 「不许掉下去」 |
+
+三条判定口径：
+
+1. **进节点先验目标**：`advance_story(edge)` 在叙事层动手**之前**查目标节点的条件，
+   不成立返回 `RuntimeError::WorldRejected(WorldBreak)` —— 剧情日志、epoch、时钟、
+   存档点一个都不动；修好物理条件后可以原样重试同一条边。
+2. **每拍验当前**：`step_gated` 在 `step()` 之前查当前节点，有一条不成立就返回
+   `WorldBroken(n)`，一帧不推进（与叙事破损同一条「不烧时间」的口径）。
+3. **自愈一起退**：`step_recovering` 的循环条件是「叙事破损 **或** 世界破损」，
+   退到上一个健康检查点再继续演；退无可退就报错、世界与时钟原地不动。
+
+**未知 ≠ 放行**：体号越界（场景里没有这个体）判破损，不是“没条件”。
+规则是**规则不是状态**：不进存档、不随回滚变化；因为进节点时验过，退回的那一格
+必然仍然满足 —— 这条闭环让 `step_recovering` 不会退进另一个坏格。
+
+回归门 `tests/world_guard.rs` 4 条：进节点被拒且三者不动（修好后可重试）、
+被破坏后 `step_gated` 不烧时间、`step_recovering` 退回上一节点并继续演、
+三种谓词都真的在判且越界体号算破损。探针：把 `WorldReq::holds` 改成恒 `true`
+⇒ 4 条全红；恢复后全绿。
 
 ## 7. 读档门：歪档连一帧都跑不起来
 
@@ -439,6 +477,10 @@ hist   history_count u32         （v3 起；v2 视为 0）
 - **自愈只在历史范围内退**：`step_recovering` 能退多远，等于“还有几份检查点 + 配对存档点”
   （上限 16）。历史用完仍破损就报错冻结 —— 它修的是**账本错位**（跳拍、少记一拍），
   修不了“图本身坏了 / 存档缺前置”，后两条走补演（`salvage`）与读档门（§7.5）。
+- **世界不变量是规则，不进存档**：`guard_beat` 挂的谓词由上层在装载时重新登记
+  （它描述的是“这张图要求什么样的物理状态”，与存档内容无关）。读档后如果忘了登记，
+  闸就等于没挂 —— 这是使用约束，不是运行时能替调用方猜的。谓词只读三个量
+  （位置 / 线速度 / 高度），不覆盖形状、朝向、接触流形。
 - **配对存档点不进 `VXLS`，进 `VXLR`**：`save::encode` 写的是剧情（含检查点栈），不写物理存档点。
   要连世界一起存，用运行时的 `VXLR`（§7.3）：v3 起尾部带最多 3 份回滚历史，所以读档后
   仍能连退三格；更深的回退要靠调大 `SAVE_HISTORY`，代价是每份整份世界（10 万体约 5.5 MB）。

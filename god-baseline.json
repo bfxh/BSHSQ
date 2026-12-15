@@ -1441,8 +1441,8 @@
    "max_type_members": 7
   },
   "crates/vxl-phys-sim-runtime/src/lib.rs": {
-   "file_lines": 474,
-   "max_fn_lines": 34,
+   "file_lines": 512,
+   "max_fn_lines": 35,
    "max_type_members": 24
   },
   "crates/vxl-phys-sim-runtime/src/rewind.rs": {
@@ -1469,6 +1469,11 @@
    "file_lines": 92,
    "max_fn_lines": 25,
    "max_type_members": 8
+  },
+  "crates/vxl-phys-sim-runtime/src/world_gate.rs": {
+   "file_lines": 200,
+   "max_fn_lines": 22,
+   "max_type_members": 6
   },
   "crates/vxl-phys-sim-runtime/tests/crash_recovery.rs": {
    "file_lines": 191,
@@ -1548,6 +1553,11 @@
   "crates/vxl-phys-sim-runtime/tests/story_rewind.rs": {
    "file_lines": 267,
    "max_fn_lines": 53,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-sim-runtime/tests/world_guard.rs": {
+   "file_lines": 206,
+   "max_fn_lines": 44,
    "max_type_members": 0
   },
   "crates/vxl-phys-sim/src/clock.rs": {
@@ -4292,7 +4302,7 @@
    "methods": 4
   },
   "crates/vxl-phys-sim-runtime::Runtime": {
-   "fields": 10,
+   "fields": 11,
    "methods": 28
   },
   "crates/vxl-phys-sim-runtime::RuntimeConfig": {
@@ -4330,6 +4340,18 @@
   "crates/vxl-phys-sim-runtime::Tick": {
    "fields": 2,
    "methods": 0
+  },
+  "crates/vxl-phys-sim-runtime::WorldBreak": {
+   "fields": 3,
+   "methods": 0
+  },
+  "crates/vxl-phys-sim-runtime::WorldGuardExt": {
+   "fields": 0,
+   "methods": 6
+  },
+  "crates/vxl-phys-sim-runtime::WorldReq": {
+   "fields": 0,
+   "methods": 2
   },
   "crates/vxl-phys-sim-runtime::crate": {
    "fields": 0,

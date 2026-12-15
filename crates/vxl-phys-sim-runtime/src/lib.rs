@@ -23,6 +23,7 @@ mod save_file;
 mod save_ring;
 mod save_runtime;
 mod story_link;
+mod world_gate;
 
 pub use config::RuntimeConfig;
 pub use rewind::SavePoint;
@@ -32,6 +33,7 @@ pub use save_runtime::{
     seal as seal_save, upgrade_v1 as upgrade_save_v1, LoadOutcome, SaveIoError,
     MAGIC as SAVE_MAGIC, SAVE_HISTORY, VERSION as SAVE_VERSION,
 };
+pub use world_gate::{WorldBreak, WorldGuardExt, WorldReq};
 
 use vxl_phys::{BodyBuildExt, BodyId, KinematicExt, World};
 use vxl_phys_sim::{
@@ -60,6 +62,10 @@ pub enum RuntimeError {
     StoryFrozen(BeatId),
     /// 叙事推进被拒（原因见 `vxl_story::Violation`，叙事层已记日志）。
     StoryRejected(Violation),
+    /// 目标节点的**世界不变量**不成立，推进被拒（剧情与世界都没动）。
+    WorldRejected(WorldBreak),
+    /// 当前节点的世界不变量被违反（`breaks` 条），这一帧不许推进。
+    WorldBroken(usize),
     /// 该体没有绑定在当前剧情节点上（接了绑定表之后才可能发生）。
     NotBoundToBeat {
         /// 被拒的体。
@@ -111,6 +117,12 @@ impl std::fmt::Display for RuntimeError {
                 f,
                 "save point shape mismatch: saved {expected} bodies, world has {found}"
             ),
+            Self::WorldRejected(broken) => write!(
+                f,
+                "world invariant #{} of beat {} rejected the entry (body {:?})",
+                broken.req, broken.beat.0, broken.body
+            ),
+            Self::WorldBroken(n) => write!(f, "{n} world invariant(s) broken at the current beat"),
         }
     }
 }
@@ -128,7 +140,9 @@ impl std::error::Error for RuntimeError {
             | Self::StoryFrozen(_)
             | Self::NoSavePoint(_)
             | Self::SaveShape { .. }
-            | Self::NotBoundToBeat { .. } => None,
+            | Self::NotBoundToBeat { .. }
+            | Self::WorldRejected(_)
+            | Self::WorldBroken(_) => None,
         }
     }
 }
@@ -164,6 +178,9 @@ pub struct Runtime {
     /// **自动存档环**：坏档不等于进度全丢 —— 从新到旧试，第一个健康的胜出。
     /// 只存字节，不占世界的结构；容量见 [`save_ring::RING_SLOTS`]。
     ring: SaveRing,
+    /// **节点 → 世界不变量**。规则不是状态：不进存档、不随回滚变化；
+    /// 进节点时验目标、每拍验当前，见 [`Runtime::guard_beat`]。
+    guards: Vec<(BeatId, Box<[WorldReq]>)>,
 }
 
 impl Runtime {
@@ -212,6 +229,7 @@ impl Runtime {
             beat_bodies: Vec::new(),
             saves: Vec::new(),
             ring: SaveRing::default(),
+            guards: Vec::new(),
         })
     }
 
@@ -239,6 +257,10 @@ impl Runtime {
         if damaged > 0 {
             return Err(RuntimeError::StoryDamaged(damaged));
         }
+        let broken = self.audit_world().len();
+        if broken > 0 {
+            return Err(RuntimeError::WorldBroken(broken));
+        }
         self.step();
         Ok(())
     }
@@ -257,9 +279,18 @@ impl Runtime {
     pub fn step_recovering(&mut self) -> Result<Tick, RuntimeError> {
         let mut fuel = self.saves.len() as u32 + 1;
         let mut rewound = 0u32;
-        while self.story.damaged() > 0 {
+        loop {
+            let damaged = self.story.damaged();
+            let broken = self.audit_world().len();
+            if damaged == 0 && broken == 0 {
+                break;
+            }
             if fuel == 0 {
-                return Err(RuntimeError::StoryDamaged(self.story.damaged()));
+                return Err(if broken > 0 {
+                    RuntimeError::WorldBroken(broken)
+                } else {
+                    RuntimeError::StoryDamaged(damaged)
+                });
             }
             fuel -= 1;
             self.rewind()?;
@@ -371,6 +402,9 @@ impl Runtime {
 
     /// 推进一格叙事。被拒时叙事层已把这次拒绝写进自己的日志，这里只报错。
     pub fn advance_story(&mut self, edge: u32) -> Result<Step, RuntimeError> {
+        // 进节点先验**目标节点**的世界条件：不成立就拒绝，叙事层还没动手 ⇒
+        // 剧情日志、时钟、世界三者一个都没变，修好物理条件后可以原样重试。
+        world_gate::check_entry(self, edge)?;
         // 推进前留底：这份世界状态对应「剧情还停在当前节点」。被拒时丢弃，不占坑。
         let save = self.capture_save();
         let out = self.story.advance(edge);
@@ -386,6 +420,10 @@ impl Runtime {
 
     /// 叙事放行闸：未接入时恒 `Ok`；接入后要求审计为空且当前节点不是终态。
     pub fn story_allows_motion(&mut self) -> Result<(), RuntimeError> {
+        let broken = self.audit_world().len();
+        if broken > 0 {
+            return Err(RuntimeError::WorldBroken(broken));
+        }
         self.story.ensure_live()
     }
 
