@@ -175,6 +175,105 @@ fn light_first_saves_only_the_current_frame() -> TestResult {
     Ok(())
 }
 
+/// 重启后目录里已有档：首档轻量化不能把带历史的档换成浅档。
+#[test]
+fn light_first_does_not_shrink_an_existing_store() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-light-existing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    rt.advance_story(0)?;
+    let mut warm = Autosave::new(1);
+    if warm.tick_disk(&mut rt, &store)? != Some(0) {
+        return Err("暖档应写入".into());
+    }
+    rt.step();
+
+    let mut auto = Autosave::new(1).light_first();
+    if auto.tick_disk(&mut rt, &store)? != Some(1) {
+        return Err("重启后的首帧应写档".into());
+    }
+    let bytes = rt
+        .ring()
+        .newest_first()
+        .next()
+        .map(|(_, bytes)| bytes.to_vec())
+        .ok_or("重启后的首档没进环")?;
+    let mut fresh = Runtime::new(scene()?)?;
+    fresh.attach_story(story()?);
+    guard(&mut fresh)?;
+    fresh.decode_save(&bytes).map_err(|e| e.to_string())?;
+    if fresh.save_points() <= 1 {
+        return Err(format!("已有档的目录不该写浅档，实际 {} 份", fresh.save_points()).into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 回滚把 last 清空后，异步首档轻量化不能重新打开。
+#[test]
+fn light_first_does_not_reopen_after_rewind() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-light-rewind-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    rt.advance_story(0)?;
+    rt.advance_story(1)?;
+    let mut auto = Autosave::new(1).light_first();
+    if auto.tick_disk_async(&mut rt, &store)?.is_none() {
+        return Err("首帧应排档".into());
+    }
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(DiskDone::Saved(_)) => {}
+        other => return Err(format!("首份应保存，实得 {other:?}").into()),
+    }
+    let first = rt
+        .ring()
+        .newest_first()
+        .next()
+        .map(|(_, bytes)| bytes.to_vec())
+        .ok_or("首份档没进环")?;
+    let mut fresh = Runtime::new(scene()?)?;
+    fresh.attach_story(story()?);
+    guard(&mut fresh)?;
+    fresh.decode_save(&first).map_err(|e| e.to_string())?;
+    if fresh.save_points() != 1 {
+        return Err("空目录的首份档应是浅档".into());
+    }
+
+    rt.rewind()?;
+    if auto.tick_disk_async(&mut rt, &store)?.is_none() {
+        return Err("回滚后应立刻补写".into());
+    }
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(DiskDone::Saved(_)) => {}
+        other => return Err(format!("回滚后的补写应成功，实得 {other:?}").into()),
+    }
+    let second = rt
+        .ring()
+        .newest_first()
+        .next()
+        .map(|(_, bytes)| bytes.to_vec())
+        .ok_or("补写没进环")?;
+    let mut fresh2 = Runtime::new(scene()?)?;
+    fresh2.attach_story(story()?);
+    guard(&mut fresh2)?;
+    fresh2.decode_save(&second).map_err(|e| e.to_string())?;
+    if fresh2.save_points() <= 1 {
+        return Err(format!("回滚后的补写应带历史，实际 {} 份", fresh2.save_points()).into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
 #[test]
 fn broken_world_skips_and_retries_within_the_same_frame() -> TestResult {
     let mut rt = Runtime::new(scene()?)?;

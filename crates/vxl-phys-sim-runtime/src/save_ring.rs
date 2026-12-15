@@ -374,7 +374,7 @@ impl Autosave {
         }
         let started = Instant::now();
         // 首份盘档可以只保进度、不带历史：崩溃恢复要的是当前帧，不是回滚深度。
-        let depth = if self.light_first && !self.wrote {
+        let depth = if self.light_first && !self.wrote && !store_has_saves(dir) {
             0
         } else {
             depth
@@ -419,7 +419,7 @@ impl Autosave {
             Err(crate::SaveIoError::WorldBroken(_)) => return Ok(None),
             Err(err) => return Err(crate::FileError::Save(err)),
         }
-        let depth = if self.light_first && self.last.is_none() {
+        let depth = if self.light_first && !self.wrote && !store_has_saves(dir) {
             0
         } else {
             crate::SAVE_HISTORY
@@ -607,6 +607,11 @@ impl Autosave {
             }
         }
     }
+}
+
+/// 目录里是否已有正式档（坏档/隔离档不算）。
+fn store_has_saves(dir: &crate::SaveDir) -> bool {
+    dir.entries().map(|e| !e.is_empty()).unwrap_or(true)
 }
 
 /// 当前剧情 epoch（没接叙事层按 0）。
