@@ -1456,9 +1456,9 @@
    "max_type_members": 11
   },
   "crates/vxl-phys-sim-runtime/src/save_ring.rs": {
-   "file_lines": 747,
-   "max_fn_lines": 58,
-   "max_type_members": 11
+   "file_lines": 792,
+   "max_fn_lines": 59,
+   "max_type_members": 12
   },
   "crates/vxl-phys-sim-runtime/src/save_runtime.rs": {
    "file_lines": 785,
@@ -1476,7 +1476,7 @@
    "max_type_members": 6
   },
   "crates/vxl-phys-sim-runtime/tests/autosave_policy.rs": {
-   "file_lines": 863,
+   "file_lines": 927,
    "max_fn_lines": 81,
    "max_type_members": 0
   },
@@ -4276,8 +4276,8 @@
    "methods": 0
   },
   "crates/vxl-phys-sim-runtime::Autosave": {
-   "fields": 7,
-   "methods": 11
+   "fields": 9,
+   "methods": 12
   },
   "crates/vxl-phys-sim-runtime::Cover": {
    "fields": 5,

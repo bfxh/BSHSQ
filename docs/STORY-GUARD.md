@@ -399,6 +399,8 @@ guard  guard_count u32           （v4 起；v2/v3 视为 0）
   一份都没有；清空后下一拍立刻补写回滚后的当前状态，否则重启会把玩家退回回滚前。
   没有在飞档的外部回滚（`Runtime::rewind`、剧情分支）由 `tick*` 入口兜住：记住上一份
   成功档的剧情 epoch，当前 epoch 更小就同样清 `last` 并清扫未来代次。
+  回滚时若还有在飞档，先 `flush_disk` 把它收回来（丢弃/隔离）再清扫；否则清理完
+  worker 又 commit 一份回滚前的档，盘上会重新出现未来代次。
   清扫后的不变量在 Lean 里锚成 `VxlStory/Autosave.lean`：
   `purged_not_future`（剩下的都不晚于回滚点）与 `future_not_mem_purge`
   （未来的一定被清掉），另有 `purge_subset` 保证不会凭空造档。

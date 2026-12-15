@@ -294,12 +294,17 @@ impl Autosave {
     /// 回滚可能发生在没有在飞档的时候（`Runtime::rewind`/剧情分支），
     /// 只靠 poll 的 stale 判据抓不到；这里用“当前 epoch < 上一份成功档的 epoch”
     /// 兜住，避免 `last` 停在回滚前把补写压到旧 tick 追上来。
-    fn invalidate_if_rewound(&mut self, rt: &Runtime, dir: Option<&crate::SaveDir>) {
+    fn invalidate_if_rewound(&mut self, rt: &mut Runtime, dir: Option<&crate::SaveDir>) {
         let Some(saved) = self.last_epoch else {
             return;
         };
         if story_epoch(rt) >= saved {
             return;
+        }
+        // 先把在飞档收回来：它捕获在回滚之前，若让它继续 commit，
+        // 清理完之后盘上又会出现一份未来代次。
+        if self.pending.is_some() {
+            let _ = self.flush_disk(rt);
         }
         self.last = None;
         self.last_epoch = None;

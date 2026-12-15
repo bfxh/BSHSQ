@@ -777,13 +777,7 @@ fn rollback_resets_the_autosave_schedule() -> TestResult {
         return Err("第二帧应排上在飞档".into());
     }
     rt.rewind()?;
-    match wait_disk(&mut auto, &mut rt)? {
-        Ok(DiskDone::Stale(_)) => {}
-        other => return Err(format!("回滚后的在飞档应作废，实得 {other:?}").into()),
-    }
-    if auto.last().is_some() {
-        return Err("回滚后节拍没有回到起点".into());
-    }
+    // 不先 wait：在飞档由回滚检测自己收回，再立刻补写。
     if auto.tick_disk_async(&mut rt, &store)? != Some(rt.world().tick) {
         return Err("回滚后应立即补写，而不是等旧 tick 追上来".into());
     }
@@ -791,8 +785,11 @@ fn rollback_resets_the_autosave_schedule() -> TestResult {
         Ok(DiskDone::Saved(_)) => {}
         other => return Err(format!("回滚后的补写应成功，实得 {other:?}").into()),
     }
-    if auto.last() != Some(rt.world().tick) || store.entries()?.is_empty() {
+    if auto.last() != Some(rt.world().tick) {
         return Err("回滚后的补写没有落在当前 tick".into());
+    }
+    if store.entries()?.len() != 2 {
+        return Err("回滚前的未来档没有被清掉".into());
     }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
