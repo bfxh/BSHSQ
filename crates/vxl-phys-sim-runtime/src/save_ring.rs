@@ -119,7 +119,7 @@ impl Autosave {
         self.every
     }
 
-    /// 上次成功写档的世界帧；从未写过为 `None`。
+    /// 上次真正写下这一帧的世界帧（环写成功即算，盘可能降级）；从未写过为 `None`。
     pub const fn last(&self) -> Option<u64> {
         self.last
     }
@@ -152,9 +152,10 @@ impl Autosave {
 
     /// 同 [`Self::tick`]，但**同时**写内存环与磁盘目录（崩溃后还在）。
     ///
-    /// 一份字节、两处落地：先 `commit` 再进环。磁盘写失败时环不脏、`last` 不动；
-    /// 成功后两者都有一份完全相同的字节。歪世界照旧跳过（`Ok(None)`），
-    /// 除歪世界外的错误上抛。
+    /// 一份字节、两处落地：先 `commit`，成功与否都把这一帧推进环。
+    /// **盘写失败不丢这一帧**：环照常前进、节拍照常记账，错误以 [`crate::FileError::Store`]
+    /// 上抛，调用方可降级继续，下一个节拍再试盘；成功后环与盘是同一份字节。
+    /// 歪世界照旧跳过（`Ok(None)`），除歪世界与编码错误外的错误上抛。
     ///
     /// 帧循环只该选一个入口：要崩溃恢复就用这个，只是内存回退用 [`Self::tick`]；
     /// 两个都调会让同一帧写两次。
@@ -186,11 +187,15 @@ impl Autosave {
             Err(err) => return Err(crate::FileError::Save(err)),
         }
         let bytes = rt.encode_save_with(depth)?;
-        dir.commit(&bytes)?;
+        // 先落盘；失败也把同一份字节推进环，至少保住内存回退点。
+        let committed = dir.commit(&bytes);
         rt.ring_mut().push(bytes);
         rt.world_mut().invalidate_warm_start();
         self.last = Some(tick);
-        Ok(Some(tick))
+        match committed {
+            Ok(_) => Ok(Some(tick)),
+            Err(err) => Err(crate::FileError::Store(err)),
+        }
     }
 }
 

@@ -7,7 +7,9 @@
 use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene, SceneError};
 use vxl_phys_sim::SimId;
-use vxl_phys_sim_runtime::{Autosave, Runtime, SaveDir, SaveIoError, WorldGuardExt, WorldReq};
+use vxl_phys_sim_runtime::{
+    Autosave, FileError, Runtime, SaveDir, SaveIoError, WorldGuardExt, WorldReq,
+};
 use vxl_story::{build, Beat, BeatId, Edge, GraphError, Guard, StoryRunner};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -181,6 +183,64 @@ fn disk_and_ring_get_the_same_cadence() -> TestResult {
     }
     if fresh.world().tick != 4 || fresh.world().bodies.position[1] != good {
         return Err("从盘上读回的不是存档那一帧".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 盘写失败（目录被删/盘满）不许把这一帧丢掉：环照常前进、节拍照走，下一拍补盘。
+#[test]
+fn disk_failure_keeps_the_frame_in_ring() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-degraded-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    let mut auto = Autosave::new(1);
+
+    // 目录没了：commit 必失败。这一帧仍应进环。
+    std::fs::remove_dir_all(&dir)?;
+    match auto.tick_disk(&mut rt, &store) {
+        Err(FileError::Store(_)) => {}
+        other => return Err(format!("盘写失败应报 Store，实得 {other:?}").into()),
+    }
+    if rt.ring().len() != 1 {
+        return Err("盘写失败把这一帧从环里也丢了".into());
+    }
+    if auto.last() != Some(0) {
+        return Err("节拍没记账，下一拍不会重试盘".into());
+    }
+
+    // 目录恢复：下一拍应先补盘，环里累计两份、盘上一份。
+    std::fs::create_dir_all(&dir)?;
+    rt.step();
+    if auto.tick_disk(&mut rt, &store)? != Some(1) {
+        return Err("目录恢复后该在下一拍补盘".into());
+    }
+    if rt.ring().len() != 2 || store.entries()?.len() != 1 {
+        return Err(format!(
+            "补盘形状不对：环 {} 份、盘 {} 份",
+            rt.ring().len(),
+            store.entries()?.len()
+        )
+        .into());
+    }
+
+    // 盘上那份就是补写时的帧，能被全新运行时读回。
+    drop(rt);
+    let mut fresh = Runtime::new(scene()?)?;
+    fresh.attach_story(story()?);
+    guard(&mut fresh)?;
+    let load = fresh.load_newest(&store)?;
+    if load.skipped != 0 || fresh.world().tick != 1 {
+        return Err(format!(
+            "盘上补写的不是第 1 帧：{load:?} tick={}",
+            fresh.world().tick
+        )
+        .into());
     }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

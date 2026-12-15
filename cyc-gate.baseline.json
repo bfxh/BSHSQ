@@ -22,7 +22,7 @@
   "crates/vxl-phys-narrow/src/tests/sat.rs": 1,
   "crates/vxl-phys-sim-runtime/examples/sim_bench.rs": 2,
   "crates/vxl-phys-sim-runtime/src/save_runtime.rs": 2,
-  "crates/vxl-phys-sim-runtime/tests/autosave_policy.rs": 1,
+  "crates/vxl-phys-sim-runtime/tests/autosave_policy.rs": 2,
   "crates/vxl-phys-sim-runtime/tests/crash_recovery.rs": 1,
   "crates/vxl-phys-sim-runtime/tests/property_walk.rs": 1,
   "crates/vxl-phys-sim-runtime/tests/replay_determinism.rs": 1,

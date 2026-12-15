@@ -8,7 +8,7 @@
 use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene};
 use vxl_phys_sim::SimId;
-use vxl_phys_sim_runtime::{Autosave, Runtime, SaveDir, SaveIoError};
+use vxl_phys_sim_runtime::{Autosave, FileError, Runtime, SaveDir, SaveIoError};
 use vxl_story::{build, decode, encode, Beat, BeatId, Edge, Guard, StoryRunner, Tri};
 
 /// 一块地板 + 一个落体 + 一个运动学体。
@@ -79,6 +79,7 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
     let auto_store = SaveDir::open(&auto_dir, 3).map_err(|e| e.to_string())?;
     let mut autosave = Autosave::new(2);
     let mut auto_writes = 0usize;
+    let mut auto_disk_errors = 0usize;
     for tick in 0..ticks {
         runtime.step_gated().map_err(|e| e.to_string())?;
         match tick {
@@ -97,20 +98,32 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
             }
             _ => {}
         }
-        if autosave
-            .tick_disk(&mut runtime, &auto_store)
-            .map_err(|e| e.to_string())?
-            .is_some()
-        {
-            auto_writes += 1;
+        match autosave.tick_disk(&mut runtime, &auto_store) {
+            Ok(Some(_)) => auto_writes += 1,
+            Ok(None) => {}
+            // 盘满/目录写不进去：这一帧已经进了环，节拍照走，不打断帧循环。
+            Err(FileError::Store(_)) => auto_disk_errors += 1,
+            Err(err) => return Err(err.to_string()),
         }
     }
     // 模拟“进程退出后重启”：新运行时只拿盘上的目录，从最新一份恢复。
-    let mut reboot = Runtime::new(scene()?).map_err(|e| e.to_string())?;
-    let recovered = reboot.load_newest(&auto_store).map_err(|e| e.to_string())?;
-    let reboot_tick = reboot.snapshot().tick;
-    let reboot_y = reboot.snapshot().body(SimId(1)).map(|b| b.position.y);
-    let reboot_node = reboot.story().map(|r| r.state().cur().0);
+    let recovery = if auto_disk_errors == 0 {
+        let mut reboot = Runtime::new(scene()?).map_err(|e| e.to_string())?;
+        let recovered = reboot.load_newest(&auto_store).map_err(|e| e.to_string())?;
+        let reboot_tick = reboot.snapshot().tick;
+        let reboot_y = reboot.snapshot().body(SimId(1)).map(|b| b.position.y);
+        let reboot_node = reboot.story().map(|r| r.state().cur().0);
+        Some(format!(
+            "重启恢复：gen {}（跳过 {} 份），tick {}，节点 {}，y {}（只拿盘上的目录）\n",
+            recovered.gen,
+            recovered.skipped,
+            reboot_tick,
+            reboot_node.map_or(u32::MAX, |n| n),
+            reboot_y.map_or("?".to_string(), |y| format!("{y:.3}"))
+        ))
+    } else {
+        None
+    };
     let _ = std::fs::remove_dir_all(&auto_dir);
 
     let (cur, epoch, breaks) = match runtime.story() {
@@ -138,14 +151,13 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
         autosave.every(),
         ticks
     ));
-    out.push_str(&format!(
-        "重启恢复：gen {}（跳过 {} 份），tick {}，节点 {}，y {}（只拿盘上的目录）\n",
-        recovered.gen,
-        recovered.skipped,
-        reboot_tick,
-        reboot_node.map_or(u32::MAX, |n| n),
-        reboot_y.map_or("?".to_string(), |y| format!("{y:.3}"))
-    ));
+    match recovery {
+        Some(line) => out.push_str(&line),
+        None => out.push_str(&format!(
+            "盘写降级：{} 次（这一帧仍在环里，节拍照走；重启恢复不可用）\n",
+            auto_disk_errors
+        )),
+    }
     out.push_str(&format!("末态 tick {tick}，time {time_s:.3}s\n"));
     if let Some(bytes) = live_save {
         let mut reloaded = decode(&bytes).map_err(|e| e.to_string())?;
