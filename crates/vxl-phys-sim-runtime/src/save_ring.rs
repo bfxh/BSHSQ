@@ -379,6 +379,9 @@ impl Autosave {
         } else {
             crate::SAVE_HISTORY
         };
+        // 计时从捕获前开始：`save_image` 的体表拷贝是主线程实打实付的帧成本，
+        // 漏掉它会把自适应节拍低估（十万体约 5.7 MB 拷贝）。
+        let started = Instant::now();
         let image = rt.save_image(depth)?;
         let captured = image.tick();
         let epoch = image.epoch();
@@ -405,7 +408,7 @@ impl Autosave {
                 epoch,
                 digest,
                 dir: watch,
-                started: Instant::now(),
+                started,
             },
             rx,
             handle,

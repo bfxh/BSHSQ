@@ -1456,8 +1456,8 @@
    "max_type_members": 11
   },
   "crates/vxl-phys-sim-runtime/src/save_ring.rs": {
-   "file_lines": 734,
-   "max_fn_lines": 55,
+   "file_lines": 737,
+   "max_fn_lines": 58,
    "max_type_members": 11
   },
   "crates/vxl-phys-sim-runtime/src/save_runtime.rs": {
