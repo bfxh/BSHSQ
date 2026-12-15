@@ -121,6 +121,60 @@ fn defer_first_holds_the_initial_write_until_after_loading() -> TestResult {
     Ok(())
 }
 
+/// 首份盘档只保进度：不带回滚历史，体积约为完整档的 1/4；第二份恢复完整历史。
+#[test]
+fn light_first_saves_only_the_current_frame() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-light-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    // 推进一格，堆出一份历史；首档若不裁，读回来会有历史段。
+    rt.advance_story(0).map_err(|e| e.to_string())?;
+    let mut auto = Autosave::new(1).light_first();
+
+    if auto.tick_disk(&mut rt, &store)? != Some(0) {
+        return Err("首帧应写首份档".into());
+    }
+    let first = rt
+        .ring()
+        .newest_first()
+        .next()
+        .map(|(_, bytes)| bytes.to_vec())
+        .ok_or("首份档没进环")?;
+    let mut fresh = Runtime::new(scene()?)?;
+    fresh.attach_story(story()?);
+    guard(&mut fresh)?;
+    fresh.decode_save(&first).map_err(|e| e.to_string())?;
+    if fresh.save_points() != 1 {
+        return Err(format!("首份盘档不该带历史，实际 {} 份", fresh.save_points()).into());
+    }
+
+    // 第二份恢复完整历史。
+    rt.step();
+    if auto.tick_disk(&mut rt, &store)? != Some(1) {
+        return Err("第二帧应写第二份".into());
+    }
+    let second = rt
+        .ring()
+        .newest_first()
+        .next()
+        .map(|(_, bytes)| bytes.to_vec())
+        .ok_or("第二份档没进环")?;
+    let mut fresh2 = Runtime::new(scene()?)?;
+    fresh2.attach_story(story()?);
+    guard(&mut fresh2)?;
+    fresh2.decode_save(&second).map_err(|e| e.to_string())?;
+    if fresh2.save_points() <= 1 {
+        return Err(format!("第二份应带历史，实际 {} 份", fresh2.save_points()).into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
 #[test]
 fn broken_world_skips_and_retries_within_the_same_frame() -> TestResult {
     let mut rt = Runtime::new(scene()?)?;

@@ -115,6 +115,8 @@ pub struct Autosave {
     last_cost: Option<Duration>,
     /// 首次写档最早发生在这一世界帧；默认 0（立即）。
     first_tick: u64,
+    /// 首次盘档只写当前帧（不带回滚历史），把首档体积压到 1/4。
+    light_first: bool,
 }
 
 /// 自适应的上限：600 帧（60Hz 下 10 秒）。再慢也不让崩溃丢掉十秒以上。
@@ -129,6 +131,7 @@ impl Autosave {
             budget: None,
             last_cost: None,
             first_tick: 0,
+            light_first: false,
         }
     }
 
@@ -148,6 +151,7 @@ impl Autosave {
             }),
             last_cost: None,
             first_tick: 0,
+            light_first: false,
         }
     }
 
@@ -158,6 +162,16 @@ impl Autosave {
     /// 推迟期间 `due()` 恒假；到点后按正常节拍照写。
     pub const fn defer_first(mut self, tick: u64) -> Self {
         self.first_tick = tick;
+        self
+    }
+
+    /// 首次**盘档**只写当前帧（`depth = 0`），不带回滚历史。
+    ///
+    /// 十万体一份历史约 5.5MB；首次盘档带 3 份 ≈22.8MB / 25ms，不带约 5.7MB / 6ms。
+    /// 代价是“从这份首档读回来”退不动 —— 只影响崩溃恢复后的第一份档，
+    /// 下一份盘档就恢复完整历史。内存环不受影响（仍是调用方给的深度）。
+    pub const fn light_first(mut self) -> Self {
+        self.light_first = true;
         self
     }
 
@@ -264,6 +278,12 @@ impl Autosave {
             Err(err) => return Err(crate::FileError::Save(err)),
         }
         let started = Instant::now();
+        // 首份盘档可以只保进度、不带历史：崩溃恢复要的是当前帧，不是回滚深度。
+        let depth = if self.light_first && self.last.is_none() {
+            0
+        } else {
+            depth
+        };
         let bytes = rt.encode_save_with(depth)?;
         // 先落盘；失败也把同一份字节推进环，至少保住内存回退点。
         let committed = dir.commit(&bytes);
