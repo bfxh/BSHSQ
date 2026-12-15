@@ -180,6 +180,11 @@ pub enum SaveIoError {
         /// 当前世界的体数。
         found: usize,
     },
+    /// 字节与剧情都过了，但读回来**当前节点的世界不变量**不成立（`breaks` 条）。
+    ///
+    /// 这类档不是“坏字节”，是“歪世界”：叙事账本没问题，人却站在墙外。
+    /// 环里遇到它按坏档处理（继续往旧试），但盘上不隔离（文件本身没坏）。
+    WorldBroken(usize),
     /// 运行时没接叙事层，没有可写的故事。
     NoStory,
 }
@@ -200,6 +205,12 @@ impl fmt::Display for SaveIoError {
                 f,
                 "runtime save shape mismatch: saved {expected} bodies, world has {found}"
             ),
+            Self::WorldBroken(n) => {
+                write!(
+                    f,
+                    "runtime save has {n} broken world invariant(s) at its beat"
+                )
+            }
             Self::NoStory => write!(f, "runtime has no story to save"),
         }
     }

@@ -11,6 +11,10 @@
     （`firstHealthy_spec` 的后半；两条合起来就是“退到最近的好档”）；
   - **全坏才退无可退**：所有槽都坏时才交出 `none`（`firstHealthy_none` /
     `all_false_none`），而不是随便给一格。
+
+  “健康”在 Rust 侧是三道合流：字节能解、剧情审计为空、**当前节点的世界不变量成立**
+  （`SaveIoError::WorldBroken` 也算坏档）。本文件只用 `Bool` 建模合成结果，
+  三种否因谁先谁后不影响“最近好档”的结论。
 -/
 
 namespace VxlStory

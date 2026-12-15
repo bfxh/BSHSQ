@@ -1,17 +1,20 @@
 //! **存档环**：坏档不等于进度全丢。
 //!
 //! 一份档坏了，玩家不该被迫从头再来。这里给 `VXLR` 字节留几个槽，写入按环形推进
-//! （最旧的被覆盖），读档时**从新到旧**试，第一个通过校验与审计的胜出。
+//! （最旧的被覆盖），读档时**从新到旧**试，第一个通过校验、审计与世界条件的胜出。
 //!
-//! 三条规矩：
-//! - **只读不写**：挑槽阶段不碰世界，全坏就原样返回错误，世界停在读档前那一帧；
+//! 四条规矩：
+//! - **只读不写**：挑槽阶段不碰世界，全坏就原样返回错误，世界停在读档前那一帧
+//!   （试读可能已经改过世界，函数开头留一份原始字节用于放回）；
 //! - **只跳坏档**：被跳过的槽一定解不开（校验/结构/审计之一），不是“随机挑一个能开的”；
+//! - **歪世界也算坏档**：字节与剧情都好、但当前节点的世界不变量不成立 ⇒ `WorldBroken`，
+//!   继续往旧试 —— 否则会捡回一份下一帧就拒跑的档，玩家卡死在里面；
 //! - **退到最近的好档**：宁可退一格，也不退十格 —— 除非那几格真的都坏了。
 //!
 //! 选择逻辑的规格在 Lean 里锚成 `VxlStory/Recover.lean`：`firstHealthy` 的“健康”、
 //! “最小下标”、“全坏才 none”三条。Rust 侧用 `tests/save_ring.rs` 行为对齐。
 
-use crate::Runtime;
+use crate::{Runtime, WorldGuardExt};
 
 /// 环里默认留几份档。
 pub const RING_SLOTS: usize = 3;
@@ -122,19 +125,35 @@ impl Runtime {
 
     /// **从新到旧读，第一个健康的胜出**。全坏时返回最后一次错误，世界一个字节不动。
     ///
+    /// 这里的“健康”是**两道**：字节能解、剧情审计为空（`decode_save` 管），
+    /// 且读回来当前节点的世界不变量成立（本函数管）。后者不能省 —— 叙事账本
+    /// 完全正确、人却站在墙外，下一帧 `step_gated` 就会拒跑，捡回来等于把玩家
+    /// 卡死在一份“看起来好”的档里。
+    ///
+    /// 代价：调用前先 `encode_save` 留一份原始字节，全坏时用它把世界放回原样
+    /// （世界是否被改，只有解成功之后才知道；十万体约 25 ms，只在读档时付一次）。
+    ///
     /// 返回的 [`LoadReport`] 说明退到了哪一格、跳过了几份坏档 —— 上层可以据此提示
     /// 玩家“最近那份坏了，已回到上一格”，而不是悄悄换一份档继续跑。
     pub fn restore_newest_healthy(&mut self) -> Result<LoadReport, crate::SaveIoError> {
         // 环先拎出来：读档要独占 `&mut self`，环只借不改，最后原样放回。
         // 这样挑槽阶段不需要把档字节复制一遍（十万体的一份档 ≈12 MB）。
         let ring = core::mem::take(&mut self.ring);
+        // 试读会改世界；全坏时要能原样放回，所以先留一份调用前的字节。
+        let original = self.encode_save().ok();
         let mut skipped = 0usize;
         let mut outcome = None;
         for (slot, bytes) in ring.newest_first() {
             match self.decode_save(bytes) {
                 Ok(()) => {
-                    outcome = Some(Ok(LoadReport { slot, skipped }));
-                    break;
+                    let broken = self.audit_world().len();
+                    if broken == 0 {
+                        outcome = Some(Ok(LoadReport { slot, skipped }));
+                        break;
+                    }
+                    // 字节与剧情都好，但世界是歪的：按坏档继续往旧试。
+                    skipped += 1;
+                    outcome = Some(Err(crate::SaveIoError::WorldBroken(broken)));
                 }
                 Err(err) => {
                     skipped += 1;
@@ -143,6 +162,12 @@ impl Runtime {
             }
         }
         self.ring = ring;
+        if matches!(outcome, Some(Err(_))) {
+            if let Some(bytes) = original {
+                // 原始状态就在手上；解回失败也不该盖掉真正的错误。
+                let _ = self.decode_save(&bytes);
+            }
+        }
         match outcome {
             Some(result) => result,
             // 空环：没有任何一份可试，世界不动。

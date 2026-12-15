@@ -7,7 +7,8 @@
 
 use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene, SceneError};
-use vxl_phys_sim_runtime::{Runtime, SaveIoError, SaveRing};
+use vxl_phys_sim::SimId;
+use vxl_phys_sim_runtime::{Runtime, SaveIoError, SaveRing, WorldGuardExt, WorldReq};
 use vxl_story::{build, Beat, BeatId, Edge, Guard};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -191,6 +192,86 @@ fn all_broken_leaves_world_untouched() -> TestResult {
     }
     if rt.story().map(|s| s.state().cur()) != cur {
         return Err("全坏时读档动了剧情".into());
+    }
+    Ok(())
+}
+
+/// **歪世界也是坏档**：叙事账本全对、人却在墙外，下一帧就会被 `step_gated` 拒跑。
+/// 环必须把它跳过，退到世界仍然成立的那一格。
+#[test]
+fn world_broken_slots_are_skipped() -> TestResult {
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    rt.guard_beat(
+        BeatId(0),
+        [WorldReq::InBox {
+            body: SimId(1),
+            min: [-1.0, 0.0, -1.0],
+            max: [1.0, 5.0, 1.0],
+        }],
+    );
+    for _ in 0..5 {
+        rt.step();
+    }
+    rt.push_autosave()?;
+    let good = rt.world().bodies.position[1];
+    if !rt.world_is_sound() {
+        return Err("好档的世界条件本应成立".into());
+    }
+
+    // 两份“叙事对、世界歪”的档：解得出、审计也过，但人已经在 50 米外。
+    rt.world_mut().bodies.position[1] = Vec3::new(50.0, 50.0, 50.0);
+    rt.push_autosave()?;
+    rt.world_mut().bodies.position[1] = Vec3::new(60.0, 60.0, 60.0);
+    rt.push_autosave()?;
+
+    let report = rt.restore_newest_healthy()?;
+    if report.skipped != 2 {
+        return Err(format!("应跳过 2 份世界歪档，实际 {}", report.skipped).into());
+    }
+    if (rt.world().bodies.position[1].x - good.x).abs() > 1e-6 {
+        return Err("没退到世界仍然成立的那一格".into());
+    }
+    if !rt.world_is_sound() {
+        return Err("胜出的档世界条件仍不成立".into());
+    }
+    Ok(())
+}
+
+/// 全歪：报 `WorldBroken`、世界与剧情一个字节不动（不是“退到开局”）。
+#[test]
+fn all_world_broken_leaves_world_untouched() -> TestResult {
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    rt.guard_beat(
+        BeatId(0),
+        [WorldReq::InBox {
+            body: SimId(1),
+            min: [-1.0, 0.0, -1.0],
+            max: [1.0, 5.0, 1.0],
+        }],
+    );
+    for _ in 0..3 {
+        rt.world_mut().bodies.position[1] = Vec3::new(50.0, 50.0, 50.0);
+        rt.push_autosave()?;
+    }
+
+    let tick = rt.world().tick;
+    let pos = rt.world().bodies.position[1];
+    let cur = rt.story().map(|s| s.state().cur());
+    match rt.restore_newest_healthy() {
+        Err(SaveIoError::WorldBroken(n)) => {
+            if n != 1 {
+                return Err(format!("破损条数应为 1，实际 {n}").into());
+            }
+        }
+        other => return Err(format!("全歪应报 WorldBroken，实际 {other:?}").into()),
+    }
+    if rt.world().tick != tick || rt.world().bodies.position[1] != pos {
+        return Err("全歪时读档动了世界".into());
+    }
+    if rt.story().map(|s| s.state().cur()) != cur {
+        return Err("全歪时读档动了剧情".into());
     }
     Ok(())
 }
