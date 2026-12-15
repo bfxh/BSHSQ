@@ -355,6 +355,20 @@ pub(crate) fn check_manifest(rt: &Runtime, saved: &[(u32, u64)]) -> Result<(), c
     Ok(())
 }
 
+/// 写档前的最后一道：当前节点的世界不成立就不许生成存档。
+///
+/// 写一份“注定被读档门跳过”的档不是无害的：它会占掉存档环/盘上的槽位，
+/// 把最老的好档挤掉；连续歪几帧就能让玩家一个能读的档都不剩。
+/// `encode_save` 仍不检查（诊断与测试需要拿到原始字节），但 `save_to` /
+/// `push_autosave` 这两条正常写档路径必须先过这里。
+pub(crate) fn require_world_sound(rt: &Runtime) -> Result<(), crate::SaveIoError> {
+    let broken = rt.audit_world().len();
+    if broken > 0 {
+        return Err(crate::SaveIoError::WorldBroken(broken));
+    }
+    Ok(())
+}
+
 /// 读档落笔前，用**当前**规则审一遍目标节点的存档体状态。
 ///
 /// 清单只证明“写档时那套规则还在”，证明不了“新加的规则在旧档里成立”。

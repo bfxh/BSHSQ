@@ -114,9 +114,15 @@ impl Runtime {
 
     /// 把当前状态写进环（`VXLR` 字节）。没接叙事层时拒绝，环不动。
     ///
+    /// **歪世界不写档**：当前节点的世界不变量不成立 ⇒ `WorldBroken(n)`，环一个字节不动。
+    /// 一份注定被 `restore_newest_healthy` 跳过的档会占掉槽位，把最老的好档顶掉；
+    /// 连续歪几帧就能让玩家一个能读的档都不剩。要手工造坏档现场请走
+    /// `ring_mut().push(encode_save()?)`（低层，不做这道检查）。
+    ///
     /// 与 [`crate::Runtime::save_to`] 同一条口径：**自动存档也是冷接触边界** ——
     /// 写进环之后清空 warm-start，这样“存了继续”与“restore 之后继续”从同一冷态起步。
     pub fn push_autosave(&mut self) -> Result<(), crate::SaveIoError> {
+        crate::world_gate::require_world_sound(self)?;
         let bytes = self.encode_save()?;
         self.ring.push(bytes);
         self.world_mut().invalidate_warm_start();

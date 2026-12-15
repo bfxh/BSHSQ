@@ -220,10 +220,13 @@ fn world_broken_slots_are_skipped() -> TestResult {
     }
 
     // 两份“叙事对、世界歪”的档：解得出、审计也过，但人已经在 50 米外。
+    // 正常写档路径会拒写歪档，这里走低层 ring 直接塞字节来造现场。
     rt.world_mut().bodies.position[1] = Vec3::new(50.0, 50.0, 50.0);
-    rt.push_autosave()?;
+    let bad = rt.encode_save()?;
+    rt.ring_mut().push(bad);
     rt.world_mut().bodies.position[1] = Vec3::new(60.0, 60.0, 60.0);
-    rt.push_autosave()?;
+    let bad = rt.encode_save()?;
+    rt.ring_mut().push(bad);
 
     let report = rt.restore_newest_healthy()?;
     if report.skipped != 2 {
@@ -253,7 +256,8 @@ fn all_world_broken_leaves_world_untouched() -> TestResult {
     )?;
     for _ in 0..3 {
         rt.world_mut().bodies.position[1] = Vec3::new(50.0, 50.0, 50.0);
-        rt.push_autosave()?;
+        let bad = rt.encode_save()?;
+        rt.ring_mut().push(bad);
     }
 
     let tick = rt.world().tick;
@@ -272,6 +276,42 @@ fn all_world_broken_leaves_world_untouched() -> TestResult {
     }
     if rt.story().map(|s| s.state().cur()) != cur {
         return Err("全歪时读档动了剧情".into());
+    }
+    Ok(())
+}
+
+/// 歪世界时 `push_autosave` 拒写：环份数不变，旧的好档仍能读回来。
+#[test]
+fn autosave_refuses_broken_world() -> TestResult {
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    rt.guard_beat(
+        BeatId(0),
+        [WorldReq::InBox {
+            body: SimId(1),
+            min: [-1.0, 0.0, -1.0],
+            max: [1.0, 5.0, 1.0],
+        }],
+    )?;
+    for _ in 0..3 {
+        rt.step();
+    }
+    rt.push_autosave()?;
+    let good = rt.world().bodies.position[1];
+    let before = rt.ring().len();
+
+    rt.world_mut().bodies.position[1] = Vec3::new(50.0, 50.0, 50.0);
+    match rt.push_autosave() {
+        Err(SaveIoError::WorldBroken(1)) => {}
+        other => return Err(format!("歪世界应拒写 WorldBroken(1)，实际 {other:?}").into()),
+    }
+    if rt.ring().len() != before {
+        return Err(format!("拒写却改了环份数：{} → {}", before, rt.ring().len()).into());
+    }
+
+    let report = rt.restore_newest_healthy()?;
+    if report.skipped != 0 || (rt.world().bodies.position[1].x - good.x).abs() > 1e-6 {
+        return Err("拒写之后旧的好档读不回来了".into());
     }
     Ok(())
 }

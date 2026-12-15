@@ -564,10 +564,11 @@ fn load_newest_skips_world_broken_generation() -> TestResult {
     let good = rt.world().bodies.position[1];
     let healthy = rt.save_to(&store)?;
 
+    // 正常写档拒写歪档；造“世界歪”的现场走低层编码 + commit。
     rt.world_mut().bodies.position[1] = Vec3::new(50.0, 50.0, 50.0);
-    let bad_one = rt.save_to(&store)?;
+    let bad_one = store.commit(&rt.encode_save()?)?;
     rt.world_mut().bodies.position[1] = Vec3::new(60.0, 60.0, 60.0);
-    let bad_two = rt.save_to(&store)?;
+    let bad_two = store.commit(&rt.encode_save()?)?;
     if bad_two <= bad_one || bad_one <= healthy {
         return Err("代次没有按提交顺序递增".into());
     }
@@ -617,7 +618,7 @@ fn load_from_rejects_world_broken_and_keeps_world() -> TestResult {
     }
     let _healthy = rt.save_to(&store)?;
     rt.world_mut().bodies.position[1] = Vec3::new(50.0, 50.0, 50.0);
-    let broken_gen = rt.save_to(&store)?;
+    let broken_gen = store.commit(&rt.encode_save()?)?;
 
     let tick = rt.world().tick;
     let pos = rt.world().bodies.position[1];
@@ -638,6 +639,35 @@ fn load_from_rejects_world_broken_and_keeps_world() -> TestResult {
     }
     if store.entries()?.len() != 2 || bad_files(&dir) != 0 {
         return Err("世界歪档被挪出了正式槽位".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 当前节点世界不成立时，`save_to` 拒写：不落盘、不占代次。
+#[test]
+fn save_to_refuses_broken_world() -> TestResult {
+    let dir = scratch("write-guard");
+    let store = SaveDir::open(&dir, 3)?;
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(long_story()?);
+    rt.guard_beat(
+        BeatId(0),
+        [WorldReq::InBox {
+            body: SimId(1),
+            min: [-1.0, 0.0, -1.0],
+            max: [1.0, 5.0, 1.0],
+        }],
+    )?;
+    rt.step();
+    rt.world_mut().bodies.position[1] = Vec3::new(50.0, 50.0, 50.0);
+
+    match rt.save_to(&store) {
+        Err(FileError::Save(SaveIoError::WorldBroken(1))) => {}
+        other => return Err(format!("歪世界应拒写 WorldBroken(1)，实得 {other:?}").into()),
+    }
+    if !store.entries()?.is_empty() {
+        return Err("拒写仍落了盘".into());
     }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

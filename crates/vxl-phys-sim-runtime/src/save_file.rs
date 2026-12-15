@@ -371,6 +371,10 @@ impl From<crate::SaveIoError> for FileError {
 impl crate::Runtime {
     /// 把当前状态提交到目录（原子写），返回代次。没接叙事层时拒绝且不落盘。
     ///
+    /// **歪世界不写档**：当前节点的世界不变量不成立 ⇒ `WorldBroken(n)`，不落盘。
+    /// 写一份注定被读档门跳过的档会占掉槽位、挤掉好档。诊断要原始字节请用
+    /// `encode_save`（它不做这道检查）。
+    ///
     /// **存档也是一条冷接触边界**：提交成功后清空 warm-start 表。这样“存了继续跑”
     /// 与“读档后继续跑”从同一个冷态起步 —— 逐位比较才能相等（`tests/replay_determinism.rs`
     /// 的 `save_then_continue_matches_load_then_continue`）。代价是存档那一帧少一次 warm 命中。
@@ -380,6 +384,7 @@ impl crate::Runtime {
 
     /// 同 [`Self::save_to`]，但显式指定带几份回滚历史（大世界可以调小省磁盘）。
     pub fn save_to_with(&mut self, dir: &SaveDir, depth: usize) -> Result<u64, FileError> {
+        crate::world_gate::require_world_sound(self).map_err(FileError::Save)?;
         let bytes = self.encode_save_with(depth)?;
         let gen = dir.commit(&bytes)?;
         self.world_mut().invalidate_warm_start();
