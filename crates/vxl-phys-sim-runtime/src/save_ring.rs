@@ -113,6 +113,8 @@ pub struct Autosave {
     /// `Some(千分比)` = 自适应；`None` = 固定节拍。
     budget: Option<u16>,
     last_cost: Option<Duration>,
+    /// 首次写档最早发生在这一世界帧；默认 0（立即）。
+    first_tick: u64,
 }
 
 /// 自适应的上限：600 帧（60Hz 下 10 秒）。再慢也不让崩溃丢掉十秒以上。
@@ -126,11 +128,13 @@ impl Autosave {
             last: None,
             budget: None,
             last_cost: None,
+            first_tick: 0,
         }
     }
 
     /// 自适应节拍：`per_mille` 是允许自动存档占用的每帧预算千分比
-    /// （`50` = 5%，夹在 `1..=1000`）。首帧立即写，之后按实测耗时调间隔。
+    /// （`50` = 5%，夹在 `1..=1000`）。默认首帧立即写，之后按实测耗时调间隔；
+    /// 大世界用 [`Self::defer_first`] 把首次写档挪到加载之后。
     pub const fn adaptive(per_mille: u16) -> Self {
         Self {
             every: 1,
@@ -143,7 +147,18 @@ impl Autosave {
                 per_mille
             }),
             last_cost: None,
+            first_tick: 0,
         }
+    }
+
+    /// 把首次写档推迟到第 `tick` 帧（世界帧号，不是“再等几帧”）。
+    ///
+    /// 首次写档是一次完整编码 + 落盘，**没法摊到多帧**；十万体约 25ms。
+    /// 大世界应把它放在加载界面结束之后，而不是第 1 帧。
+    /// 推迟期间 `due()` 恒假；到点后按正常节拍照写。
+    pub const fn defer_first(mut self, tick: u64) -> Self {
+        self.first_tick = tick;
+        self
     }
 
     /// 当前间隔（世界帧）。自适应模式下会随写档耗时变化。
@@ -181,8 +196,11 @@ impl Autosave {
         self.last
     }
 
-    /// 现在是否到期（从未写过则立即到期）。
+    /// 现在是否到期（首次写档的推迟未到点则恒假）。
     pub fn due(&self, tick: u64) -> bool {
+        if tick < self.first_tick {
+            return false;
+        }
         match self.last {
             None => true,
             Some(at) => tick >= at.saturating_add(self.every),
@@ -298,6 +316,15 @@ mod tests {
         assert_eq!(fit_every(Duration::from_secs(60), 0.02, 50), 600);
         assert_eq!(fit_every(Duration::from_millis(25), 0.0, 50), 1);
         assert_eq!(fit_every(Duration::from_millis(25), f32::NAN, 50), 1);
+    }
+
+    #[test]
+    fn defer_first_gates_due_until_the_tick() {
+        let auto = Autosave::new(1).defer_first(5);
+        assert!(!auto.due(0));
+        assert!(!auto.due(4));
+        assert!(auto.due(5));
+        assert!(auto.due(6));
     }
 
     #[test]

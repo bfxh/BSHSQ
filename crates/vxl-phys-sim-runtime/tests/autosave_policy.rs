@@ -93,6 +93,34 @@ fn writes_every_n_frames() -> TestResult {
     Ok(())
 }
 
+/// 大世界把首次写档放到加载之后：推迟期内一份都不写，到点才写第一份。
+#[test]
+fn defer_first_holds_the_initial_write_until_after_loading() -> TestResult {
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    let mut auto = Autosave::adaptive(50).defer_first(3);
+
+    for _ in 0..3 {
+        if auto.tick(&mut rt)?.is_some() {
+            return Err("推迟期内不该写档".into());
+        }
+        rt.step();
+    }
+    if auto.tick(&mut rt)? != Some(3) {
+        return Err("到点后首帧应立即写一份".into());
+    }
+    if auto.last() != Some(3) || rt.ring().len() != 1 {
+        return Err(format!(
+            "首份写档记账不对：last={:?} len={}",
+            auto.last(),
+            rt.ring().len()
+        )
+        .into());
+    }
+    Ok(())
+}
+
 #[test]
 fn broken_world_skips_and_retries_within_the_same_frame() -> TestResult {
     let mut rt = Runtime::new(scene()?)?;
