@@ -35,13 +35,16 @@ pub struct BvhBroadPhase {
     /// 查询未变 ⇒ 两体 fat 盒若在末态相交则在上次查询时已相交——候选必然
     /// 已入表（逃出缓存盒或树代理被重插时失效重查；配对双侧发射 + 去重）。
     pub(crate) cache_fat: Vec<Aabb>,
+    /// 查询缓存代际：睡眠翻转只递增此代际（O(1)），不再整表 `fill` 失效；
+    /// 每体缓存有效性 = `cache_stamp[i] == cache_epoch`。
+    pub(crate) cache_epoch: u32,
+    pub(crate) cache_stamp: Vec<u32>,
     pub(crate) cand_off: Vec<u32>,
     pub(crate) cand_len: Vec<u32>,
     pub(crate) cand_arena: Vec<u32>,
-    /// 上一帧「参与查询」位（动态且清醒）——睡眠状态翻转检测用（见 `compute_pairs`
-    /// 的不变式注：翻转帧必须全缓存失效，否则睡眠侧不查询 + 清醒侧缓存陈旧
-    /// 会漏掉新接近对；不变式测试 `bvh_pairs_match_brute_force_across_frames` 守门）。
-    pub(crate) prev_awake: Vec<bool>,
+    /// 上一帧「参与查询」有序索引（动态/运动学且清醒）——睡眠状态翻转检测用。
+    /// 与 `awake` 布尔位全表扫描等价，但只花 O(活跃体数)。
+    pub(crate) prev_active: Vec<u32>,
     /// 诊断：上一帧各子阶段耗时（µs）：(AABB, 树更新/重建, 查询, 排序)。
     pub last_breakdown_us: (u64, u64, u64, u64),
     /// 诊断：上一帧候选总数（查询返回的候选条目数之和）——候选粒度/b 因子审计。
@@ -81,10 +84,12 @@ impl BvhBroadPhase {
             aabbs: Vec::new(),
             pairs: Vec::new(),
             cache_fat: Vec::new(),
+            cache_epoch: 1,
+            cache_stamp: Vec::new(),
             cand_off: Vec::new(),
             cand_len: Vec::new(),
             cand_arena: Vec::new(),
-            prev_awake: Vec::new(),
+            prev_active: Vec::new(),
             last_breakdown_us: (0, 0, 0, 0),
             last_cand_total: 0,
             last_cand_split: (0, 0, 0, 0),
@@ -137,20 +142,17 @@ impl BvhBroadPhase {
     ///      完备性再证：两体 fat 盒均冻结且不相交时，精确盒（⊆ fat）不可能
     ///      新相交——故「翻转帧」是唯一漏洞，翻转帧全体重查即封闭。
     ///      确定性：只读 awake 位（纯状态），与线程数无关。
-    fn detect_sleep_flip(&mut self, bodies: &BodySet) -> bool {
-        let n = bodies.len();
-        self.prev_awake.resize(n, true);
-        let mut flip = false;
-        for i in 0..n {
-            let participates = bodies.is_dynamic_or_kinematic(i) && bodies.awake[i];
-            if self.prev_awake[i] != participates {
-                self.prev_awake[i] = participates;
-                flip = true;
-            }
-        }
+    fn detect_sleep_flip(&mut self, active: &[u32]) -> bool {
+        let flip = self.prev_active.as_slice() != active;
         if flip {
-            for f in self.cache_fat.iter_mut() {
-                *f = Aabb::EMPTY;
+            self.prev_active.clear();
+            self.prev_active.extend_from_slice(active);
+            // 代际失效 O(1)：不整表写 10 万条 cache_fat（实测翻转帧 ~0.5ms）。
+            self.cache_epoch = self.cache_epoch.wrapping_add(1);
+            if self.cache_epoch == 0 {
+                self.cache_fat.fill(Aabb::EMPTY);
+                self.cache_stamp.fill(0);
+                self.cache_epoch = 1;
             }
         }
         flip
@@ -165,7 +167,6 @@ impl BvhBroadPhase {
         hf_bounds: &[Aabb],
         provider_bounds: &[Aabb],
         threads: usize,
-        full: bool,
     ) {
         let aabbs = &mut self.aabbs;
         let skin = self.skin;
@@ -178,10 +179,6 @@ impl BvhBroadPhase {
             |start, _len, slot| {
                 for (k, s) in slot.iter_mut().enumerate() {
                     let i = start + k;
-                    if !full && (!bodies_ref.is_dynamic_or_kinematic(i) || !bodies_ref.awake[i]) {
-                        // 纯静态体（或睡眠动体）：位置未变，沿用上帧 AABB —— ⚠️ 运动学体不在此列。
-                        continue;
-                    }
                     *s = shape_aabb(
                         &bodies_ref.shape[i],
                         bodies_ref.position[i],
@@ -195,34 +192,79 @@ impl BvhBroadPhase {
         );
     }
 
+    /// 0b) 增量 AABB：只重算活跃体（静态/睡眠体的 AABB 位置未变，沿用旧值）。
+    fn update_aabbs_active(
+        &mut self,
+        bodies: &BodySet,
+        hf_bounds: &[Aabb],
+        provider_bounds: &[Aabb],
+        active: &[u32],
+    ) {
+        let aabbs = &mut self.aabbs;
+        let skin = self.skin;
+        for &ii in active {
+            let i = ii as usize;
+            if i >= aabbs.len() || !bodies.is_dynamic_or_kinematic(i) || !bodies.awake[i] {
+                continue;
+            }
+            aabbs[i] = shape_aabb(
+                &bodies.shape[i],
+                bodies.position[i],
+                bodies.rot(i),
+                skin,
+                hf_bounds,
+                provider_bounds,
+            );
+        }
+    }
+
     /// 1) 代理更新（需要重建：中位分裂全量重建；否则增量只动清醒体）。
     ///    面积启发式对结构化插入序（网格行优先）会链化，
     ///    阈值 = 3·log2(n) + 16（确定性纯函数，不依赖时序）。
     ///    树变异按体索引升序串行（结构操作不可并行）。
-    fn update_proxies(&mut self, bodies: &BodySet, n: usize, rebuild_due: bool) {
+    fn update_proxies(&mut self, bodies: &BodySet, n: usize, rebuild_due: bool, active: &[u32]) {
         if n >= 32 && (self.leaves.is_empty() || rebuild_due) {
             let items: Vec<(u32, Aabb)> = (0..n).map(|i| (i as u32, self.aabbs[i])).collect();
             self.leaves = self.tree.rebuild(&items);
             // 全量重建：所有缓存失效（代理盒全部重设）。
             self.cache_fat.clear();
             self.cache_fat.resize(n, Aabb::EMPTY);
-        } else {
+            return;
+        }
+        if self.leaves.len() != n {
+            // 首次插入 / 新体加入：沿用按索引升序的逐体分派（含补插新叶）。
             for i in 0..n {
                 if (i as u32) >= self.leaves.len() as u32 {
                     self.leaves.push(self.tree.insert(i as u32, self.aabbs[i]));
                     self.cache_fat.resize(n, Aabb::EMPTY);
                 } else if bodies.is_dynamic_or_kinematic(i) && bodies.awake[i] {
-                    // M1：速度自适应边距——快速体在其 fat 盒内连续多帧零结构操作。
                     let fat = self.fat_box_for(&self.aabbs[i], bodies.linvel[i]);
                     let (nl, changed) =
                         self.tree
                             .move_proxy_scaled(self.leaves[i], self.aabbs[i], fat);
                     if changed {
-                        // 代理盒变化（就地生长或重插）→ 查询缓存失效（T2）。
                         self.leaves[i] = nl;
                         self.cache_fat[i] = Aabb::EMPTY;
                     }
                 }
+            }
+            return;
+        }
+        // 稳态：只有活跃体的代理需要更新；睡眠/静态代理保持树内原位。
+        for &ii in active {
+            let i = ii as usize;
+            if i >= n || !bodies.is_dynamic_or_kinematic(i) || !bodies.awake[i] {
+                continue;
+            }
+            // M1：速度自适应边距——快速体在其 fat 盒内连续多帧零结构操作。
+            let fat = self.fat_box_for(&self.aabbs[i], bodies.linvel[i]);
+            let (nl, changed) = self
+                .tree
+                .move_proxy_scaled(self.leaves[i], self.aabbs[i], fat);
+            if changed {
+                // 代理盒变化（就地生长或重插）→ 查询缓存失效（T2）。
+                self.leaves[i] = nl;
+                self.cache_fat[i] = Aabb::EMPTY;
             }
         }
     }
@@ -269,7 +311,9 @@ impl BvhBroadPhase {
                         for &i in &dyns_ref[start..end] {
                             let iu = i as usize;
                             let exact = this.aabbs[iu];
-                            if this.cache_fat[iu].contains(&exact) {
+                            if this.cache_stamp[iu] == this.cache_epoch
+                                && this.cache_fat[iu].contains(&exact)
+                            {
                                 // 未逃出缓存盒：候选复用（上拍的候选表继续用）——只计数。
                                 reused.0 += 1;
                                 reused.1 += this.cand_len[iu] as usize;
@@ -299,6 +343,7 @@ impl BvhBroadPhase {
                 self.cand_off[iu] = arena_base + off;
                 self.cand_len[iu] = len;
                 self.cache_fat[iu] = fat;
+                self.cache_stamp[iu] = self.cache_epoch;
                 cand_total += len as usize;
             }
         }
@@ -418,88 +463,24 @@ impl BroadPhase for BvhBroadPhase {
         provider_bounds: &[Aabb],
         jobs: &dyn JobSystem,
     ) -> &[(u32, u32)] {
-        // 计时走跨目标探针（wasm32 无时钟；原生不变）。
-        let t_aabb = vxl_phys_core::probe::start();
-        self.pairs.clear();
-        let n = bodies.len();
-        // 注：绝不 clear——AABB 数组跨帧保留（睡眠/静态体沿用上帧值，
-        // 增量分支只重算清醒动体；clear 会把它们清成零 AABB）。
-        if self.aabbs.len() > n {
-            self.aabbs.truncate(n);
-        }
-        self.aabbs.resize(
-            n,
-            Aabb {
-                min: Vec3::ZERO,
-                max: Vec3::ZERO,
-            },
-        );
-        let threads = jobs.threads();
-        // 0.5) 睡眠状态翻转检测（理由与完备性再证见私有方法的文档）：翻转帧全缓存失效。
-        let flip_frame = self.detect_sleep_flip(bodies);
-        // 全量 AABB 分支与「是否重建树」**解耦**（T2）：AABB 本就增量维护——
-        // 仅首次（叶子未建）/ 体数变化（新体）需要全量重算（否则静态体 /
-        // 睡眠体会带着零 AABB 进树）；纯「树链化超限」的重建 tick 复用现有
-        // AABB（旧实现让重建 tick 白付一次 20 万体全量 AABB ≈16ms）。
-        // 非全量分支 = 增量：只处理「清醒动体」（睡眠体与静态体位置不变，
-        // AABB 与树内代理均无需更新——稳态零树操作，M1 规模档的成败手）。
-        let leaves_missing = self.leaves.len() != n;
-        let rebuild_due = !leaves_missing && n >= 32 && {
-            let limit = 3.0 * (n as f32).log2() + 16.0;
-            self.tree.root_height() as f32 > limit
-        };
-        let full = leaves_missing;
-        // 0) AABB 计算：纯函数按下标写槽位（§6 并行契约）。分块并行且
-        //    spawn 数受控（for_each_chunk_mut：≤ threads−1，禁止线程爆炸）。
-        //    门槛 32768：单体内 AABB ≈ 30ns，低于此并行开销（≈0.6ms 启动）不划算（⚠️ 与窄相的 2048 不是同一个量）。
-        self.update_aabbs(bodies, hf_bounds, provider_bounds, threads, full);
-        let d_aabb = vxl_phys_core::probe::us(t_aabb);
-        let t_tree = vxl_phys_core::probe::start();
-        // 1) 代理更新（需要重建：中位分裂全量重建；否则增量只动清醒体）。
-        //    面积启发式对结构化插入序（网格行优先）会链化，
-        //    阈值 = 3·log2(n) + 16（确定性纯函数，不依赖时序）。
-        //    树变异按体索引升序串行（结构操作不可并行）。
-        self.update_proxies(bodies, n, rebuild_due);
-        let d_tree = vxl_phys_core::probe::us(t_tree);
-        let t_query = vxl_phys_core::probe::start();
-        // 2) 清醒动体查询（dyn-dyn 双侧发射由最终排序去重收敛；dyn-static 由
-        //    动体侧发起）。睡眠体不查询：沉睡体不产生新接触；被唤醒/被撞由对方（清醒体）的
-        //    查询反向命中（睡眠叶仍在树内）。**运动学体在这张表里**（它是"会动的那一半"）：
-        //    平台移动时由它发起查询，睡在它上面的载荷才会被反向命中（否则"平台穿过睡堆"）。
-        //    查询缓存（T2）仅对逃出缓存 fat 盒的体重走树（见 `cache_fat` 注）；随后并行只读消费。
-        let dyns: Vec<u32> = (0..n as u32)
+        let dyns: Vec<u32> = (0..bodies.len() as u32)
             .filter(|&i| {
                 let i = i as usize;
                 bodies.is_dynamic_or_kinematic(i) && bodies.awake[i]
             })
             .collect();
-        self.cache_fat.resize(n, Aabb::EMPTY);
-        self.cand_off.resize(n, 0);
-        self.cand_len.resize(n, 0);
-        // 分块并行重查（只读树；每块本地 arena + 条目表），随后串行合并。
-        let t_refresh = vxl_phys_core::probe::start();
-        self.refresh_candidates(bodies, threads, &dyns, flip_frame);
-        let d_refresh = vxl_phys_core::probe::us(t_refresh);
-        let t_filter = vxl_phys_core::probe::start();
-        self.collect_pairs(bodies, threads, &dyns);
-        let d_filter = vxl_phys_core::probe::us(t_filter);
-        // 两段拆分（见 `last_query_split_us` 注）：**跨子步累加**，由 harness 每 tick 调
-        // `reset_query_split()` 清零（与 `PhaseTimings` 同款"每子步 +=、每 tick 清"口径 ⇒ 可整 tick 对账）。
-        self.last_query_split_us.0 += d_refresh;
-        self.last_query_split_us.1 += d_filter;
-        self.compact_arena(&dyns);
-        let d_query = vxl_phys_core::probe::us(t_query);
-        let t_sort = vxl_phys_core::probe::start();
-        self.pairs.sort_unstable();
-        self.pairs.dedup();
-        self.last_breakdown_us = (d_aabb, d_tree, d_query, vxl_phys_core::probe::us(t_sort));
-        let d_sort = self.last_breakdown_us.3;
-        // 整 tick 累加版（每子步 +=、每 tick 由 harness 调 `reset_breakdown_tick` 清零）。
-        self.tick_breakdown_us.0 += d_aabb;
-        self.tick_breakdown_us.1 += d_tree;
-        self.tick_breakdown_us.2 += d_query;
-        self.tick_breakdown_us.3 += d_sort;
-        &self.pairs
+        self.compute_pairs_with_active(bodies, hf_bounds, provider_bounds, &dyns, jobs)
+    }
+
+    fn compute_pairs_active(
+        &mut self,
+        bodies: &BodySet,
+        hf_bounds: &[Aabb],
+        provider_bounds: &[Aabb],
+        active: &[u32],
+        jobs: &dyn JobSystem,
+    ) -> &[(u32, u32)] {
+        self.compute_pairs_with_active(bodies, hf_bounds, provider_bounds, active, jobs)
     }
 
     fn query_aabb(&mut self, aabb: &Aabb, out: &mut Vec<u32>) {
@@ -551,5 +532,100 @@ impl BroadPhase for BvhBroadPhase {
 
     fn escape_split(&self) -> (usize, usize) {
         self.last_escape_split
+    }
+}
+
+impl BvhBroadPhase {
+    /// 宽相核心：调用方给出精确的活跃体有序索引（动态/运动学且清醒），
+    /// 所有增量阶段只碰这些体，睡眠/静态体沿用树内代理与 AABB。
+    fn compute_pairs_with_active(
+        &mut self,
+        bodies: &BodySet,
+        hf_bounds: &[Aabb],
+        provider_bounds: &[Aabb],
+        dyns: &[u32],
+        jobs: &dyn JobSystem,
+    ) -> &[(u32, u32)] {
+        // 计时走跨目标探针（wasm32 无时钟；原生不变）。
+        let t_aabb = vxl_phys_core::probe::start();
+        self.pairs.clear();
+        let n = bodies.len();
+        // 注：绝不 clear——AABB 数组跨帧保留（睡眠/静态体沿用上帧值，
+        // 增量分支只重算清醒动体；clear 会把它们清成零 AABB）。
+        if self.aabbs.len() > n {
+            self.aabbs.truncate(n);
+        }
+        self.aabbs.resize(
+            n,
+            Aabb {
+                min: Vec3::ZERO,
+                max: Vec3::ZERO,
+            },
+        );
+        let threads = jobs.threads();
+        // 0.5) 睡眠状态翻转检测（理由与完备性再证见私有方法的文档）：翻转帧全缓存失效。
+        let flip_frame = self.detect_sleep_flip(dyns);
+        // 全量 AABB 分支与「是否重建树」**解耦**（T2）：AABB 本就增量维护——
+        // 仅首次（叶子未建）/ 体数变化（新体）需要全量重算（否则静态体 /
+        // 睡眠体会带着零 AABB 进树）；纯「树链化超限」的重建 tick 复用现有
+        // AABB（旧实现让重建 tick 白付一次 20 万体全量 AABB ≈16ms）。
+        // 非全量分支 = 增量：只处理「清醒动体」（睡眠体与静态体位置不变，
+        // AABB 与树内代理均无需更新——稳态零树操作，M1 规模档的成败手）。
+        let leaves_missing = self.leaves.len() != n;
+        let rebuild_due = !leaves_missing && n >= 32 && {
+            let limit = 3.0 * (n as f32).log2() + 16.0;
+            self.tree.root_height() as f32 > limit
+        };
+        let full = leaves_missing;
+        // 0) AABB 计算：纯函数按下标写槽位（§6 并行契约）。分块并行且
+        //    spawn 数受控（for_each_chunk_mut：≤ threads−1，禁止线程爆炸）。
+        //    门槛 32768：单体内 AABB ≈ 30ns，低于此并行开销（≈0.6ms 启动）不划算（⚠️ 与窄相的 2048 不是同一个量）。
+        if full {
+            self.update_aabbs(bodies, hf_bounds, provider_bounds, threads);
+        } else {
+            self.update_aabbs_active(bodies, hf_bounds, provider_bounds, dyns);
+        }
+        let d_aabb = vxl_phys_core::probe::us(t_aabb);
+        let t_tree = vxl_phys_core::probe::start();
+        // 1) 代理更新（需要重建：中位分裂全量重建；否则增量只动清醒体）。
+        //    面积启发式对结构化插入序（网格行优先）会链化，
+        //    阈值 = 3·log2(n) + 16（确定性纯函数，不依赖时序）。
+        //    树变异按体索引升序串行（结构操作不可并行）。
+        self.update_proxies(bodies, n, rebuild_due, dyns);
+        let d_tree = vxl_phys_core::probe::us(t_tree);
+        let t_query = vxl_phys_core::probe::start();
+        // 2) 清醒动体查询（dyn-dyn 双侧发射由最终排序去重收敛；dyn-static 由
+        //    动体侧发起）。睡眠体不查询：沉睡体不产生新接触；被唤醒/被撞由对方（清醒体）的
+        //    查询反向命中（睡眠叶仍在树内）。**运动学体在这张表里**（它是"会动的那一半"）：
+        //    平台移动时由它发起查询，睡在它上面的载荷才会被反向命中（否则"平台穿过睡堆"）。
+        //    查询缓存（T2）仅对逃出缓存 fat 盒的体重走树（见 `cache_fat` 注）；随后并行只读消费。
+        self.cache_fat.resize(n, Aabb::EMPTY);
+        self.cache_stamp.resize(n, 0);
+        self.cand_off.resize(n, 0);
+        self.cand_len.resize(n, 0);
+        // 分块并行重查（只读树；每块本地 arena + 条目表），随后串行合并。
+        let t_refresh = vxl_phys_core::probe::start();
+        self.refresh_candidates(bodies, threads, dyns, flip_frame);
+        let d_refresh = vxl_phys_core::probe::us(t_refresh);
+        let t_filter = vxl_phys_core::probe::start();
+        self.collect_pairs(bodies, threads, dyns);
+        let d_filter = vxl_phys_core::probe::us(t_filter);
+        // 两段拆分（见 `last_query_split_us` 注）：**跨子步累加**，由 harness 每 tick 调
+        // `reset_query_split()` 清零（与 `PhaseTimings` 同款"每子步 +=、每 tick 清"口径 ⇒ 可整 tick 对账）。
+        self.last_query_split_us.0 += d_refresh;
+        self.last_query_split_us.1 += d_filter;
+        self.compact_arena(dyns);
+        let d_query = vxl_phys_core::probe::us(t_query);
+        let t_sort = vxl_phys_core::probe::start();
+        self.pairs.sort_unstable();
+        self.pairs.dedup();
+        self.last_breakdown_us = (d_aabb, d_tree, d_query, vxl_phys_core::probe::us(t_sort));
+        let d_sort = self.last_breakdown_us.3;
+        // 整 tick 累加版（每子步 +=、每 tick 由 harness 调 `reset_breakdown_tick` 清零）。
+        self.tick_breakdown_us.0 += d_aabb;
+        self.tick_breakdown_us.1 += d_tree;
+        self.tick_breakdown_us.2 += d_query;
+        self.tick_breakdown_us.3 += d_sort;
+        &self.pairs
     }
 }

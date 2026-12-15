@@ -297,10 +297,19 @@ impl World {
     pub(crate) fn substep(&mut self, dt: f32, first: bool, reuse_manifolds: bool) {
         // 0) 运行期 NaN 隔离（审计 F-08 第 3 点）：本子步任何相位之前先把脏体冻结/有限化。
         nan_guard::guard(self);
+        // 起始活跃体索引（升序）：字段、速度积分、宽相的增量路径只遍历清醒的动态/运动学体，
+        // 避免每子步对 99% 睡眠体做多趟全表扫描。求解/休眠后会重建一份用于位置积分与 CCD。
+        let mut active = std::mem::take(&mut self.arenas.active);
+        active.clear();
+        for i in 0..self.bodies.len() {
+            if self.bodies.is_dynamic_or_kinematic(i) && self.bodies.awake[i] {
+                active.push(i as u32);
+            }
+        }
         // 1) 力场（重力在 World::new 注入注册表）+ 介质耦合（喷溅场作介质）。
         // 计时走跨目标探针：wasm32-unknown-unknown 无时钟（`Instant::now()` 会 panic），该目标下退化为 0。
         let t0 = vxl_phys_core::probe::start();
-        self.fields.apply(&mut self.bodies);
+        self.fields.apply_active(&mut self.bodies, &active);
         self.medium_pass(dt);
         // 面元气动（T4）与"高斯粒子域"（②物理代理）：都只在显式开档时跑、同段位 = 逐子步。
         self.aero_pass(dt, self.sim_time());
@@ -309,7 +318,7 @@ impl World {
         self.fluid_reaction_pass();
         self.timings.fields_us += vxl_phys_core::probe::us(t0);
         // 2) 速度积分。
-        integrate_velocity_pass(self, dt);
+        integrate_velocity_pass(self, dt, &active);
         // 3) 宽相（先注入步长：速度自适应 fat 边距用）。
         //    **检测每步一次**（实验开关 `detect_once_per_tick` + 准静态判据）：
         //    非首子步且准静态时跳过宽相 + 窄相，复用本 tick 首子步的流形表。
@@ -324,10 +333,11 @@ impl World {
             // 与 `.to_vec()` 逐项相同（同一份 `compute_pairs` 输出）。
             let mut pairs = std::mem::take(&mut self.pairs);
             pairs.clear();
-            pairs.extend_from_slice(self.broad.compute_pairs(
+            pairs.extend_from_slice(self.broad.compute_pairs_active(
                 &self.bodies,
                 &self.hf_bounds,
                 &self.provider_bounds,
+                &active,
                 self.jobs.as_ref(),
             ));
             self.timings.broadphase_us += vxl_phys_core::probe::us(t0);
@@ -368,8 +378,7 @@ impl World {
         // 6) 位置积分。
         let t0 = vxl_phys_core::probe::start();
         // 活跃体索引（升序）：本子步所有求解/唤醒都已发生，后续位置积分、快进补转、
-        // CCD 只需遍历清醒的动态/运动学体；睡眠体状态不变。scratch 跨子步复用容量。
-        let mut active = std::mem::take(&mut self.arenas.active);
+        // CCD 只需遍历清醒的动态/运动学体；睡眠体状态不变。复写同一 scratch 缓冲。
         active.clear();
         for i in 0..self.bodies.len() {
             if self.bodies.is_dynamic_or_kinematic(i) && self.bodies.awake[i] {
@@ -408,11 +417,11 @@ fn stabilization_pass(w: &mut World, dt: f32) {
     }
 }
 
-fn integrate_velocity_pass(w: &mut World, dt: f32) {
+fn integrate_velocity_pass(w: &mut World, dt: f32, active: &[u32]) {
     let t0 = vxl_phys_core::probe::start();
     let maxl = w.config.max_linear_velocity;
     let maxa = w.config.max_angular_velocity;
-    Integrator::integrate_velocities(&mut w.bodies, Vec3::ZERO, dt, maxl, maxa);
+    Integrator::integrate_velocities_active(&mut w.bodies, active, Vec3::ZERO, dt, maxl, maxa);
     w.timings.integrate_vel_us += vxl_phys_core::probe::us(t0);
 }
 

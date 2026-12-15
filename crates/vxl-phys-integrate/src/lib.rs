@@ -51,6 +51,40 @@ impl Integrator {
         }
     }
 
+    /// 与 [`Self::integrate_velocities`] 逐位一致，但只对调用方给出的活跃体索引
+    /// （升序、动态/运动学且清醒）做积分；末段用整段 `fill` 清零力/力矩累加器，
+    /// 保持睡眠/静态体上挂着的残留外力仍被丢弃的语义。
+    pub fn integrate_velocities_active(
+        bodies: &mut BodySet,
+        active: &[u32],
+        gravity: Vec3,
+        dt: f32,
+        max_linear: f32,
+        max_angular: f32,
+    ) {
+        for &ii in active {
+            let i = ii as usize;
+            if i >= bodies.len() || !bodies.is_dynamic(i) || !bodies.awake[i] {
+                continue;
+            }
+            let accel = gravity + bodies.force[i] * bodies.inv_mass[i];
+            bodies.linvel[i] += accel * dt;
+            gyro::integrate_angular(bodies, i, dt);
+            let lv = bodies.linvel[i];
+            let sp = lv.length();
+            if sp > max_linear {
+                bodies.linvel[i] = lv * (max_linear / sp);
+            }
+            let wv = bodies.angvel(i);
+            let ws = wv.length();
+            if ws > max_angular {
+                bodies.set_angvel_raw(i, wv * (max_angular / ws));
+            }
+        }
+        bodies.force.fill(Vec3::ZERO);
+        bodies.torque.fill(Vec3::ZERO);
+    }
+
     /// 位置积分：x += v·dt；q = integrate_angular(q, ω, dt)。
     /// **运动学体同在这条路上**：它的 `v/ω` 是宿主输入（不受力、不被冲量改写），
     /// 位置按同一 `x += v·dt` 推进 —— 这就是"位移驱动"落地的那一半（`PLAN-kinematic` K1）。
@@ -161,5 +195,63 @@ mod tests {
         Integrator::integrate_velocities(&mut b, Vec3::new(0.0, -9.81, 0.0), 1.0 / 60.0, 1e6, 1e6);
         Integrator::integrate_positions(&mut b, 1.0 / 60.0);
         assert_eq!(b.position[0], Vec3::ZERO);
+    }
+
+    fn velocity_case() -> BodySet {
+        let mut b = BodySet::new();
+        b.push_static(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Quat::IDENTITY);
+        b.push_dynamic(
+            Shape::Box {
+                half: Vec3::new(0.5, 1.0, 0.25),
+            },
+            Vec3::new(0.0, 2.0, 0.0),
+            Quat::IDENTITY,
+            1.0,
+        );
+        b.push_dynamic(
+            Shape::Box {
+                half: Vec3::new(0.5, 1.0, 0.25),
+            },
+            Vec3::new(3.0, 2.0, 0.0),
+            Quat::IDENTITY,
+            1.0,
+        );
+        b.push_kinematic(
+            Shape::Box {
+                half: Vec3::splat(0.5),
+            },
+            Vec3::new(-3.0, 0.0, 0.0),
+            Quat::IDENTITY,
+        );
+        b.awake[2] = false;
+        for i in 0..b.len() {
+            b.force[i] = Vec3::new(1.0 + i as f32, -2.0, 0.5);
+            b.torque[i] = Vec3::new(0.25, 0.5 * i as f32, -0.75);
+        }
+        b.set_linvel(1, Vec3::new(0.5, -1.0, 2.0));
+        b.set_angvel(1, Vec3::new(0.1, 0.2, -0.3));
+        b.set_linvel(2, Vec3::new(9.0, 9.0, 9.0));
+        b.set_linvel(3, Vec3::new(-0.25, 0.0, 0.5));
+        b
+    }
+
+    #[test]
+    fn active_velocities_match_full_table() {
+        let mut a = velocity_case();
+        let mut b = velocity_case();
+        let active: Vec<u32> = (0..a.len())
+            .filter(|&i| a.is_dynamic_or_kinematic(i) && a.awake[i])
+            .map(|i| i as u32)
+            .collect();
+        let dt = 1.0 / 60.0;
+        let g = Vec3::new(0.0, -9.81, 0.0);
+        Integrator::integrate_velocities(&mut a, g, dt, 20.0, 30.0);
+        Integrator::integrate_velocities_active(&mut b, &active, g, dt, 20.0, 30.0);
+        for i in 0..a.len() {
+            assert_eq!(a.linvel[i], b.linvel[i], "linvel[{i}]");
+            assert_eq!(a.angvel(i), b.angvel(i), "angvel[{i}]");
+            assert_eq!(a.force[i], b.force[i], "force[{i}]");
+            assert_eq!(a.torque[i], b.torque[i], "torque[{i}]");
+        }
     }
 }

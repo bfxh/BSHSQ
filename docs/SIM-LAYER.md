@@ -250,6 +250,21 @@ cargo run --release -p vxl-phys-sim-runtime --example sim_bench -- \
   其中 `integrate_pos` 0.46 → 0.10 ms、`ccd` 0.31 → ≈0、`solve` 1.58 → 1.14 ms。
   全睡早退与全醒路径语义不变（活跃体索引只含动态/运动学且清醒的体，升序 = 旧遍历序）。
 
+**活跃索引继续前移（2026-12-16）**：同一个升序活跃索引现在从子步开头就开始构建，并贯通
+力场、速度积分、宽相；位置积分前再按求解后的唤醒状态重填一份（两份都升序，逐位语义不变）：
+
+- **力场**：`ForceField::apply_active`（内置重力/风/吸引场覆写；旧自定义场默认退回 `apply`）只
+  遍历活跃动态体；`sim_bench` `fields` **0.21 → 0.001 ms**；
+- **速度积分**：`Integrator::integrate_velocities_active` 只对活跃动态体积分，末段用整段
+  `fill` 清零 force/torque（睡眠/静态体残留外力仍被丢弃，结果与旧函数逐位一致）；
+  `integrate_vel` **0.26 → 0.11 ms**；
+- **宽相**：`BroadPhase::compute_pairs_active` 直吃活跃索引，`BvhBroadPhase` 的翻转检测改为
+  有序活跃索引比对，AABB/代理更新只走活跃体；睡眠翻转用每体 `cache_stamp` 代际失效，
+  不再整表 `fill` 10 万条 `cache_fat`；`broadphase` **0.82 → 0.23 ms**。
+  实测 100k 1% 活跃：`step_p50` **3.49 → 2.05 ms**，分相段和 **2.77 → 1.57 ms**。
+  回归门：`bvh_pairs_match_brute_force_across_frames` / `empty_active_path_matches_full_and_wakes_correctly`
+  / `active_velocities_match_full_table` / `active_fields_match_full_on_awake_and_skip_inactive`。
+
 恒活跃场景（任何一帧都有体在动）在第一块就短路，代价是几次判空，不进误差。
 回归门 `tests/idle_early_exit.rs`：全睡帧零耗时 + 位置一根不动 + `tick` 照常推进；
 唤醒后下一帧立刻恢复；有运动学体 / 有气动域时不早退。

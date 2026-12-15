@@ -256,9 +256,9 @@
    "max_type_members": 31
   },
   "crates/vxl-phys-broad/src/bvh_phase.rs": {
-   "file_lines": 556,
+   "file_lines": 632,
    "max_fn_lines": 90,
-   "max_type_members": 18
+   "max_type_members": 20
   },
   "crates/vxl-phys-broad/src/grid_phase.rs": {
    "file_lines": 201,
@@ -266,8 +266,8 @@
    "max_type_members": 7
   },
   "crates/vxl-phys-broad/src/lib.rs": {
-   "file_lines": 277,
-   "max_fn_lines": 66,
+   "file_lines": 335,
+   "max_fn_lines": 77,
    "max_type_members": 0
   },
   "crates/vxl-phys-broad/src/shape.rs": {
@@ -276,9 +276,9 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-broad/src/trait_phase.rs": {
-   "file_lines": 95,
-   "max_fn_lines": 11,
-   "max_type_members": 14
+   "file_lines": 110,
+   "max_fn_lines": 22,
+   "max_type_members": 15
   },
   "crates/vxl-phys-broad/src/wide.rs": {
    "file_lines": 326,
@@ -491,9 +491,9 @@
    "max_type_members": 2
   },
   "crates/vxl-phys-field/src/lib.rs": {
-   "file_lines": 95,
-   "max_fn_lines": 10,
-   "max_type_members": 3
+   "file_lines": 205,
+   "max_fn_lines": 31,
+   "max_type_members": 4
   },
   "crates/vxl-phys-fluid/examples/sph_scale.rs": {
    "file_lines": 80,
@@ -1116,9 +1116,9 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-integrate/src/lib.rs": {
-   "file_lines": 166,
+   "file_lines": 258,
    "max_fn_lines": 38,
-   "max_type_members": 3
+   "max_type_members": 4
   },
   "crates/vxl-phys-marine/src/lib.rs": {
    "file_lines": 33,
@@ -2541,8 +2541,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_step.rs": {
-   "file_lines": 432,
-   "max_fn_lines": 98,
+   "file_lines": 441,
+   "max_fn_lines": 107,
    "max_type_members": 6
   },
   "crates/vxl-phys/src/world_step/added_mass.rs": {
@@ -3505,15 +3505,15 @@
   },
   "crates/vxl-phys-broad::BroadPhase": {
    "fields": 0,
-   "methods": 14
+   "methods": 15
   },
   "crates/vxl-phys-broad::Bvh8": {
    "fields": 5,
    "methods": 31
   },
   "crates/vxl-phys-broad::BvhBroadPhase": {
-   "fields": 18,
-   "methods": 12
+   "fields": 20,
+   "methods": 14
   },
   "crates/vxl-phys-broad::BvhNode": {
    "fields": 0,
@@ -3701,11 +3701,11 @@
   },
   "crates/vxl-phys-field::FieldRegistry": {
    "fields": 1,
-   "methods": 3
+   "methods": 4
   },
   "crates/vxl-phys-field::ForceField": {
    "fields": 0,
-   "methods": 1
+   "methods": 2
   },
   "crates/vxl-phys-field::GravityField": {
    "fields": 1,
@@ -4093,7 +4093,7 @@
   },
   "crates/vxl-phys-integrate::Integrator": {
    "fields": 0,
-   "methods": 6
+   "methods": 8
   },
   "crates/vxl-phys-marine::MarineConfig": {
    "fields": 6,

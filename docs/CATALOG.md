@@ -44,11 +44,11 @@
 
 | crate | 职责 | 关键类型/接口 | 依赖 | 状态 | 热路径 | 规模 |
 |---|---|---|---|---|---|---|
-| `vxl-phys-broad` | 宽相：二叉 AoS 增量 BVH（生产）+ 网格哈希（对照）+ 两个**未接线**宽树研究模块 | `BroadPhase::{compute_pairs, query_aabb, invalidate, cand_total}`、`DynamicBvh` | core | ✅ | 🔥 每 tick 全量 | 3.9k / 30 测 |
+| `vxl-phys-broad` | 宽相：二叉 AoS 增量 BVH（生产）+ 网格哈希（对照）+ 两个**未接线**宽树研究模块；活跃索引增量路径（睡眠代理留树、按活跃体更新/查询） | `BroadPhase::{compute_pairs, compute_pairs_active, query_aabb, invalidate, cand_total}`、`DynamicBvh` | core | ✅ | 🔥 每 tick 全量 | 3.9k / 32 测 |
 | `vxl-phys-narrow` | 窄相：盒 SAT + 裁剪流形 / 球解析 / 高度场特化 / **provider 通道** | `NarrowPhase::collide`、`Manifold`、`CollisionProvider` 实现（高度场） | core | ✅ | 🔥 每 tick 每对 | 2.5k / 22 测 |
 | `vxl-phys-solver` | 求解：顺序冲量 + 软接触 + 摩擦锥 + 并查集分岛 + 岛级休眠 + warm 槽位表 | `ImpulseSolver::solve`、`SolverParams` | core, narrow | ✅ | 🔥 每 tick × 迭代 | 1.3k / 1 测 |
-| `vxl-phys-integrate` | 半隐式欧拉 + 固定步/子步 | `Integrator::{integrate_velocities, integrate_positions}` | core | ✅ | 🔥 每 tick | 112 / 2 测 |
-| `vxl-phys-field` | 力场注册表（重力/风/爆炸/吸引/排斥/涡流） | `ForceField` trait、`FieldRegistry` | core | ✅ | 🌤 每 tick 一次 | 94 / 0 测 |
+| `vxl-phys-integrate` | 半隐式欧拉 + 固定步/子步；活跃体增量积分路径 | `Integrator::{integrate_velocities, integrate_velocities_active, integrate_positions, integrate_positions_active}` | core | ✅ | 🔥 每 tick | 140 / 9 测 |
+| `vxl-phys-field` | 力场注册表（重力/风/爆炸/吸引/排斥/涡流）；活跃体增量应用 | `ForceField` trait、`FieldRegistry` | core | ✅ | 🌤 每 tick 一次 | 150 / 1 测 |
 
 ### 互操作层（兼容轴的唯一通道）
 

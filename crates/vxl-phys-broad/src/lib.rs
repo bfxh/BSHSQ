@@ -162,6 +162,7 @@ mod tests {
             );
         }
         let mut bp = BvhBroadPhase::new(0.01);
+        let mut bp_active = BvhBroadPhase::new(0.01);
         for frame in 0..60u32 {
             // 确定性移动：奇数体快（触发逃逸/生长/重插），偶数体慢（缓存命中）；
             // 每 3 帧让 1/5 体入睡（清醒-睡眠 混合路径）。
@@ -176,7 +177,17 @@ mod tests {
                 b.position[i].y -= if i % 2 == 0 { 0.002 } else { 0.02 };
                 b.awake[i] = !(frame % 3 == 0 && i % 5 == 0);
             }
+            let active: Vec<u32> = (0..b.len() as u32)
+                .filter(|&i| {
+                    let i = i as usize;
+                    b.is_dynamic_or_kinematic(i) && b.awake[i]
+                })
+                .collect();
             let got = bp.compute_pairs(&b, &[], &[], &SerialJobSystem).to_vec();
+            let got_active = bp_active
+                .compute_pairs_active(&b, &[], &[], &active, &SerialJobSystem)
+                .to_vec();
+            assert_eq!(got_active, got, "active path diverged at frame {frame}");
             // 暴力参照：i<j 精确 AABB 重叠（与宽相同规则——**至少一侧为
             // 「动态且清醒」**：沉睡体不查询、静-静不产对 ⇒ 静×睡与睡×睡
             // 均无对；清醒×睡/清醒×静由清醒侧查询命中）。
@@ -200,6 +211,53 @@ mod tests {
             want.dedup();
             assert_eq!(got, want, "frame {frame}");
         }
+    }
+
+    /// 活跃体为空（全睡眠）时增量宽相必须直接返回空对，且随后唤醒能正常配对。
+    #[test]
+    pub(crate) fn empty_active_path_matches_full_and_wakes_correctly() {
+        let build = || {
+            let mut b = world();
+            b.push_dynamic(
+                Shape::Box {
+                    half: Vec3::splat(0.5),
+                },
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                1.0,
+            );
+            b.push_dynamic(
+                Shape::Box {
+                    half: Vec3::splat(0.5),
+                },
+                Vec3::new(0.5, 0.0, 0.0),
+                Quat::IDENTITY,
+                1.0,
+            );
+            b.awake[0] = false;
+            b.awake[1] = false;
+            b
+        };
+        let mut full = build();
+        let mut sparse = build();
+        let mut bp_full = BvhBroadPhase::new(0.01);
+        let mut bp_sparse = BvhBroadPhase::new(0.01);
+        assert!(bp_full
+            .compute_pairs(&full, &[], &[], &SerialJobSystem)
+            .is_empty());
+        assert!(bp_sparse
+            .compute_pairs_active(&sparse, &[], &[], &[], &SerialJobSystem)
+            .is_empty());
+        full.awake[0] = true;
+        sparse.awake[0] = true;
+        assert_eq!(
+            bp_sparse
+                .compute_pairs_active(&sparse, &[], &[], &[0], &SerialJobSystem)
+                .to_vec(),
+            bp_full
+                .compute_pairs(&full, &[], &[], &SerialJobSystem)
+                .to_vec()
+        );
     }
 
     #[test]

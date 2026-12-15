@@ -11,6 +11,21 @@ pub trait BroadPhase {
         jobs: &dyn JobSystem,
     ) -> &[(u32, u32)];
 
+    /// 同 [`Self::compute_pairs`]，但由调用方直接给出活跃体索引
+    /// （升序、动态/运动学且清醒）。默认退回全量扫描实现；增量实现可借此
+    /// 省掉每子步对全部睡眠体的 AABB/树/翻转检测扫描。
+    fn compute_pairs_active(
+        &mut self,
+        bodies: &BodySet,
+        hf_bounds: &[Aabb],
+        provider_bounds: &[Aabb],
+        active: &[u32],
+        jobs: &dyn JobSystem,
+    ) -> &[(u32, u32)] {
+        let _ = active;
+        self.compute_pairs(bodies, hf_bounds, provider_bounds, jobs)
+    }
+
     /// 步长告知（速度自适应边距用；每子步调用一次，dt ≤ 0 表示未知）。
     /// 默认空实现（不需要该信息的宽相可直接忽略）。
     fn set_step(&mut self, _dt: f32) {}
