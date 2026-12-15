@@ -9,7 +9,10 @@
 
 use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene, SceneError};
-use vxl_phys_sim_runtime::{FileError, LoadOutcome, Runtime, SaveDir, SaveIoError};
+use vxl_phys_sim::SimId;
+use vxl_phys_sim_runtime::{
+    FileError, LoadOutcome, Runtime, SaveDir, SaveIoError, WorldGuardExt, WorldReq,
+};
 use vxl_story::{build, Beat, BeatId, Edge, Guard};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -534,6 +537,107 @@ fn load_from_quarantines_the_damaged_generation() -> TestResult {
         .any(|e| e.file_name().to_string_lossy().contains(".bad"));
     if !bad_present {
         return Err("坏档没有留现场（.bad）".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// **盘上的歪世界也是坏档**：`load_newest` 必须跳过它、退到世界仍成立的那一代，
+/// 但不隔离（字节与剧情都是好的，挪走只会让以后也找不到这份现场）。
+#[test]
+fn load_newest_skips_world_broken_generation() -> TestResult {
+    let dir = scratch("world-load-newest");
+    let store = SaveDir::open(&dir, 3)?;
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(long_story()?);
+    rt.guard_beat(
+        BeatId(0),
+        [WorldReq::InBox {
+            body: SimId(1),
+            min: [-1.0, 0.0, -1.0],
+            max: [1.0, 5.0, 1.0],
+        }],
+    );
+    for _ in 0..5 {
+        rt.step();
+    }
+    let good = rt.world().bodies.position[1];
+    let healthy = rt.save_to(&store)?;
+
+    rt.world_mut().bodies.position[1] = Vec3::new(50.0, 50.0, 50.0);
+    let bad_one = rt.save_to(&store)?;
+    rt.world_mut().bodies.position[1] = Vec3::new(60.0, 60.0, 60.0);
+    let bad_two = rt.save_to(&store)?;
+    if bad_two <= bad_one || bad_one <= healthy {
+        return Err("代次没有按提交顺序递增".into());
+    }
+
+    let load = rt.load_newest(&store)?;
+    if load.gen != healthy || load.skipped != 2 {
+        return Err(format!(
+            "应退到代次 {healthy}（跳过 2 份），实得 gen={} skipped={}",
+            load.gen, load.skipped
+        )
+        .into());
+    }
+    if !rt.world_is_sound() {
+        return Err("胜出的那份世界条件仍不成立".into());
+    }
+    if (rt.world().bodies.position[1].x - good.x).abs() > 1e-6 {
+        return Err("世界没退到那一代的检查点".into());
+    }
+    if store.entries()?.len() != 3 {
+        return Err("世界歪档被挪出了正式槽位".into());
+    }
+    if bad_files(&dir) != 0 {
+        return Err("世界歪档被当成坏字节隔离了".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 指定代次不降级：世界歪了就报 `WorldBroken`，世界/剧情/时钟一格不动，
+/// 文件原样留在正式槽位（不隔离）。
+#[test]
+fn load_from_rejects_world_broken_and_keeps_world() -> TestResult {
+    let dir = scratch("world-load-from");
+    let store = SaveDir::open(&dir, 3)?;
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(long_story()?);
+    rt.guard_beat(
+        BeatId(0),
+        [WorldReq::InBox {
+            body: SimId(1),
+            min: [-1.0, 0.0, -1.0],
+            max: [1.0, 5.0, 1.0],
+        }],
+    );
+    for _ in 0..3 {
+        rt.step();
+    }
+    let _healthy = rt.save_to(&store)?;
+    rt.world_mut().bodies.position[1] = Vec3::new(50.0, 50.0, 50.0);
+    let broken_gen = rt.save_to(&store)?;
+
+    let tick = rt.world().tick;
+    let pos = rt.world().bodies.position[1];
+    let cur = rt.story().map(|s| s.state().cur());
+    match rt.load_from(&store, broken_gen) {
+        Err(FileError::Save(SaveIoError::WorldBroken(n))) => {
+            if n != 1 {
+                return Err(format!("破损条数应为 1，实得 {n}").into());
+            }
+        }
+        other => return Err(format!("应报 WorldBroken，实得 {other:?}").into()),
+    }
+    if rt.world().tick != tick || rt.world().bodies.position[1] != pos {
+        return Err("被拒的读档动了世界".into());
+    }
+    if rt.story().map(|s| s.state().cur()) != cur {
+        return Err("被拒的读档动了剧情".into());
+    }
+    if store.entries()?.len() != 2 || bad_files(&dir) != 0 {
+        return Err("世界歪档被挪出了正式槽位".into());
     }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

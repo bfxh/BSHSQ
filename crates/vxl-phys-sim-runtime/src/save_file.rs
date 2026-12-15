@@ -18,6 +18,8 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::WorldGuardExt;
+
 /// 落盘失败。
 #[derive(Debug)]
 pub enum StoreError {
@@ -276,17 +278,29 @@ impl SaveDir {
     }
 }
 
+/// 读档前留底：试读可能已经改过世界，全部失败时要能放回调用前那一帧。
+fn restore_after_failed_load(rt: &mut crate::Runtime, original: &Option<Vec<u8>>) {
+    if let Some(bytes) = original {
+        // 原始状态就在手上；解回失败也不该盖掉真正的错误。
+        let _ = rt.decode_save(bytes);
+    }
+}
+
 /// 字节被拒的档挪出槽位，返回被挪的代次。
 ///
-/// 两类**不挪**：
+/// 三类**不挪**：
 /// - 体数不符是「别的场景的档」，它本身是好的，挪走会让那个场景也读不到；
 /// - 版本不认识是「旧版本引擎写的档」—— 旧档不是坏档，隔离它等于把玩家的老进度
 ///   藏进角落；读不了就跳过，文件原样留在正式槽位里，留给将来的迁移工具。
+/// - 世界不变量不成立是「歪世界」—— 字节与剧情都好的，隔离等于把一份可诊断的现场
+///   也挪走；它只是不满足当前规则，规则改了可能还能用。
 ///
 /// 隔离失败（权限、占用）不该让还能读的档也读不到 —— 只记账，不退。
 fn quarantine_if_damaged(dir: &SaveDir, gen: u64, err: &crate::SaveIoError) -> Option<u64> {
     match err {
-        crate::SaveIoError::Shape { .. } | crate::SaveIoError::Version(_) => None,
+        crate::SaveIoError::Shape { .. }
+        | crate::SaveIoError::Version(_)
+        | crate::SaveIoError::WorldBroken(_) => None,
         _ => match dir.quarantine(gen) {
             Ok(true) => Some(gen),
             Ok(false) | Err(_) => None,
@@ -375,6 +389,7 @@ impl crate::Runtime {
     /// 但**坏字节这一份会就地隔离**，别让它继续占着剪枝槽位挤掉好档。
     pub fn load_from(&mut self, dir: &SaveDir, gen: u64) -> Result<FileLoad, FileError> {
         let bytes = dir.read(gen)?;
+        let original = self.encode_save().ok();
         let outcome = match self.decode_save_repairing(&bytes) {
             Ok(outcome) => outcome,
             Err(err) => {
@@ -382,6 +397,13 @@ impl crate::Runtime {
                 return Err(FileError::Save(err));
             }
         };
+        // 指定代次不降级：世界歪了就是这份不能用，报错并放回调用前那一帧；
+        // 但**不隔离** —— 文件本身没坏，挪走只会让以后也找不到它。
+        let broken = self.audit_world().len();
+        if broken > 0 {
+            restore_after_failed_load(self, &original);
+            return Err(FileError::Save(crate::SaveIoError::WorldBroken(broken)));
+        }
         Ok(FileLoad {
             gen,
             skipped: 0,
@@ -392,13 +414,16 @@ impl crate::Runtime {
 
     /// **从目录挑最新一份能读的**：坏档跳过，缺前置型歪档就地补演。
     ///
-    /// 与内存环同一条规矩：挑档阶段全读过、验过才落笔；一份都不行就报错，世界不动。
+    /// “能读”与内存环同口径：字节能解、剧情审计为空、**当前节点的世界不变量成立**。
+    /// 世界歪的档跳过但**不隔离**（它不是坏字节，隔离会让以后的迁移/诊断也找不到它）；
+    /// 一份都不行就报错，并把世界放回调用前那一帧。
     /// `skipped` 如实记下跳了几份，上层可以据此提示“最近那份坏了”。
     pub fn load_newest(&mut self, dir: &SaveDir) -> Result<FileLoad, FileError> {
         let entries = dir.entries()?;
         if entries.is_empty() {
             return Err(FileError::Empty);
         }
+        let original = self.encode_save().ok();
         let mut skipped = 0usize;
         let mut quarantined: Vec<u64> = Vec::new();
         let mut last: Option<FileError> = None;
@@ -413,12 +438,17 @@ impl crate::Runtime {
             };
             match self.decode_save_repairing(&bytes) {
                 Ok(outcome) => {
-                    return Ok(FileLoad {
-                        gen,
-                        skipped,
-                        quarantined,
-                        outcome,
-                    })
+                    let broken = self.audit_world().len();
+                    if broken == 0 {
+                        return Ok(FileLoad {
+                            gen,
+                            skipped,
+                            quarantined,
+                            outcome,
+                        });
+                    }
+                    skipped += 1;
+                    last = Some(FileError::Save(crate::SaveIoError::WorldBroken(broken)));
                 }
                 Err(err) => {
                     skipped += 1;
@@ -430,6 +460,7 @@ impl crate::Runtime {
                 }
             }
         }
+        restore_after_failed_load(self, &original);
         match last {
             Some(err) => Err(err),
             None => Err(FileError::Empty),
