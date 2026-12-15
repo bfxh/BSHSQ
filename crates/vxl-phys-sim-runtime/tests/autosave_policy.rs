@@ -7,7 +7,7 @@
 use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene, SceneError};
 use vxl_phys_sim::SimId;
-use vxl_phys_sim_runtime::{Autosave, Runtime, SaveIoError, WorldGuardExt, WorldReq};
+use vxl_phys_sim_runtime::{Autosave, Runtime, SaveDir, SaveIoError, WorldGuardExt, WorldReq};
 use vxl_story::{build, Beat, BeatId, Edge, GraphError, Guard, StoryRunner};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -119,6 +119,70 @@ fn broken_world_skips_and_retries_within_the_same_frame() -> TestResult {
     if rt.ring().len() != 2 {
         return Err("补写没有进环".into());
     }
+    Ok(())
+}
+
+/// 同一节拍同时写环与盘；进程退出后，新运行时能从盘上读回同一帧。
+#[test]
+fn disk_and_ring_get_the_same_cadence() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    let mut auto = Autosave::new(2);
+
+    if auto.tick_disk(&mut rt, &store)? != Some(0) {
+        return Err("首帧应立即写环 + 盘".into());
+    }
+    if rt.ring().len() != 1 || store.entries()?.len() != 1 {
+        return Err("首帧没有同时写环与盘".into());
+    }
+    rt.step();
+    if auto.tick_disk(&mut rt, &store)?.is_some() {
+        return Err("间隔未到却写了盘".into());
+    }
+    rt.step();
+    if auto.tick_disk(&mut rt, &store)? != Some(2) {
+        return Err("第 2 个间隔应写环 + 盘".into());
+    }
+    let good = rt.world().bodies.position[1];
+
+    // 到期帧世界歪：两处都不写，last 不动；同帧修好后补写。
+    rt.world_mut().bodies.position[1] = Vec3::new(50.0, 50.0, 50.0);
+    for _ in 0..2 {
+        rt.step();
+    }
+    if auto.tick_disk(&mut rt, &store)?.is_some() {
+        return Err("歪世界不该写盘".into());
+    }
+    if auto.last() != Some(2) || rt.ring().len() != 2 || store.entries()?.len() != 2 {
+        return Err("歪帧被算成了一次成功（环或盘被写）".into());
+    }
+    rt.world_mut().bodies.position[1] = good;
+    if auto.tick_disk(&mut rt, &store)? != Some(4) {
+        return Err("修好后应在本帧补写".into());
+    }
+    if rt.ring().len() != 3 || store.entries()?.len() != 3 {
+        return Err("补写没有同时落环与盘".into());
+    }
+
+    // 模拟进程退出：环在内存里没了，盘上的档还在。
+    drop(rt);
+    let mut fresh = Runtime::new(scene()?)?;
+    fresh.attach_story(story()?);
+    guard(&mut fresh)?;
+    let load = fresh.load_newest(&store)?;
+    if load.skipped != 0 || load.gen != 3 {
+        return Err(format!("应读到最新一份（gen 3），实得 {load:?}").into());
+    }
+    if fresh.world().tick != 4 || fresh.world().bodies.position[1] != good {
+        return Err("从盘上读回的不是存档那一帧".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 

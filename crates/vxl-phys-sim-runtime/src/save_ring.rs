@@ -149,6 +149,36 @@ impl Autosave {
             Err(err) => Err(err),
         }
     }
+
+    /// 同 [`Self::tick`]，但**同时**写内存环与磁盘目录（崩溃后还在）。
+    ///
+    /// 一份字节、两处落地：先 `commit` 再进环。磁盘写失败时环不脏、`last` 不动；
+    /// 成功后两者都有一份完全相同的字节。歪世界照旧跳过（`Ok(None)`），
+    /// 除歪世界外的错误上抛。
+    ///
+    /// 帧循环只该选一个入口：要崩溃恢复就用这个，只是内存回退用 [`Self::tick`]；
+    /// 两个都调会让同一帧写两次。
+    pub fn tick_disk(
+        &mut self,
+        rt: &mut Runtime,
+        dir: &crate::SaveDir,
+    ) -> Result<Option<u64>, crate::FileError> {
+        let tick = rt.world().tick;
+        if !self.due(tick) {
+            return Ok(None);
+        }
+        match crate::world_gate::require_world_sound(rt) {
+            Ok(()) => {}
+            Err(crate::SaveIoError::WorldBroken(_)) => return Ok(None),
+            Err(err) => return Err(crate::FileError::Save(err)),
+        }
+        let bytes = rt.encode_save_with(crate::SAVE_HISTORY)?;
+        dir.commit(&bytes)?;
+        rt.ring_mut().push(bytes);
+        rt.world_mut().invalidate_warm_start();
+        self.last = Some(tick);
+        Ok(Some(tick))
+    }
 }
 
 /// 读档降级的结果：落在哪一格、跳过了几份坏档。
