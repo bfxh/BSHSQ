@@ -241,6 +241,57 @@ fn save_then_continue_matches_load_then_continue() -> TestResult {
     Ok(())
 }
 
+/// **存档环也是冷接触边界**：`push_autosave` 之后继续跑，与 `restore_newest_healthy`
+/// 之后继续跑，必须落在同一条逐位轨迹上。
+///
+/// 内存环这条路以前只靠“`push_autosave` 顺手清 warm”而没有门；这里把“回到自动存档点
+/// = 回到存的那一刻”钉死。环读档走 `decode_save → apply_parts`，那一侧本来就清；
+/// 只要 `push_autosave` 那一侧漏了，这条就会红。
+#[test]
+fn autosave_then_continue_matches_ring_restore() -> TestResult {
+    use vxl_story::{build, Beat, BeatId, Edge, Guard};
+
+    let mut beats = vec![Beat::root("序章"), Beat::normal("节点", [BeatId(0)])];
+    let edges = vec![Edge::new(BeatId(0), BeatId(1), Guard::open())];
+    let story = build(beats.drain(..).collect(), edges)?;
+    let config = RuntimeConfig::new().with_threads(4);
+
+    let mut rt = Runtime::with_config(scene(2000)?, config)?;
+    rt.attach_story(story);
+    for _ in 0..30 {
+        rt.step();
+    }
+    rt.push_autosave()?;
+    for _ in 0..20 {
+        rt.step();
+    }
+    let want = bits(&rt);
+    let tick = rt.world().tick;
+
+    let report = rt.restore_newest_healthy()?;
+    if report.slot != 0 || report.skipped != 0 {
+        return Err(format!(
+            "环恢复落在槽 {}、跳 {}，应为槽 0 不跳",
+            report.slot, report.skipped
+        )
+        .into());
+    }
+    for _ in 0..20 {
+        rt.step();
+    }
+    let got = bits(&rt);
+    if got != want {
+        let at = got.iter().zip(&want).position(|(x, y)| x != y).unwrap_or(0);
+        return Err(format!(
+            "环恢复后重演与存档后继续不一致，首个分歧在第 {at} 个字（帧号 {} vs {}）",
+            rt.world().tick,
+            tick
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// **回滚后重演**：退回去、再走同一条边、再跑同样的帧数，世界必须逐位回到同一点。
 ///
 /// 这是玩家“试错”的最小闭环：改主意就退，重来一次同样的操作不会得到另一个世界。

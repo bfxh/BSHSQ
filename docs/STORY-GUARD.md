@@ -406,6 +406,8 @@ hist   history_count u32         （v3 起；v2 视为 0）
 - **存档也是冷接触边界**：`save_to` 提交成功后清一次 warm（原时间线），读档侧由 `apply_parts` 清；
   于是“存了继续跑”与“读档后继续跑”逐位相同。把 `save_to_with` 里那行删掉同样红在第 14 个字。
   `push_autosave` 走同一条口径；`encode_save` 是纯函数（不碰求解器），读档侧仍是冷启动。
+- **存档环同样**：`push_autosave` 之后继续 vs `restore_newest_healthy` 之后继续逐位相同；
+  删掉 `push_autosave` 里那行会红在第 14 个字（帧号相同、轨迹不同）。
 
 边界照旧：证的是**同一台机器、同一份二进制**；换 CPU、换编译目标（`fma`/fast-math）不承诺逐位一致，
 那要靠固定构建与固定硬件池。warm 冲量不进存档，所以两侧都必须从冷态起步：`save_to` / `push_autosave`
