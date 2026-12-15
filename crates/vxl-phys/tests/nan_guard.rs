@@ -121,3 +121,18 @@ fn sleeping_dirty_body_is_found_by_hot_touch_scan() {
     assert!(all_finite(&w), "睡眠体直接写脏也必须在热组标记后全表有限化");
     assert_eq!(w.health().nan_bodies, 0);
 }
+
+/// ⑥ 全睡早退路径同样执行热组写标记触发的 NaN 有限化：睡眠体被外部直接改脏后，
+/// 即使世界处于全睡空闲帧，`step()` 后也不得残留非有限值。
+#[test]
+fn sleeping_dirty_body_is_finitized_even_when_world_is_idle() {
+    let (mut w, ids) = stack();
+    w.step();
+    for i in 0..w.bodies.len() {
+        w.bodies.awake[i] = false;
+    }
+    w.bodies.position[ids[0]] = Vec3::new(f32::NAN, 0.0, f32::INFINITY);
+    w.step();
+    assert!(all_finite(&w), "全睡空闲帧也必须有限化被外部改脏的睡眠体");
+    assert_eq!(w.health().nan_bodies, 0);
+}

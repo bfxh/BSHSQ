@@ -38,6 +38,14 @@ impl World {
             && self.aero.is_none()
             && !self.providers.has_pending_conversion(self.tick);
         if idle {
+            // 热组被外部改过（含睡眠体）：全睡早退也必须完成 NaN 有限化，不能把脏体留给
+            // “未来某次有醒体的 tick”；guard_one 写热组会重新置位，故收尾再清一次。
+            if self.bodies.take_hot_touched() {
+                let mut active = std::mem::take(&mut self.arenas.active);
+                nan_guard::guard_collect(self, &mut active);
+                self.arenas.active = active;
+                self.bodies.take_hot_touched();
+            }
             self.timings = PhaseTimings::default();
             self.idle = true;
             self.tick += 1;
@@ -436,7 +444,8 @@ impl World {
         // S2（默认开）：快转运动学体的姿态按子步推进，积分时不转，积分后分 N 份补转并逐份推离。
         let (spins, pre) = crate::world_ccd::spin_prepass_active(self, dt, &active);
         Integrator::integrate_positions_active(&mut self.bodies, &active, dt);
-        crate::world_ccd::spin_advance(self, dt, &spins, &pre);
+        let mut spin_woken = Vec::new();
+        crate::world_ccd::spin_advance(self, dt, &spins, &pre, &mut spin_woken);
         self.timings.integrate_pos_us += vxl_phys_core::probe::us(t0);
         stabilization_pass(self, dt);
         // 7) 选择性 CCD（§4.12）：对高速体回扫本子步位移，命中即钳位 + 清法向速度。
@@ -445,6 +454,13 @@ impl World {
         // P17：CCD 的位置钳位不看关节约束 ⇒ 钳完把相关关节的锚点位置级拉回（`flagged` 空 ⇒ 零成本）。
         self.joints.project_after_ccd(&mut self.bodies, &flagged);
         self.timings.ccd_us += vxl_phys_core::probe::us(t0);
+        if !spin_woken.is_empty() {
+            // spin 的推出在子步末唤醒了睡眠体：旧实现在下一子步开头全表重扫会包含它，
+            // 增量活跃列表在子步收尾并入（排序保持升序契约），供下一子步消费。
+            active.extend_from_slice(&spin_woken);
+            active.sort_unstable();
+            active.dedup();
+        }
         self.arenas.active = active;
         reuse_manifolds
     }

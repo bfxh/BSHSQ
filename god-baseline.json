@@ -2506,7 +2506,7 @@
    "max_type_members": 1
   },
   "crates/vxl-phys/src/world_ccd/spin.rs": {
-   "file_lines": 275,
+   "file_lines": 344,
    "max_fn_lines": 50,
    "max_type_members": 0
   },
@@ -2541,8 +2541,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_step.rs": {
-   "file_lines": 488,
-   "max_fn_lines": 162,
+   "file_lines": 504,
+   "max_fn_lines": 170,
    "max_type_members": 6
   },
   "crates/vxl-phys/src/world_step/added_mass.rs": {
@@ -2961,7 +2961,7 @@
    "max_type_members": 4
   },
   "crates/vxl-phys/tests/nan_guard.rs": {
-   "file_lines": 124,
+   "file_lines": 139,
    "max_fn_lines": 22,
    "max_type_members": 0
   },
