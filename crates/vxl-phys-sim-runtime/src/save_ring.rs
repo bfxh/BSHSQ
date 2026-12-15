@@ -445,24 +445,18 @@ impl Autosave {
             .spawn(move || {
                 let payload = match image.encode() {
                     Ok(bytes) => {
-                        // 捕获之后又回滚过：屏障序号已经更新，这份不许再 commit，
-                        // 否则清理完之后盘上会多出一份 gen > max_gen 的未来档。
-                        let bar = match target.rollback_bar() {
-                            Ok(bar) => bar,
-                            Err(err) => {
-                                let _ = tx.send((None, Err(crate::FileError::Store(err))));
-                                return;
+                        // 核屏障、发号、rename 在 SaveDir 的同一把门里完成：
+                        // 捕获之后又回滚过 ⇒ `RolledBack`，一个字节不写；
+                        // 否则拿到的新代次必然越过屏障的 max_gen。
+                        match target
+                            .commit_seq(&bytes, seq)
+                            .map_err(crate::FileError::Store)
+                        {
+                            Ok(gen) => (Some(bytes), Ok(gen)),
+                            Err(err @ crate::FileError::Store(crate::StoreError::RolledBack)) => {
+                                (None, Err(err))
                             }
-                        };
-                        let behind = bar.is_some_and(|bar| bar.seq > seq);
-                        if behind {
-                            let err = crate::FileError::Store(crate::StoreError::Io(
-                                std::io::Error::other("rollback barrier advanced"),
-                            ));
-                            (None, Err(err))
-                        } else {
-                            let result = target.commit(&bytes).map_err(crate::FileError::Store);
-                            (Some(bytes), result)
+                            Err(err) => (Some(bytes), Err(err)),
                         }
                     }
                     Err(err) => (None, Err(crate::FileError::Save(err))),
@@ -584,17 +578,24 @@ impl Autosave {
         let (bytes, result) = payload;
         let current = rt.story().map(|r| r.state().epoch()).unwrap_or(0);
         // 回滚：epoch 直接变小。重走到同一 epoch：剧情状态指纹必须一致。
-        let stale = if current < done.epoch {
-            true
-        } else if current == done.epoch {
-            let now = rt
-                .story()
-                .map(|r| crate::save_runtime::story_digest(&vxl_story::encode(r)))
-                .unwrap_or(done.digest);
-            now != done.digest
-        } else {
-            false
-        };
+        // worker 被屏障闸拒绝（`RolledBack`）同样说明捕获之后回滚过：即使剧情已经
+        // 重走到同一 epoch、指纹也相同，那份捕获仍属于旧时间线，照样作废。
+        let rolled_back = matches!(
+            &result,
+            Err(crate::FileError::Store(crate::StoreError::RolledBack))
+        );
+        let stale = rolled_back
+            || if current < done.epoch {
+                true
+            } else if current == done.epoch {
+                let now = rt
+                    .story()
+                    .map(|r| crate::save_runtime::story_digest(&vxl_story::encode(r)))
+                    .unwrap_or(done.digest);
+                now != done.digest
+            } else {
+                false
+            };
         self.observe(cost, rt.world().config.dt);
         if stale {
             // 刚 commit 的这份（如果有）和盘上所有未来代次一起隔离；旧帧不进环。

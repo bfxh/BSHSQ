@@ -11,7 +11,7 @@ use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene, SceneError};
 use vxl_phys_sim::SimId;
 use vxl_phys_sim_runtime::{
-    FileError, LoadOutcome, Runtime, SaveDir, SaveIoError, WorldGuardExt, WorldReq,
+    FileError, LoadOutcome, Runtime, SaveDir, SaveIoError, StoreError, WorldGuardExt, WorldReq,
 };
 use vxl_story::{build, Beat, BeatId, Edge, Guard};
 
@@ -668,6 +668,39 @@ fn save_to_refuses_broken_world() -> TestResult {
     }
     if !store.entries()?.is_empty() {
         return Err("拒写仍落了盘".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 屏障之后：捕获序号落后的提交被同门拒绝、一个字节不写；序号不落后的照常拿到新代次。
+#[test]
+fn commit_seq_refuses_a_save_superseded_by_rollback() -> TestResult {
+    let dir = scratch("commit-seq");
+    let store = SaveDir::open(&dir, 3)?;
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(long_story()?);
+    let first = rt.encode_save()?;
+    let gen = store.commit(&first)?;
+    if gen != 1 {
+        return Err(format!("首份应是 gen1，实得 {gen}").into());
+    }
+    let pinned = store.mark_rollback(0, 7)?;
+    if pinned != 1 {
+        return Err(format!("屏障 max_gen 应是盘上最大代次 1，实得 {pinned}").into());
+    }
+    // 捕获序号 6 早于屏障 7：拒绝提交，盘上一个字节都不多。
+    match store.commit_seq(&first, 6) {
+        Err(StoreError::RolledBack) => {}
+        other => return Err(format!("落后序号的提交应被拒，实得 {other:?}").into()),
+    }
+    if store.entries()?.len() != 1 {
+        return Err("被拒的提交仍落了盘".into());
+    }
+    // 序号不落后：拿到的新代次严格越过屏障，读档不会把它当成未来档。
+    let after = store.commit_seq(&first, 7)?;
+    if after <= pinned {
+        return Err(format!("屏障后的新代次应大于 {pinned}，实得 {after}").into());
     }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

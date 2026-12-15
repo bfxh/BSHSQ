@@ -17,6 +17,7 @@ use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::WorldGuardExt;
 
@@ -50,6 +51,8 @@ pub enum StoreError {
     Locked,
     /// `rollback.bar` 存在但长度、魔数、版本或校验和不完整。
     BarrierCorrupt,
+    /// 捕获之后发生过回滚（屏障 `seq` 已前进），这份档不许再提交。
+    RolledBack,
 }
 
 impl fmt::Display for StoreError {
@@ -58,6 +61,7 @@ impl fmt::Display for StoreError {
             Self::Io(err) => write!(f, "save store io: {err}"),
             Self::Locked => write!(f, "save dir locked by another writer"),
             Self::BarrierCorrupt => write!(f, "rollback barrier is corrupt"),
+            Self::RolledBack => write!(f, "a rollback superseded this save"),
         }
     }
 }
@@ -116,11 +120,36 @@ fn parse_bad(name: &str) -> Option<u64> {
     gen.parse().ok()
 }
 
+/// 同进程内把提交与落屏障串行化的门；`SaveDir::clone` 共享同一把。
+///
+/// 没有它，“核屏障 → 发号 → rename” 会和 “读最大代次 → 写屏障” 交错：
+/// 捕获在回滚前的 worker 可能在屏障落下之后才 rename，留下一份回滚前的档。
+/// 同一把门内完成检查与写入后，屏障之后的提交必然拿到 `max_gen + 1` 或更大的代次，
+/// 也再不会冒出回滚前捕获的档。
+#[derive(Clone, Default)]
+struct Gate(Arc<Mutex<()>>);
+
+impl PartialEq for Gate {
+    fn eq(&self, _other: &Self) -> bool {
+        // 门只是同步设施，不是目录身份的一部分。
+        true
+    }
+}
+
+impl Eq for Gate {}
+
+impl fmt::Debug for Gate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Gate")
+    }
+}
+
 /// 一个存放 `VXLR` 的目录：原子写 + 环形剪枝。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SaveDir {
     dir: PathBuf,
     slots: usize,
+    gate: Gate,
 }
 
 /// **目录独占锁**：同一目录同一时间只允许一个写入者。
@@ -167,7 +196,16 @@ impl SaveDir {
         Ok(Self {
             dir,
             slots: slots.max(1),
+            gate: Gate::default(),
         })
+    }
+
+    /// 拿门；锁中毒（持锁线程 panic）时不连环失败，照常继续。
+    fn gate_guard(&self) -> MutexGuard<'_, ()> {
+        match self.gate.0.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
     }
 
     /// 目录路径。
@@ -209,9 +247,10 @@ impl SaveDir {
     /// 在下一帧补写之前崩掉，重启时 `load_newest` 也不会把回滚前的未来档当成最新。
     /// 返回钉住的 `max_gen`。
     pub fn mark_rollback(&self, epoch: u64, seq: u64) -> Result<u64, StoreError> {
-        // 预留一代：覆盖“屏障落下瞬间还有一份 worker commit 在飞”的窗口。
-        // 回滚后第一份新档正好可能拿到这个代次，靠 epoch == 目标放行。
-        let max_gen = self.max_gen_on_disk()?.unwrap_or(0).saturating_add(1);
+        let _gate = self.gate_guard();
+        // 与提交在同一把门里发号：读到的就是屏障之前盘上的全部代次，
+        // 屏障之后的第一份提交必然拿到 max_gen + 1 或更大，不会被读档当成未来档。
+        let max_gen = self.max_gen_on_disk()?.unwrap_or(0);
         let mut out = Vec::with_capacity(BARRIER_BYTES);
         out.extend_from_slice(BARRIER_MAGIC);
         out.extend_from_slice(&BARRIER_VERSION.to_le_bytes());
@@ -256,7 +295,31 @@ impl SaveDir {
     /// **原子提交**：写 `save-<gen>.tmp` → `sync_all` → `rename` 成 `save-<gen>.vxlr`，再剪枝。
     ///
     /// 返回新档的代次。中途崩掉只留 `*.tmp`，正式档要么是旧的、要么是完整的新档。
+    /// 同一目录的 `clone` 共用一把门：并发提交串行发号，不会撞同一个代次。
     pub fn commit(&self, bytes: &[u8]) -> Result<u64, StoreError> {
+        let _gate = self.gate_guard();
+        self.commit_locked(bytes)
+    }
+
+    /// 只在捕获时的回滚序号仍然有效时提交（后台 worker 用）。
+    ///
+    /// “核对屏障 + 发号 + rename”都在同一把门内：捕获之后发生过回滚 ⇒
+    /// [`StoreError::RolledBack`]，一个字节都不写；没发生过 ⇒ 拿到的代次必然大于
+    /// 屏障的 `max_gen`，读档不会把它当成未来档。捕获在回滚前、抢在屏障落下瞬间
+    /// 写入的旧时间线档也不会再有：它要么先拿到号（屏障的 `max_gen` 把它记进去，
+    /// 读档按 `FutureEpoch` 跳过），要么被这道检查拒绝。
+    pub fn commit_seq(&self, bytes: &[u8], seq: u64) -> Result<u64, StoreError> {
+        let _gate = self.gate_guard();
+        if let Some(bar) = self.rollback_bar()? {
+            if bar.seq > seq {
+                return Err(StoreError::RolledBack);
+            }
+        }
+        self.commit_locked(bytes)
+    }
+
+    /// 已持门时的提交流程。
+    fn commit_locked(&self, bytes: &[u8]) -> Result<u64, StoreError> {
         let next = self.max_gen_on_disk()?.map_or(1, |gen| gen + 1);
         let tmp = self.dir.join(tmp_name(next));
         let dst = self.dir.join(slot_name(next));

@@ -405,13 +405,18 @@ guard  guard_count u32           （v4 起；v2/v3 视为 0）
   worker 又 commit 一份回滚前的档，盘上会重新出现未来代次。
   **回滚屏障（崩溃窗口）**：`Runtime::rewind*` 在**动状态之前**、如果已由自动存档入口
   绑定目录，会同步写 `rollback.bar`：`VXLB | version(2) | epoch | max_gen | seq | FNV-1a`
-  （38B，原子 rename）。`max_gen` 是回滚发生时盘上最大代次**再加 1**（预留一代，
-  覆盖屏障落下瞬间还在 commit 的 worker）；`seq` 是回滚序号。
-  `load_newest`/`load(gen)` 遇到 `gen <= max_gen && epoch > 屏障 epoch` 的档直接按
-  `FutureEpoch` 跳过：它是回滚前写下的“未来”。回滚后新写的档代次一定大于 `max_gen`，
-  照常接受。后台 worker 在 commit 前读屏障：捕获时的 `seq` 比屏障旧就不 commit，
-  防止屏障落下之后又冒出一份 `gen > max_gen` 的未来档；重启后 `bind_save_dir` 从屏障
-  恢复 `seq`，新会话不会被误判为落后。这样即使进程在下一帧补写之前崩掉，重启也不会
+  （38B，原子 rename）。`max_gen` 是回滚发生时盘上出现过的最大代次；`seq` 是回滚序号。
+  `SaveDir` 的同进程克隆共用一把门：`mark_rollback` 与提交（`commit`/`commit_seq`）
+  串行执行 —— 屏障之后的第一次提交必然拿到 `max_gen + 1` 或更大的代次，
+  不再用“预留一代”去赌在飞窗口（预留会让回滚后推进到更高 epoch 的第一份新档
+  被当成未来档跳过）。后台 worker 提交走 `commit_seq(字节, 捕获时的 seq)`：
+  “核屏障 + 发号 + rename”在同一把门内，捕获之后发生过回滚（屏障 `seq` 更大）⇒
+  `StoreError::RolledBack`，一个字节不写，`finish` 按 `Stale` 收尾并清扫未来代次；
+  否则拿到的新代次必然越过 `max_gen`。`load_newest`/`load(gen)` 遇到
+  `gen <= max_gen && epoch > 屏障 epoch` 的档直接按 `FutureEpoch` 跳过：它是回滚前
+  写下的“未来”。回滚后新写的档不论落在哪个 epoch（回滚后又推进了一格也一样）
+  代次都大于 `max_gen`，照常接受。重启后 `bind_save_dir` 从屏障恢复 `seq`，
+  新会话不会被误判为落后。这样即使进程在下一帧补写之前崩掉，重启也不会
   把回滚前的档读回来。屏障写失败**不是 best-effort**：`rewind*` 返回
   `RuntimeError::RollbackBarrier`，剧情与物理存档点一个字节不动，宁可这次回滚失败，
   也不留下“崩后会读回未来档”的窗口。屏障文件存在但长度、魔数、版本或 FNV 不完整时

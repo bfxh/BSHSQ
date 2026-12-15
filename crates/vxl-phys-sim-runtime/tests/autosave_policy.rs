@@ -1037,7 +1037,7 @@ fn crash_after_rewind_does_not_reload_the_future_save() -> TestResult {
     }
     rt.rewind()?;
     let bar = store.rollback_bar()?.ok_or("回滚后应留下屏障")?;
-    if bar.epoch != 0 || bar.max_gen != 3 || bar.seq != 1 {
+    if bar.epoch != 0 || bar.max_gen != 2 || bar.seq != 1 {
         return Err(format!("屏障形状不对：{bar:?}").into());
     }
 
@@ -1081,6 +1081,52 @@ fn crash_after_rewind_does_not_reload_the_future_save() -> TestResult {
     let load = fresh2.load_newest(&store)?;
     if load.gen <= 2 || fresh2.story().map(|r| r.state().cur()) != Some(BeatId(1)) {
         return Err(format!("回滚后新推进的档没有被接受：{load:?}").into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 回滚后先推进剧情、再写第一份档：这份新档不能被当成“未来档”跳过。
+///
+/// 回归：屏障曾把 `max_gen` 预留成“盘上最大 + 1”，回滚后第一份新档正好拿到那一代；
+/// 如果这份档的 epoch 已经大于屏障目标（回滚后又推进了一格），读档会把它误判成
+/// 回滚前的未来档跳掉，玩家被退回更旧的安全档。
+#[test]
+fn first_save_after_rewind_and_advance_is_not_mistaken_for_future() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-rewind-advance-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    let mut auto = Autosave::new(1);
+    if auto.tick_disk(&mut rt, &store)? != Some(0) {
+        return Err("epoch0 应写一份".into());
+    }
+    rt.advance_story(0)?;
+    rt.step();
+    if auto.tick_disk(&mut rt, &store)? != Some(1) {
+        return Err("epoch1 应写一份".into());
+    }
+    rt.rewind()?;
+    // 下一拍补写之前玩家又推进了一格：回滚后第一份档落在 epoch1。
+    rt.advance_story(0)?;
+    rt.step();
+    rt.step();
+    if auto.tick_disk(&mut rt, &store)?.is_none() {
+        return Err("回滚并重新推进后应补写一份".into());
+    }
+    drop(auto);
+    drop(rt);
+
+    let mut fresh = Runtime::new(scene()?)?;
+    fresh.attach_story(story()?);
+    guard(&mut fresh)?;
+    let load = fresh.load_newest(&store)?;
+    if fresh.story().map(|r| r.state().cur()) != Some(BeatId(1)) {
+        return Err(format!("回滚后新写的档被当成未来档跳过：{load:?}").into());
     }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

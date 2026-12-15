@@ -102,4 +102,17 @@ theorem future_rejected {b : Barrier} {s : Saved}
 theorem new_gen_accepted {b : Barrier} {s : Saved} (h : s.gen > b.maxGen) : Accepts b s :=
   Or.inl h
 
+/-- 屏障之后提交发的新代次：盘上最大代次 + 1。 -/
+def nextGen (diskMax : Nat) : Nat := diskMax + 1
+
+/-- **屏障之后的提交必被接受**：同门串行化保证盘上最大代次不小于屏障记下的
+    `maxGen`，新代次严格越过它，不受屏障 epoch 限制 —— 回滚后先推进到更高 epoch
+    再写的第一份档也一样能读回来。 -/
+theorem commit_after_barrier_accepted {b : Barrier} {s : Saved} {diskMax : Nat}
+    (hmax : b.maxGen ≤ diskMax) (hgen : s.gen = nextGen diskMax) : Accepts b s := by
+  show s.gen > b.maxGen ∨ s.epoch ≤ b.epoch
+  left
+  rw [hgen, nextGen]
+  exact Nat.lt_succ_of_le hmax
+
 end VxlStory
