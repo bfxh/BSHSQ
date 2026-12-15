@@ -1451,12 +1451,12 @@
    "max_type_members": 8
   },
   "crates/vxl-phys-sim-runtime/src/save_file.rs": {
-   "file_lines": 433,
+   "file_lines": 439,
    "max_fn_lines": 41,
    "max_type_members": 11
   },
   "crates/vxl-phys-sim-runtime/src/save_ring.rs": {
-   "file_lines": 149,
+   "file_lines": 153,
    "max_fn_lines": 25,
    "max_type_members": 8
   },
@@ -1491,7 +1491,7 @@
    "max_type_members": 5
   },
   "crates/vxl-phys-sim-runtime/tests/replay_determinism.rs": {
-   "file_lines": 239,
+   "file_lines": 290,
    "max_fn_lines": 46,
    "max_type_members": 0
   },

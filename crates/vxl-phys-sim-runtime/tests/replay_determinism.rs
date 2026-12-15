@@ -190,6 +190,57 @@ fn load_starts_cold_even_in_a_warm_runtime() -> TestResult {
     Ok(())
 }
 
+/// **存档也是冷接触边界**：存档后继续跑，与读档后继续跑，必须落在同一条逐位轨迹上。
+///
+/// 这是玩家“读档等于回到存档那一刻”的精确版本。warm 表不落盘 ⇒ 两侧都必须是冷态：
+/// `save_to` 成功提交后清一次 warm（原时间线），`apply_parts` 读档时清一次（读档侧）。
+/// 少任何一侧，这条都会红 —— 而且分叉只在“存档前打过架”的世界上显形。
+#[test]
+fn save_then_continue_matches_load_then_continue() -> TestResult {
+    use vxl_phys_sim_runtime::SaveDir;
+    use vxl_story::{build, Beat, BeatId, Edge, Guard};
+
+    let mut beats = vec![Beat::root("序章"), Beat::normal("节点", [BeatId(0)])];
+    let edges = vec![Edge::new(BeatId(0), BeatId(1), Guard::open())];
+    let story = build(beats.drain(..).collect(), edges)?;
+    let config = RuntimeConfig::new().with_threads(4);
+
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-save-cold-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 2)?;
+
+    // 存档侧：跑 30 帧 → save_to（提交成功即清 warm）→ 再跑 20 帧。
+    let mut saved = Runtime::with_config(scene(2000)?, config.clone())?;
+    saved.attach_story(story.clone());
+    for _ in 0..30 {
+        saved.step();
+    }
+    let gen = saved.save_to(&store)?;
+    for _ in 0..20 {
+        saved.step();
+    }
+    let want = bits(&saved);
+
+    // 读档侧：全新运行时按代次读回来 → 再跑 20 帧。
+    let mut loaded = Runtime::with_config(scene(2000)?, config)?;
+    loaded.attach_story(story);
+    loaded.load_from(&store, gen)?;
+    for _ in 0..20 {
+        loaded.step();
+    }
+    let got = bits(&loaded);
+    let _ = std::fs::remove_dir_all(&dir);
+    if got != want {
+        let at = got.iter().zip(&want).position(|(x, y)| x != y).unwrap_or(0);
+        return Err(format!(
+            "存档继续与读档继续不一致，首个分歧在第 {at} 个字 —— 有一侧没从冷态起步"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// **回滚后重演**：退回去、再走同一条边、再跑同样的帧数，世界必须逐位回到同一点。
 ///
 /// 这是玩家“试错”的最小闭环：改主意就退，重来一次同样的操作不会得到另一个世界。

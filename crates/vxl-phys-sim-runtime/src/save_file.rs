@@ -352,14 +352,20 @@ impl From<crate::SaveIoError> for FileError {
 
 impl crate::Runtime {
     /// 把当前状态提交到目录（原子写），返回代次。没接叙事层时拒绝且不落盘。
-    pub fn save_to(&self, dir: &SaveDir) -> Result<u64, FileError> {
+    ///
+    /// **存档也是一条冷接触边界**：提交成功后清空 warm-start 表。这样“存了继续跑”
+    /// 与“读档后继续跑”从同一个冷态起步 —— 逐位比较才能相等（`tests/replay_determinism.rs`
+    /// 的 `save_then_continue_matches_load_then_continue`）。代价是存档那一帧少一次 warm 命中。
+    pub fn save_to(&mut self, dir: &SaveDir) -> Result<u64, FileError> {
         self.save_to_with(dir, crate::SAVE_HISTORY)
     }
 
     /// 同 [`Self::save_to`]，但显式指定带几份回滚历史（大世界可以调小省磁盘）。
-    pub fn save_to_with(&self, dir: &SaveDir, depth: usize) -> Result<u64, FileError> {
+    pub fn save_to_with(&mut self, dir: &SaveDir, depth: usize) -> Result<u64, FileError> {
         let bytes = self.encode_save_with(depth)?;
-        Ok(dir.commit(&bytes)?)
+        let gen = dir.commit(&bytes)?;
+        self.world_mut().invalidate_warm_start();
+        Ok(gen)
     }
 
     /// 读出指定代次的那一份（手动档、诊断、回放都要用）。
