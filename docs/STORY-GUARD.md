@@ -394,8 +394,9 @@ guard  guard_count u32           （v4 起；v2/v3 视为 0）
   盘失败同样由 `poll_disk` 以 `FileError::Store` 返回，字节仍进环、节拍照走。
   捕获后剧情回滚（当前 epoch 变小，或重走到同一 epoch 但剧情指纹变了）⇒ 这份档作废：
   字节不进环、返回 `DiskDone::Stale`；同时扫一遍盘上代次，把剧情 epoch 大于当前、
-  或同 epoch 但指纹不同的档（回滚点之后的全部“未来”）就地 `quarantine`；下一拍 `last`
-  没推进，会立刻补写回滚后的当前状态 —— 否则重启会把玩家退回回滚前。
+  或同 epoch 但指纹不同的档（回滚点之后的全部“未来”）就地 `quarantine`；同时把 `last`
+  清空 —— 回滚后 tick 会变小，留着旧 `last` 会把补写压到旧 tick 追上来，这期间盘上可能
+  一份都没有；清空后下一拍立刻补写回滚后的当前状态，否则重启会把玩家退回回滚前。
   清扫后的不变量在 Lean 里锚成 `VxlStory/Autosave.lean`：
   `purged_not_future`（剩下的都不晚于回滚点）与 `future_not_mem_purge`
   （未来的一定被清掉），另有 `purge_subset` 保证不会凭空造档。

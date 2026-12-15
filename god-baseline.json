@@ -1476,8 +1476,8 @@
    "max_type_members": 6
   },
   "crates/vxl-phys-sim-runtime/tests/autosave_policy.rs": {
-   "file_lines": 722,
-   "max_fn_lines": 61,
+   "file_lines": 806,
+   "max_fn_lines": 81,
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/crash_recovery.rs": {

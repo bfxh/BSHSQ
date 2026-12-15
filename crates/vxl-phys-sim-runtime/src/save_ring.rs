@@ -536,6 +536,9 @@ impl Autosave {
                 if stale {
                     let _ = done.dir.quarantine(gen);
                     quarantine_future(&done.dir, rt);
+                    // 节拍回到“还没写过”：回滚后 tick 可能比 last 小，留着 last
+                    // 会把补写一路压到旧 tick 追上来，这期间盘上可能一份都没有。
+                    self.last = None;
                     Ok(DiskDone::Stale(done.tick))
                 } else {
                     if let Some(bytes) = bytes {

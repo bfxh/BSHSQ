@@ -741,6 +741,63 @@ fn self_heal_rewind_rejects_the_in_flight_save() -> TestResult {
     Ok(())
 }
 
+/// 回滚后 tick 会变小：节拍不能停在回滚前的 last，否则补写被压到旧 tick 追上来。
+#[test]
+fn rollback_resets_the_autosave_schedule() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-rollback-cadence-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    let mut auto = Autosave::new(1);
+    if auto.tick_disk_async(&mut rt, &store)? != Some(0) {
+        return Err("首帧应排上后台档".into());
+    }
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(DiskDone::Saved(0)) => {}
+        other => return Err(format!("首份应保存，实得 {other:?}").into()),
+    }
+
+    // 往前走到 beat1，再存一份，让 last 落在回滚点之后。
+    rt.advance_story(0)?;
+    let first = auto.frame(&mut rt, &store)?;
+    if first.queued.is_none() {
+        return Err("beat1 的首帧应排档".into());
+    }
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(DiskDone::Saved(_)) => {}
+        other => return Err(format!("beat1 的档应保存，实得 {other:?}").into()),
+    }
+    // 再排一份在飞档，然后回滚。
+    let second = auto.frame(&mut rt, &store)?;
+    if second.queued.is_none() {
+        return Err("第二帧应排上在飞档".into());
+    }
+    rt.rewind()?;
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(DiskDone::Stale(_)) => {}
+        other => return Err(format!("回滚后的在飞档应作废，实得 {other:?}").into()),
+    }
+    if auto.last().is_some() {
+        return Err("回滚后节拍没有回到起点".into());
+    }
+    if auto.tick_disk_async(&mut rt, &store)? != Some(rt.world().tick) {
+        return Err("回滚后应立即补写，而不是等旧 tick 追上来".into());
+    }
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(DiskDone::Saved(_)) => {}
+        other => return Err(format!("回滚后的补写应成功，实得 {other:?}").into()),
+    }
+    if auto.last() != Some(rt.world().tick) || store.entries()?.is_empty() {
+        return Err("回滚后的补写没有落在当前 tick".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
 /// 世界破了：帧入口先自愈回退，再按回退后的状态写档；重启读回的是回退后的帧。
 #[test]
 fn frame_recovers_a_broken_world_before_saving() -> TestResult {
