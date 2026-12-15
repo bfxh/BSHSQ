@@ -95,12 +95,23 @@ pub fn seal(bytes: &mut [u8]) -> Result<(), SaveIoError> {
 /// 给“回滚后清扫盘上未来代次”用：剧情在目标之后（epoch 更大）或同 epoch
 /// 但状态不同（重走）的档，读回来都会把玩家推过回滚点。
 pub(crate) fn save_identity(bytes: &[u8]) -> Option<(u64, u64)> {
-    if bytes.len() < HEADER_BYTES || bytes.get(..4)? != MAGIC.as_slice() {
+    if bytes.len() < HEADER_V1 || bytes.get(..4)? != MAGIC.as_slice() {
+        return None;
+    }
+    let raw = bytes.get(4..6)?;
+    let version = u16::from_le_bytes([raw[0], raw[1]]);
+    // v1 头 22 字节；v2 起 30 字节（多一个校验和字段）。
+    let head = match version {
+        1 => HEADER_V1,
+        2..=4 => HEADER_BYTES,
+        _ => return None,
+    };
+    if bytes.len() < head {
         return None;
     }
     let story_len = u32_at(bytes, 18).ok()? as usize;
-    let end = HEADER_BYTES.checked_add(story_len)?;
-    let story = bytes.get(HEADER_BYTES..end)?;
+    let end = head.checked_add(story_len)?;
+    let story = bytes.get(head..end)?;
     let runner = vxl_story::decode(story).ok()?;
     Some((runner.state().epoch(), story_digest(story)))
 }
@@ -730,4 +741,44 @@ fn f32_at(rec: &[u8], at: usize) -> f32 {
         word.copy_from_slice(slot);
     }
     f32::from_le_bytes(word)
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::{save_identity, MAGIC};
+    use vxl_story::{build, Beat, BeatId, Edge, Guard};
+
+    fn story_bytes() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let beats = vec![Beat::root("序章"), Beat::terminal("结局", [BeatId(0)])];
+        let edges = vec![Edge::new(BeatId(0), BeatId(1), Guard::open())];
+        let runner = build(beats, edges)?;
+        Ok(vxl_story::encode(&runner))
+    }
+
+    fn wrap(version: u16, story: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&MAGIC);
+        out.extend_from_slice(&version.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(story.len() as u32).to_le_bytes());
+        if version >= 2 {
+            out.extend_from_slice(&0u64.to_le_bytes());
+        }
+        out.extend_from_slice(story);
+        out
+    }
+
+    #[test]
+    fn identity_reads_v1_and_v4_headers() -> Result<(), Box<dyn std::error::Error>> {
+        let story = story_bytes()?;
+        let v1 = wrap(1, &story);
+        let v4 = wrap(4, &story);
+        let a = save_identity(&v1).ok_or("v1 头应能解析")?;
+        let b = save_identity(&v4).ok_or("v4 头应能解析")?;
+        if a != b {
+            return Err(format!("v1/v4 身份不一致：{a:?} vs {b:?}").into());
+        }
+        Ok(())
+    }
 }
