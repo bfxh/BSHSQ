@@ -397,6 +397,8 @@ guard  guard_count u32           （v4 起；v2/v3 视为 0）
   或同 epoch 但指纹不同的档（回滚点之后的全部“未来”）就地 `quarantine`；同时把 `last`
   清空 —— 回滚后 tick 会变小，留着旧 `last` 会把补写压到旧 tick 追上来，这期间盘上可能
   一份都没有；清空后下一拍立刻补写回滚后的当前状态，否则重启会把玩家退回回滚前。
+  没有在飞档的外部回滚（`Runtime::rewind`、剧情分支）由 `tick*` 入口兜住：记住上一份
+  成功档的剧情 epoch，当前 epoch 更小就同样清 `last` 并清扫未来代次。
   清扫后的不变量在 Lean 里锚成 `VxlStory/Autosave.lean`：
   `purged_not_future`（剩下的都不晚于回滚点）与 `future_not_mem_purge`
   （未来的一定被清掉），另有 `purge_subset` 保证不会凭空造档。

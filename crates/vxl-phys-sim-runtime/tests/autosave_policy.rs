@@ -798,6 +798,70 @@ fn rollback_resets_the_autosave_schedule() -> TestResult {
     Ok(())
 }
 
+/// 没有在飞档的外部回滚（直接 rewind）：节拍同样要归零，不能等旧 tick。
+#[test]
+fn external_rewind_resets_the_schedule_without_a_pending_save() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-external-rewind-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    let mut auto = Autosave::new(2);
+    if auto.tick_disk_async(&mut rt, &store)? != Some(0) {
+        return Err("首帧应排上后台档".into());
+    }
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(DiskDone::Saved(0)) => {}
+        other => return Err(format!("首份应保存，实得 {other:?}").into()),
+    }
+
+    rt.advance_story(0)?;
+    // 两帧才到一次节拍：第二帧存下 beat1，last 落在 2。
+    let first = auto.frame(&mut rt, &store)?;
+    if first.queued.is_some() {
+        return Err("还没到节拍就排了档".into());
+    }
+    let second = auto.frame(&mut rt, &store)?;
+    if second.queued.is_none() {
+        return Err("到节拍应排档".into());
+    }
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(DiskDone::Saved(_)) => {}
+        other => return Err(format!("beat1 的档应保存，实得 {other:?}").into()),
+    }
+
+    // 没有任何在飞档，直接退回 beat0。
+    rt.rewind()?;
+    let report = auto.frame(&mut rt, &store)?;
+    if report.rewound != 0 {
+        return Err("这条回滚是调用方做的，帧内不该再退".into());
+    }
+    if report.queued.is_none() {
+        return Err("外部回滚后没有立刻补写".into());
+    }
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(DiskDone::Saved(_)) => {}
+        other => return Err(format!("外部回滚后的补写应成功，实得 {other:?}").into()),
+    }
+    if auto.last() != Some(rt.world().tick) {
+        return Err("外部回滚后节拍没有落在当前 tick".into());
+    }
+
+    drop(rt);
+    let mut fresh = Runtime::new(scene()?)?;
+    fresh.attach_story(story()?);
+    guard(&mut fresh)?;
+    fresh.load_newest(&store)?;
+    if fresh.story().map(|r| r.state().cur()) != Some(BeatId(0)) {
+        return Err("重启没有读回回滚后的节点".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
 /// 世界破了：帧入口先自愈回退，再按回退后的状态写档；重启读回的是回退后的帧。
 #[test]
 fn frame_recovers_a_broken_world_before_saving() -> TestResult {

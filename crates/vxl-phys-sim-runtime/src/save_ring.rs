@@ -111,6 +111,10 @@ impl Default for SaveRing {
 pub struct Autosave {
     every: u64,
     last: Option<u64>,
+    /// 上一份成功档的剧情 epoch：当前 epoch 更小就是外部回滚。
+    last_epoch: Option<u64>,
+    /// 是否已经成功写过盘；回滚清 `last` 时不能把首档轻量化又打开。
+    wrote: bool,
     /// `Some(千分比)` = 自适应；`None` = 固定节拍。
     budget: Option<u16>,
     last_cost: Option<Duration>,
@@ -186,6 +190,8 @@ impl Autosave {
         Self {
             every: if every == 0 { 1 } else { every },
             last: None,
+            last_epoch: None,
+            wrote: false,
             budget: None,
             last_cost: None,
             first_tick: 0,
@@ -201,6 +207,8 @@ impl Autosave {
         Self {
             every: 1,
             last: None,
+            last_epoch: None,
+            wrote: false,
             budget: Some(if per_mille == 0 {
                 1
             } else if per_mille > 1000 {
@@ -281,10 +289,30 @@ impl Autosave {
         }
     }
 
+    /// 外部回滚（epoch 变小）后重置节拍并清掉盘上的未来代次。
+    ///
+    /// 回滚可能发生在没有在飞档的时候（`Runtime::rewind`/剧情分支），
+    /// 只靠 poll 的 stale 判据抓不到；这里用“当前 epoch < 上一份成功档的 epoch”
+    /// 兜住，避免 `last` 停在回滚前把补写压到旧 tick 追上来。
+    fn invalidate_if_rewound(&mut self, rt: &Runtime, dir: Option<&crate::SaveDir>) {
+        let Some(saved) = self.last_epoch else {
+            return;
+        };
+        if story_epoch(rt) >= saved {
+            return;
+        }
+        self.last = None;
+        self.last_epoch = None;
+        if let Some(dir) = dir {
+            quarantine_future(dir, rt);
+        }
+    }
+
     /// 每帧调一次：到期且世界健全才写；歪世界跳过、不算一次成功。
     ///
     /// 返回写入时的世界帧（`Some`）或“这帧没写”（`None`）。除歪世界外的错误照常上抛。
     pub fn tick(&mut self, rt: &mut Runtime) -> Result<Option<u64>, crate::SaveIoError> {
+        self.invalidate_if_rewound(rt, None);
         let tick = rt.world().tick;
         if !self.due(tick) {
             return Ok(None);
@@ -293,6 +321,7 @@ impl Autosave {
         match rt.push_autosave() {
             Ok(()) => {
                 self.last = Some(tick);
+                self.last_epoch = Some(story_epoch(rt));
                 self.observe(started.elapsed(), rt.world().config.dt);
                 Ok(Some(tick))
             }
@@ -328,6 +357,7 @@ impl Autosave {
         dir: &crate::SaveDir,
         depth: usize,
     ) -> Result<Option<u64>, crate::FileError> {
+        self.invalidate_if_rewound(rt, Some(dir));
         let tick = rt.world().tick;
         if !self.due(tick) {
             return Ok(None);
@@ -339,20 +369,25 @@ impl Autosave {
         }
         let started = Instant::now();
         // 首份盘档可以只保进度、不带历史：崩溃恢复要的是当前帧，不是回滚深度。
-        let depth = if self.light_first && self.last.is_none() {
+        let depth = if self.light_first && !self.wrote {
             0
         } else {
             depth
         };
+        let epoch = story_epoch(rt);
         let bytes = rt.encode_save_with(depth)?;
         // 先落盘；失败也把同一份字节推进环，至少保住内存回退点。
         let committed = dir.commit(&bytes);
         rt.ring_mut().push(bytes);
         rt.world_mut().invalidate_warm_start();
         self.last = Some(tick);
+        self.last_epoch = Some(epoch);
         self.observe(started.elapsed(), rt.world().config.dt);
         match committed {
-            Ok(_) => Ok(Some(tick)),
+            Ok(_) => {
+                self.wrote = true;
+                Ok(Some(tick))
+            }
             Err(err) => Err(crate::FileError::Store(err)),
         }
     }
@@ -366,6 +401,7 @@ impl Autosave {
         rt: &mut Runtime,
         dir: &crate::SaveDir,
     ) -> Result<Option<u64>, crate::FileError> {
+        self.invalidate_if_rewound(rt, Some(dir));
         if self.pending.is_some() {
             return Ok(None);
         }
@@ -539,12 +575,15 @@ impl Autosave {
                     // 节拍回到“还没写过”：回滚后 tick 可能比 last 小，留着 last
                     // 会把补写一路压到旧 tick 追上来，这期间盘上可能一份都没有。
                     self.last = None;
+                    self.last_epoch = None;
                     Ok(DiskDone::Stale(done.tick))
                 } else {
                     if let Some(bytes) = bytes {
                         rt.ring_mut().push(bytes);
                         rt.world_mut().invalidate_warm_start();
                         self.last = Some(done.tick);
+                        self.last_epoch = Some(done.epoch);
+                        self.wrote = true;
                     }
                     Ok(DiskDone::Saved(done.tick))
                 }
@@ -556,12 +595,18 @@ impl Autosave {
                         rt.ring_mut().push(bytes);
                         rt.world_mut().invalidate_warm_start();
                         self.last = Some(done.tick);
+                        self.last_epoch = Some(done.epoch);
                     }
                 }
                 Err(err)
             }
         }
     }
+}
+
+/// 当前剧情 epoch（没接叙事层按 0）。
+fn story_epoch(rt: &Runtime) -> u64 {
+    rt.story().map(|r| r.state().epoch()).unwrap_or(0)
 }
 
 /// 回滚后清扫盘上“未来”的代次：剧情 epoch 大于当前，或同 epoch 但状态不同。
