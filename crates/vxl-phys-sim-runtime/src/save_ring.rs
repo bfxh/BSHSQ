@@ -122,10 +122,30 @@ pub struct Autosave {
     pending: Option<Pending>,
 }
 
+/// 后台存档完成后的归类：正常入环，或因中途回滚而作废。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiskDone {
+    /// 已进环、已记账。
+    Saved(u64),
+    /// 捕获后剧情回滚过：字节不进环，盘上那份就地隔离。
+    Stale(u64),
+}
+
+/// 捕获时的身份：完成时用来判断中途有没有回滚/重走。
+struct Done {
+    tick: u64,
+    /// 捕获时的剧情 epoch；完成时当前 epoch 更小 ⇒ 中途回滚过。
+    epoch: u64,
+    /// 捕获时的剧情状态指纹：同 epoch 也可能因重走而不同。
+    digest: u64,
+    /// 完成时若作废，用它把刚写下的那一代隔离掉。
+    dir: crate::SaveDir,
+    started: Instant,
+}
+
 /// 后台存档任务：主线程只等结果，不等编码和磁盘。
 struct Pending {
-    tick: u64,
-    started: Instant,
+    done: Done,
     rx: Receiver<(Option<Vec<u8>>, Result<u64, crate::FileError>)>,
     handle: JoinHandle<()>,
 }
@@ -346,8 +366,11 @@ impl Autosave {
         };
         let image = rt.save_image(depth)?;
         let captured = image.tick();
+        let epoch = image.epoch();
+        let digest = image.digest();
         let (tx, rx) = mpsc::channel();
         let target = dir.to_owned();
+        let watch = dir.to_owned();
         let handle = thread::Builder::new()
             .name("vxl-autosave".into())
             .spawn(move || {
@@ -362,8 +385,13 @@ impl Autosave {
             })
             .map_err(|err| crate::FileError::Store(crate::StoreError::Io(err)))?;
         self.pending = Some(Pending {
-            tick: captured,
-            started: Instant::now(),
+            done: Done {
+                tick: captured,
+                epoch,
+                digest,
+                dir: watch,
+                started: Instant::now(),
+            },
             rx,
             handle,
         });
@@ -377,9 +405,10 @@ impl Autosave {
 
     /// 每帧调一次：领走后台结果。`None` = 还没有结果。
     ///
-    /// 成功/盘失败都会把已编好的字节推进环（盘失败不丢帧）；只有编码失败时
-    /// 没有字节可推，环不动。盘错误照原样返回，调用方可降级继续。
-    pub fn poll_disk(&mut self, rt: &mut Runtime) -> Option<Result<u64, crate::FileError>> {
+    /// 盘失败不丢帧：字节照常进环、节拍照走，错误原样返回。
+    /// 捕获后剧情 epoch 变小（中途回滚过）⇒ 字节不进环，盘上那一代就地隔离，
+    /// 返回 [`DiskDone::Stale`]；否则返回 [`DiskDone::Saved`]。
+    pub fn poll_disk(&mut self, rt: &mut Runtime) -> Option<Result<DiskDone, crate::FileError>> {
         let pending = self.pending.as_ref()?;
         let payload = match pending.rx.try_recv() {
             Ok(payload) => payload,
@@ -387,27 +416,24 @@ impl Autosave {
             Err(TryRecvError::Disconnected) => {
                 let failed = self.pending.take()?;
                 let _ = failed.handle.join();
-                self.observe(failed.started.elapsed(), rt.world().config.dt);
+                self.observe(failed.done.started.elapsed(), rt.world().config.dt);
                 return Some(Err(crate::FileError::Store(crate::StoreError::Io(
                     std::io::Error::other("autosave worker exited without a result"),
                 ))));
             }
         };
-        let done = self.pending.take()?;
-        let _ = done.handle.join();
-        let cost = done.started.elapsed();
-        let (bytes, result) = payload;
-        if let Some(bytes) = bytes {
-            rt.ring_mut().push(bytes);
-            rt.world_mut().invalidate_warm_start();
-            self.last = Some(done.tick);
-        }
-        self.observe(cost, rt.world().config.dt);
-        Some(result.map(|_| done.tick))
+        let pending = self.pending.take()?;
+        let Pending {
+            done,
+            rx: _,
+            handle,
+        } = pending;
+        let _ = handle.join();
+        Some(self.finish(rt, done, payload))
     }
 
     /// 阻塞到后台那一份完成（退出前用）。没有在飞的任务则返回 `None`。
-    pub fn flush_disk(&mut self, rt: &mut Runtime) -> Option<Result<u64, crate::FileError>> {
+    pub fn flush_disk(&mut self, rt: &mut Runtime) -> Option<Result<DiskDone, crate::FileError>> {
         self.pending.as_ref()?;
         if let Some(result) = self.poll_disk(rt) {
             return Some(result);
@@ -417,17 +443,65 @@ impl Autosave {
             Ok(payload) => payload,
             Err(_) => return self.poll_disk(rt),
         };
-        let done = self.pending.take()?;
-        let _ = done.handle.join();
+        let pending = self.pending.take()?;
+        let Pending {
+            done,
+            rx: _,
+            handle,
+        } = pending;
+        let _ = handle.join();
+        Some(self.finish(rt, done, payload))
+    }
+
+    /// 统一收尾：判回滚、入环/隔离、记节拍。
+    fn finish(
+        &mut self,
+        rt: &mut Runtime,
+        done: Done,
+        payload: (Option<Vec<u8>>, Result<u64, crate::FileError>),
+    ) -> Result<DiskDone, crate::FileError> {
         let cost = done.started.elapsed();
         let (bytes, result) = payload;
-        if let Some(bytes) = bytes {
-            rt.ring_mut().push(bytes);
-            rt.world_mut().invalidate_warm_start();
-            self.last = Some(done.tick);
-        }
+        let current = rt.story().map(|r| r.state().epoch()).unwrap_or(0);
+        // 回滚：epoch 直接变小。重走到同一 epoch：剧情状态指纹必须一致。
+        let stale = if current < done.epoch {
+            true
+        } else if current == done.epoch {
+            let now = rt
+                .story()
+                .map(|r| crate::save_runtime::story_digest(&vxl_story::encode(r)))
+                .unwrap_or(done.digest);
+            now != done.digest
+        } else {
+            false
+        };
         self.observe(cost, rt.world().config.dt);
-        Some(result.map(|_| done.tick))
+        match result {
+            Ok(gen) => {
+                if stale {
+                    let _ = done.dir.quarantine(gen);
+                    Ok(DiskDone::Stale(done.tick))
+                } else {
+                    if let Some(bytes) = bytes {
+                        rt.ring_mut().push(bytes);
+                        rt.world_mut().invalidate_warm_start();
+                        self.last = Some(done.tick);
+                    }
+                    Ok(DiskDone::Saved(done.tick))
+                }
+            }
+            Err(err) => {
+                // 盘失败仍保这一帧；但回滚后的旧帧不能进环。
+                if !stale {
+                    if let Some(bytes) = bytes {
+                        rt.ring_mut().push(bytes);
+                        rt.world_mut().invalidate_warm_start();
+                        self.last = Some(done.tick);
+                    }
+                }
+                Err(err)
+            }
+        }
     }
 }
 

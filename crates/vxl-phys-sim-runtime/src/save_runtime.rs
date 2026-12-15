@@ -61,6 +61,10 @@ const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 /// FNV-1a 64：先喂头（校验和之前那截），再喂载荷。
+pub(crate) fn story_digest(bytes: &[u8]) -> u64 {
+    checksum_of(bytes, &[])
+}
+
 fn checksum_of(head: &[u8], payload: &[u8]) -> u64 {
     let mut h = FNV_OFFSET;
     for part in [head, payload] {
@@ -352,6 +356,9 @@ fn put(out: &mut Vec<u8>, part: &[u8]) {
 /// 后台线程；这样 22 MB 的编码不再占帧，帧循环只付一次 `Vec` 拷贝。
 pub(crate) struct SaveImage {
     tick: u64,
+    epoch: u64,
+    /// 捕获时剧情状态的指纹：同 epoch 也可能因回滚重走而状态不同。
+    digest: u64,
     story: Vec<u8>,
     bodies: Vec<BodyPose>,
     history: Vec<crate::SavePoint>,
@@ -362,6 +369,16 @@ impl SaveImage {
     /// 存档时捕获的世界帧。
     pub(crate) fn tick(&self) -> u64 {
         self.tick
+    }
+
+    /// 捕获时的剧情 epoch：完成时若当前 epoch 更小，说明中途回滚过。
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// 捕获时剧情状态的指纹。
+    pub(crate) fn digest(&self) -> u64 {
+        self.digest
     }
 
     /// 把冻结的数据编成 `VXLR` 字节。纯函数，不碰世界、不碰磁盘。
@@ -429,6 +446,7 @@ impl crate::Runtime {
         let depth = depth.min(crate::rewind::MAX_SAVES);
         let runner = self.story().ok_or(SaveIoError::NoStory)?;
         let story = vxl_story::encode(runner);
+        let digest = story_digest(&story);
         // 直接按当前世界构造体表：只分配一次，不经过 `SavePoint` 再拷一遍。
         let b = &self.world().bodies;
         let bodies: Vec<BodyPose> = (0..b.len())
@@ -460,6 +478,8 @@ impl crate::Runtime {
         let guards = crate::world_gate::manifest(self);
         Ok(SaveImage {
             tick: self.world().tick,
+            epoch: cur_epoch,
+            digest,
             story,
             bodies,
             history,

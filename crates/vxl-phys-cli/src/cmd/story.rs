@@ -8,7 +8,7 @@
 use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene};
 use vxl_phys_sim::SimId;
-use vxl_phys_sim_runtime::{Autosave, FileError, Runtime, SaveDir, SaveIoError};
+use vxl_phys_sim_runtime::{Autosave, DiskDone, FileError, Runtime, SaveDir, SaveIoError};
 use vxl_story::{build, decode, encode, Beat, BeatId, Edge, Guard, StoryRunner, Tri};
 
 /// 一块地板 + 一个落体 + 一个运动学体。
@@ -81,6 +81,7 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
     let mut auto_writes = 0usize;
     let mut auto_disk_errors = 0usize;
     let mut auto_skipped = 0usize;
+    let mut auto_stale = 0usize;
     for tick in 0..ticks {
         runtime.step_gated().map_err(|e| e.to_string())?;
         match tick {
@@ -111,7 +112,8 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
         }
         // 每帧领一次结果；完成才记“写成功”，盘错误只降级不打断。
         match autosave.poll_disk(&mut runtime) {
-            Some(Ok(_)) => auto_writes += 1,
+            Some(Ok(DiskDone::Saved(_))) => auto_writes += 1,
+            Some(Ok(DiskDone::Stale(_))) => auto_stale += 1,
             Some(Err(FileError::Store(_))) => auto_disk_errors += 1,
             Some(Err(err)) => return Err(err.to_string()),
             None => {}
@@ -121,7 +123,8 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
     }
     // 退出前把最后一份在飞的档等完，别让进程先走。
     match autosave.flush_disk(&mut runtime) {
-        Some(Ok(_)) => auto_writes += 1,
+        Some(Ok(DiskDone::Saved(_))) => auto_writes += 1,
+        Some(Ok(DiskDone::Stale(_))) => auto_stale += 1,
         Some(Err(FileError::Store(_))) => auto_disk_errors += 1,
         Some(Err(err)) => return Err(err.to_string()),
         None => {}
@@ -166,11 +169,12 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
         ticks, bodies, cur, epoch, breaks, saved.len(), rejected
     ));
     out.push_str(&format!(
-        "自动存档：{} 份（环 + 盘，后台编码，每 {} 帧，共 {} 帧；忙时跳过 {} 拍；歪帧跳过且不消耗间隔）\n",
+        "自动存档：{} 份（环 + 盘，后台编码，每 {} 帧，共 {} 帧；忙时跳过 {} 拍，回滚作废 {} 份；歪帧跳过且不消耗间隔）\n",
         auto_writes,
         autosave.every(),
         ticks,
-        auto_skipped
+        auto_skipped,
+        auto_stale
     ));
     match recovery {
         Some(line) => out.push_str(&line),

@@ -8,7 +8,7 @@ use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene, SceneError};
 use vxl_phys_sim::SimId;
 use vxl_phys_sim_runtime::{
-    Autosave, FileError, Runtime, SaveDir, SaveIoError, WorldGuardExt, WorldReq,
+    Autosave, DiskDone, FileError, Runtime, SaveDir, SaveIoError, WorldGuardExt, WorldReq,
 };
 use vxl_story::{build, Beat, BeatId, Edge, GraphError, Guard, StoryRunner};
 
@@ -348,7 +348,7 @@ fn missing_story_still_errors_out() -> TestResult {
 fn wait_disk(
     auto: &mut Autosave,
     rt: &mut Runtime,
-) -> Result<Result<u64, FileError>, Box<dyn std::error::Error>> {
+) -> Result<Result<DiskDone, FileError>, Box<dyn std::error::Error>> {
     for _ in 0..2000 {
         if let Some(result) = auto.poll_disk(rt) {
             return Ok(result);
@@ -384,7 +384,7 @@ fn async_autosave_encodes_and_writes_off_the_frame() -> TestResult {
         return Err("同一时间不该有两份在飞".into());
     }
     match wait_disk(&mut auto, &mut rt)? {
-        Ok(0) => {}
+        Ok(DiskDone::Saved(0)) => {}
         other => return Err(format!("首份后台档应完成第 0 帧，实得 {other:?}").into()),
     }
     if rt.ring().len() != 1 || store.entries()?.len() != 1 {
@@ -399,7 +399,7 @@ fn async_autosave_encodes_and_writes_off_the_frame() -> TestResult {
         return Err("第 1 帧应再排一份".into());
     }
     match wait_disk(&mut auto, &mut rt)? {
-        Ok(1) => {}
+        Ok(DiskDone::Saved(1)) => {}
         other => return Err(format!("第二份后台档应完成第 1 帧，实得 {other:?}").into()),
     }
     if rt.ring().len() != 2 || store.entries()?.len() != 2 {
@@ -450,11 +450,91 @@ fn async_disk_failure_keeps_the_frame_in_ring() -> TestResult {
         return Err("目录恢复后应再排一份".into());
     }
     match wait_disk(&mut auto, &mut rt)? {
-        Ok(1) => {}
+        Ok(DiskDone::Saved(1)) => {}
         other => return Err(format!("补盘应成功，实得 {other:?}").into()),
     }
     if rt.ring().len() != 2 || store.entries()?.len() != 1 {
         return Err("后台补盘形状不对".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 捕获后剧情回滚：这一份不能进环、盘上那代要隔离，下一拍重写当前状态。
+#[test]
+fn rollback_in_flight_discards_the_save() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-stale-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    // 先推进到“见门”，让后台档捕获 epoch = 1。
+    rt.advance_story(0)?;
+    let mut auto = Autosave::new(1);
+    if auto.tick_disk_async(&mut rt, &store)? != Some(0) {
+        return Err("首帧应排上后台档".into());
+    }
+
+    // 在飞期间退回去：完成时 epoch = 0 < 捕获时的 1。
+    rt.rewind()?;
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(DiskDone::Stale(0)) => {}
+        other => return Err(format!("回滚后的后台档应作废，实得 {other:?}").into()),
+    }
+    if rt.ring().len() != 0 || auto.last().is_some() {
+        return Err("作废的档进了环或记了节拍".into());
+    }
+    if store.entries()?.len() != 0 {
+        return Err("作废的盘档没有被隔离，重启会退回到回滚前".into());
+    }
+
+    // 同一帧立刻补写当前（回滚后）状态，恢复环与盘。
+    if auto.tick_disk_async(&mut rt, &store)? != Some(0) {
+        return Err("作废后应能立刻补写".into());
+    }
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(DiskDone::Saved(0)) => {}
+        other => return Err(format!("补写当前状态应成功，实得 {other:?}").into()),
+    }
+    if rt.ring().len() != 1 || store.entries()?.len() != 1 {
+        return Err("补写形状不对".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 回滚后重走到同一 epoch（状态已不同）：靠剧情指纹识别，仍作废。
+#[test]
+fn replay_to_same_epoch_is_still_stale() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-replay-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    rt.advance_story(0)?;
+    let mut auto = Autosave::new(1);
+    if auto.tick_disk_async(&mut rt, &store)? != Some(0) {
+        return Err("首帧应排上后台档".into());
+    }
+
+    // 退回去，改一个旗标，再走回同一 epoch：节点一样，状态不一样。
+    rt.rewind()?;
+    rt.story_mut()
+        .ok_or("story detached")?
+        .set_flag(0, vxl_story::Tri::Open)?;
+    rt.advance_story(0)?;
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(DiskDone::Stale(0)) => {}
+        other => return Err(format!("重走后的后台档应作废，实得 {other:?}").into()),
+    }
+    if rt.ring().len() != 0 || store.entries()?.len() != 0 {
+        return Err("重走后的旧档进了环或留在盘上".into());
     }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
