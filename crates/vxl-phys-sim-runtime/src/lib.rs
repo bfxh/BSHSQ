@@ -82,6 +82,8 @@ pub enum RuntimeError {
         /// 当前世界的体数。
         found: usize,
     },
+    /// 回滚屏障写不进去：拒绝回滚（状态一个字节都没动），避免崩后读回未来档。
+    RollbackBarrier,
 }
 
 impl From<SceneError> for RuntimeError {
@@ -117,6 +119,7 @@ impl std::fmt::Display for RuntimeError {
                 f,
                 "save point shape mismatch: saved {expected} bodies, world has {found}"
             ),
+            Self::RollbackBarrier => write!(f, "could not persist the rollback barrier"),
             Self::WorldRejected(broken) => write!(
                 f,
                 "world invariant #{} of beat {} rejected the entry (body {:?})",
@@ -140,6 +143,7 @@ impl std::error::Error for RuntimeError {
             | Self::StoryFrozen(_)
             | Self::NoSavePoint(_)
             | Self::SaveShape { .. }
+            | Self::RollbackBarrier
             | Self::NotBoundToBeat { .. }
             | Self::WorldRejected(_)
             | Self::WorldBroken(_) => None,
@@ -256,17 +260,23 @@ impl Runtime {
         self.rollback_seq
     }
 
-    /// 回滚成功后的落盘动作：把目标 epoch 与当前最大代次钉到屏障里。
+    /// 回滚前的落盘动作：把目标 epoch 与当前最大代次钉到屏障里。
     ///
-    /// 失败不改变回滚结果（内存里的回滚已经生效），但会失去“下一次补写前崩掉”
-    /// 的保护；正常磁盘不应走到这里。
-    pub(crate) fn note_rollback(&mut self) {
+    /// 返回 `false` 表示屏障写不进去；调用方必须在**动状态之前**拒绝回滚，
+    /// 否则崩在下一帧补写之前会读回未来档。
+    pub(crate) fn note_rollback_at(&mut self, epoch: u64) -> bool {
         let Some(dir) = self.save_dir.as_ref() else {
-            return;
+            self.rollback_seq = self.rollback_seq.wrapping_add(1);
+            return true;
         };
-        let epoch = self.story().map(|r| r.state().epoch()).unwrap_or(0);
-        self.rollback_seq = self.rollback_seq.wrapping_add(1);
-        let _ = dir.mark_rollback(epoch, self.rollback_seq);
+        let next = self.rollback_seq.wrapping_add(1);
+        match dir.mark_rollback(epoch, next) {
+            Ok(_) => {
+                self.rollback_seq = next;
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     /// 推进一个固定 tick。

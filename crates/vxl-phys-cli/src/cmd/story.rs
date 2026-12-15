@@ -143,7 +143,7 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
             recovered.gen,
             recovered.skipped,
             reboot_tick,
-            reboot_node.map_or(u32::MAX, |n| n),
+            reboot_node.unwrap_or(u32::MAX),
             reboot_y.map_or("?".to_string(), |y| format!("{y:.3}"))
         ))
     } else {
@@ -218,8 +218,8 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
             };
             out.push_str(&format!(
                 "回滚 {} → {}（回到 epoch {}）：落体 y {y0} → {y1}（世界一起退回）\n",
-                cur_before.map_or(u32::MAX, |c| c),
-                cur_after.map_or(u32::MAX, |c| c),
+                cur_before.unwrap_or(u32::MAX),
+                cur_after.unwrap_or(u32::MAX),
                 cp.epoch()
             ));
         }

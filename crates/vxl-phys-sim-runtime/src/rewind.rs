@@ -207,7 +207,11 @@ impl crate::Runtime {
         if !self.saves.iter().any(|s| s.story_epoch == epoch) {
             return Err(RuntimeError::NoSavePoint(at.unwrap_or(BeatId(0))));
         }
-        // 3) 先退剧情（叙事层自己的检查点栈），再退物理。
+        // 3) 先落屏障再动状态：写不进去就整次回滚拒绝，世界与剧情一个字节都不变。
+        if !self.note_rollback_at(epoch) {
+            return Err(RuntimeError::RollbackBarrier);
+        }
+        // 4) 先退剧情（叙事层自己的检查点栈），再退物理。
         let cp = match at {
             Some(b) => self
                 .story_mut()
@@ -220,7 +224,7 @@ impl crate::Runtime {
                 .rollback()
                 .map_err(RuntimeError::StoryRejected)?,
         };
-        // 4) 丢掉比目标更新的存档点（与剧情检查点栈同步收窄），再写回世界。
+        // 5) 丢掉比目标更新的存档点（与剧情检查点栈同步收窄），再写回世界。
         if let Some(i) = self.saves.iter().rposition(|s| s.story_epoch == cp.epoch()) {
             // 直接借字段（`world` 与 `saves` 互不重叠），不复制整份体状态。
             let tick = apply(&mut self.world, &self.saves[i])?;
@@ -228,8 +232,6 @@ impl crate::Runtime {
             self.snapshot_dirty = true;
             self.clock.set_tick(tick);
         }
-        // 回滚已经生效：立刻把屏障钉到盘上，崩在下一帧补写之前也不会读回未来档。
-        self.note_rollback();
         Ok(cp)
     }
 

@@ -166,10 +166,13 @@ pub struct FrameReport {
     pub queue_error: Option<crate::FileError>,
 }
 
+/// 后台任务回传：编码后的字节（作废时为 `None`）和提交代次。
+type JobResult = (Option<Vec<u8>>, Result<u64, crate::FileError>);
+
 /// 后台存档任务：主线程只等结果，不等编码和磁盘。
 struct Pending {
     done: Done,
-    rx: Receiver<(Option<Vec<u8>>, Result<u64, crate::FileError>)>,
+    rx: Receiver<JobResult>,
     handle: JoinHandle<()>,
 }
 

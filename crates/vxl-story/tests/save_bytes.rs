@@ -65,7 +65,7 @@ fn roundtrip_preserves_state_and_still_advances() -> TestResult {
 
 #[test]
 fn roundtrip_keeps_rollback_depth() -> TestResult {
-    let mut runner = demo()?;
+    let runner = demo()?;
     let bytes = encode(&runner);
     let mut loaded = decode(&bytes)?;
     let depth = runner.checkpoints().len();

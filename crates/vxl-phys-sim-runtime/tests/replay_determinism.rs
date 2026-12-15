@@ -146,9 +146,9 @@ fn bits(rt: &Runtime) -> Vec<u32> {
 fn load_starts_cold_even_in_a_warm_runtime() -> TestResult {
     use vxl_story::{build, Beat, BeatId, Edge, Guard};
 
-    let mut beats = vec![Beat::root("序章"), Beat::normal("节点", [BeatId(0)])];
+    let beats = vec![Beat::root("序章"), Beat::normal("节点", [BeatId(0)])];
     let edges = vec![Edge::new(BeatId(0), BeatId(1), Guard::open())];
-    let story = build(beats.drain(..).collect(), edges)?;
+    let story = build(beats, edges)?;
     let config = RuntimeConfig::new().with_threads(4);
 
     // 存档：跑 30 帧后落一份档（这时求解器是热的）。
@@ -200,9 +200,9 @@ fn save_then_continue_matches_load_then_continue() -> TestResult {
     use vxl_phys_sim_runtime::SaveDir;
     use vxl_story::{build, Beat, BeatId, Edge, Guard};
 
-    let mut beats = vec![Beat::root("序章"), Beat::normal("节点", [BeatId(0)])];
+    let beats = vec![Beat::root("序章"), Beat::normal("节点", [BeatId(0)])];
     let edges = vec![Edge::new(BeatId(0), BeatId(1), Guard::open())];
-    let story = build(beats.drain(..).collect(), edges)?;
+    let story = build(beats, edges)?;
     let config = RuntimeConfig::new().with_threads(4);
 
     let mut dir = std::env::temp_dir();
@@ -251,9 +251,9 @@ fn save_then_continue_matches_load_then_continue() -> TestResult {
 fn autosave_then_continue_matches_ring_restore() -> TestResult {
     use vxl_story::{build, Beat, BeatId, Edge, Guard};
 
-    let mut beats = vec![Beat::root("序章"), Beat::normal("节点", [BeatId(0)])];
+    let beats = vec![Beat::root("序章"), Beat::normal("节点", [BeatId(0)])];
     let edges = vec![Edge::new(BeatId(0), BeatId(1), Guard::open())];
-    let story = build(beats.drain(..).collect(), edges)?;
+    let story = build(beats, edges)?;
     let config = RuntimeConfig::new().with_threads(4);
 
     let mut rt = Runtime::with_config(scene(2000)?, config)?;
@@ -301,9 +301,9 @@ fn autosave_then_continue_matches_ring_restore() -> TestResult {
 fn rewind_then_replay_lands_on_the_same_bits() -> TestResult {
     use vxl_story::{build, Beat, BeatId, Edge, Guard};
 
-    let mut beats = vec![Beat::root("序章"), Beat::normal("节点", [BeatId(0)])];
+    let beats = vec![Beat::root("序章"), Beat::normal("节点", [BeatId(0)])];
     let edges = vec![Edge::new(BeatId(0), BeatId(1), Guard::open())];
-    let story = build(beats.drain(..).collect(), edges)?;
+    let story = build(beats, edges)?;
 
     let config = RuntimeConfig::new().with_threads(4);
     let mut rt = Runtime::with_config(scene(2000)?, config)?;

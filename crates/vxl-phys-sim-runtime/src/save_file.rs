@@ -191,7 +191,7 @@ impl SaveDir {
                 out.push((gen, entry.path()));
             }
         }
-        out.sort_by(|a, b| b.0.cmp(&a.0));
+        out.sort_by_key(|pair| std::cmp::Reverse(pair.0));
         Ok(out)
     }
 
@@ -202,8 +202,9 @@ impl SaveDir {
 
     /// **落回滚屏障**：把“接下来只认 `epoch` 及更早，或代次大于 `max_gen`”钉到盘上。
     ///
-    /// 在 `Runtime::rewind*` 成功之后立刻调用。这样即使进程在下一帧补写之前崩掉，
-    /// 重启时 `load_newest` 也不会把回滚前的未来档当成最新。返回钉住的 `max_gen`。
+    /// 在 `Runtime::rewind*` **动状态之前**调用；写失败要拒绝这次回滚。这样即使进程
+    /// 在下一帧补写之前崩掉，重启时 `load_newest` 也不会把回滚前的未来档当成最新。
+    /// 返回钉住的 `max_gen`。
     pub fn mark_rollback(&self, epoch: u64, seq: u64) -> Result<u64, StoreError> {
         // 预留一代：覆盖“屏障落下瞬间还有一份 worker commit 在飞”的窗口。
         // 回滚后第一份新档正好可能拿到这个代次，靠 epoch == 目标放行。
@@ -285,7 +286,7 @@ impl SaveDir {
                 None => continue,
             };
             let tmp = tmp_gen(text);
-            let gen = parse_gen(text).or_else(|| parse_bad(text)).or_else(|| tmp);
+            let gen = parse_gen(text).or_else(|| parse_bad(text)).or(tmp);
             if let Some(gen) = gen {
                 max = Some(max.map_or(gen, |seen| seen.max(gen)));
             }
@@ -340,7 +341,7 @@ impl SaveDir {
             }
         }
         // 隔离档留证据，但不许无界长：只留最新 `slots` 份，更旧的现场才清。
-        bad.sort_by(|a, b| b.0.cmp(&a.0));
+        bad.sort_by_key(|pair| std::cmp::Reverse(pair.0));
         for (_, path) in bad.iter().skip(self.slots) {
             removed += remove_if_present(path)?;
         }

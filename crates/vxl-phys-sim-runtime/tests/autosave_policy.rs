@@ -8,7 +8,8 @@ use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene, SceneError};
 use vxl_phys_sim::SimId;
 use vxl_phys_sim_runtime::{
-    Autosave, DiskDone, FileError, Runtime, SaveDir, SaveIoError, WorldGuardExt, WorldReq,
+    Autosave, DiskDone, FileError, Runtime, RuntimeError, SaveDir, SaveIoError, WorldGuardExt,
+    WorldReq,
 };
 use vxl_story::{build, Beat, BeatId, Edge, GraphError, Guard, StoryRunner};
 
@@ -473,7 +474,7 @@ fn async_autosave_encodes_and_writes_off_the_frame() -> TestResult {
     if auto.tick_disk_async(&mut rt, &store)? != Some(0) {
         return Err("首帧应把后台写档排上".into());
     }
-    if rt.ring().len() != 0 {
+    if !rt.ring().is_empty() {
         return Err("编码还没完成就往环里塞了".into());
     }
     if !auto.busy() {
@@ -583,10 +584,10 @@ fn rollback_in_flight_discards_the_save() -> TestResult {
         Ok(DiskDone::Stale(0)) => {}
         other => return Err(format!("回滚后的后台档应作废，实得 {other:?}").into()),
     }
-    if rt.ring().len() != 0 || auto.last().is_some() {
+    if !rt.ring().is_empty() || auto.last().is_some() {
         return Err("作废的档进了环或记了节拍".into());
     }
-    if store.entries()?.len() != 0 {
+    if !store.entries()?.is_empty() {
         return Err("作废的盘档没有被隔离，重启会退回到回滚前".into());
     }
 
@@ -632,7 +633,7 @@ fn replay_to_same_epoch_is_still_stale() -> TestResult {
         Ok(DiskDone::Stale(0)) => {}
         other => return Err(format!("重走后的后台档应作废，实得 {other:?}").into()),
     }
-    if rt.ring().len() != 0 || store.entries()?.len() != 0 {
+    if !rt.ring().is_empty() || !store.entries()?.is_empty() {
         return Err("重走后的旧档进了环或留在盘上".into());
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -732,7 +733,7 @@ fn frame_entry_runs_and_leaves_no_pending() -> TestResult {
     if auto.busy() {
         return Err("flush 后仍有 pending 泄漏".into());
     }
-    if rt.ring().len() == 0 || store.entries()?.len() == 0 {
+    if rt.ring().is_empty() || store.entries()?.is_empty() {
         return Err("帧入口跑完环或盘是空的".into());
     }
     let expected = match last_saved {
@@ -799,7 +800,7 @@ fn self_heal_rewind_rejects_the_in_flight_save() -> TestResult {
             other => return Err(format!("在飞档应作废，实得 {other:?}").into()),
         },
     }
-    if rt.ring().len() != 0 || store.entries()?.len() != 0 {
+    if !rt.ring().is_empty() || !store.entries()?.is_empty() {
         return Err("回退前的档进了环或留在盘上".into());
     }
     if queued.is_none() {
@@ -955,6 +956,37 @@ fn external_rewind_resets_the_schedule_without_a_pending_save() -> TestResult {
         return Err("重启没有读回回滚后的节点".into());
     }
     let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 屏障写不进去：整次回滚拒绝，剧情与世界都不许动。
+#[test]
+fn barrier_failure_aborts_rewind_without_touching_state() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-barrier-fail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    rt.advance_story(0)?;
+    let before = rt.story().ok_or("story detached")?.state().epoch();
+    rt.bind_save_dir(&store);
+
+    // 把目录换成同名文件：mark_rollback 的 read_dir 必然失败。
+    std::fs::remove_dir_all(&dir)?;
+    std::fs::write(&dir, b"not a directory")?;
+    match rt.rewind() {
+        Err(RuntimeError::RollbackBarrier) => {}
+        other => return Err(format!("应拒绝回滚，实得 {other:?}").into()),
+    }
+    if rt.story().ok_or("story detached")?.state().epoch() != before
+        || rt.story().map(|r| r.state().cur()) != Some(BeatId(1))
+    {
+        return Err("屏障失败后剧情被动了".into());
+    }
+    let _ = std::fs::remove_file(&dir);
     Ok(())
 }
 
