@@ -15,6 +15,7 @@
 //! “最小下标”、“全坏才 none”三条。Rust 侧用 `tests/save_ring.rs` 行为对齐。
 
 use crate::{Runtime, WorldGuardExt};
+use std::time::{Duration, Instant};
 
 /// 环里默认留几份档。
 pub const RING_SLOTS: usize = 3;
@@ -95,15 +96,27 @@ impl Default for SaveRing {
 /// 自动存档节流：每 `every` 个世界帧尝试写一次环。
 ///
 /// 三条口径：
-/// - **到期才试**：距上次成功写档不足 `every` 帧就什么都不做；
+/// - **到期才试**：距上次写档不足 `every` 帧就什么都不做；
 /// - **歪帧不写、也不消耗间隔**：到期但世界不健全 ⇒ 跳过（返回 `Ok(None)`），
 ///   下一帧继续试 —— 否则玩家会在“刚歪了一下”之后白等 `every` 帧；
-/// - **只有成功才记账**：写失败不会把 `last` 推后，避免“失败一次就沉默一段”。
+/// - **只有环写成功才记账**：失败不会把 `last` 推后，避免“失败一次就沉默一段”。
+///
+/// 两种节拍：
+/// - [`Self::new`]：固定间隔，调用方自己定；
+/// - [`Self::adaptive`]：按**实测写档耗时**自动拉长。目标是把自动存档的均值开销
+///   压在每帧预算的千分比以内（`50` = 5%）。耗时涨 ⇒ 间隔立刻涨；耗时降 ⇒
+///   每次只减 1 帧，避免一次快盘把间隔打回 1、下帧又被慢盘顶回去。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Autosave {
     every: u64,
     last: Option<u64>,
+    /// `Some(千分比)` = 自适应；`None` = 固定节拍。
+    budget: Option<u16>,
+    last_cost: Option<Duration>,
 }
+
+/// 自适应的上限：600 帧（60Hz 下 10 秒）。再慢也不让崩溃丢掉十秒以上。
+const MAX_EVERY: u64 = 600;
 
 impl Autosave {
     /// `every == 0` 按 1 处理（每帧都试）。
@@ -111,12 +124,56 @@ impl Autosave {
         Self {
             every: if every == 0 { 1 } else { every },
             last: None,
+            budget: None,
+            last_cost: None,
         }
     }
 
-    /// 间隔（世界帧）。
+    /// 自适应节拍：`per_mille` 是允许自动存档占用的每帧预算千分比
+    /// （`50` = 5%，夹在 `1..=1000`）。首帧立即写，之后按实测耗时调间隔。
+    pub const fn adaptive(per_mille: u16) -> Self {
+        Self {
+            every: 1,
+            last: None,
+            budget: Some(if per_mille == 0 {
+                1
+            } else if per_mille > 1000 {
+                1000
+            } else {
+                per_mille
+            }),
+            last_cost: None,
+        }
+    }
+
+    /// 当前间隔（世界帧）。自适应模式下会随写档耗时变化。
     pub const fn every(&self) -> u64 {
         self.every
+    }
+
+    /// 自适应预算（千分比）；固定节拍为 `None`。
+    pub const fn budget(&self) -> Option<u16> {
+        self.budget
+    }
+
+    /// 上一次写档实测耗时（含编码、落盘、进环）；从未写过为 `None`。
+    pub const fn last_cost(&self) -> Option<Duration> {
+        self.last_cost
+    }
+
+    /// 把一次实测耗时折进节拍。固定模式只记成本，不动 `every`。
+    fn observe(&mut self, cost: Duration, dt: f32) {
+        self.last_cost = Some(cost);
+        let Some(per_mille) = self.budget else {
+            return;
+        };
+        let fitted = fit_every(cost, dt, per_mille);
+        if fitted > self.every {
+            self.every = fitted;
+        } else if fitted < self.every {
+            // 降档慢一点：一次快盘不代表以后都快。
+            self.every -= 1;
+        }
     }
 
     /// 上次真正写下这一帧的世界帧（环写成功即算，盘可能降级）；从未写过为 `None`。
@@ -140,9 +197,11 @@ impl Autosave {
         if !self.due(tick) {
             return Ok(None);
         }
+        let started = Instant::now();
         match rt.push_autosave() {
             Ok(()) => {
                 self.last = Some(tick);
+                self.observe(started.elapsed(), rt.world().config.dt);
                 Ok(Some(tick))
             }
             Err(crate::SaveIoError::WorldBroken(_)) => Ok(None),
@@ -186,16 +245,75 @@ impl Autosave {
             Err(crate::SaveIoError::WorldBroken(_)) => return Ok(None),
             Err(err) => return Err(crate::FileError::Save(err)),
         }
+        let started = Instant::now();
         let bytes = rt.encode_save_with(depth)?;
         // 先落盘；失败也把同一份字节推进环，至少保住内存回退点。
         let committed = dir.commit(&bytes);
         rt.ring_mut().push(bytes);
         rt.world_mut().invalidate_warm_start();
         self.last = Some(tick);
+        self.observe(started.elapsed(), rt.world().config.dt);
         match committed {
             Ok(_) => Ok(Some(tick)),
             Err(err) => Err(crate::FileError::Store(err)),
         }
+    }
+}
+
+/// 把“一次写档耗时”折算成“至少隔几帧”。`dt` 非有限/非正 ⇒ 1（不冒险拉长）。
+fn fit_every(cost: Duration, dt: f32, per_mille: u16) -> u64 {
+    if !dt.is_finite() || dt <= 0.0 {
+        return 1;
+    }
+    // 帧长先取整到微秒再换纳秒：0.02f32 这类表示误差不会把 25.0000006 顶成 26。
+    // 求解核心禁 f64（f64-gate），这里全用 f32 + 整数。
+    if dt > 1.0e6 {
+        return 1;
+    }
+    let frame_us = (dt * 1.0e6).round() as u128;
+    if frame_us == 0 {
+        return 1;
+    }
+    let budget_ns = (frame_us * 1000 * per_mille as u128).div_ceil(1000).max(1);
+    let needed = cost.as_nanos().div_ceil(budget_ns);
+    needed.min(MAX_EVERY as u128) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fit_every, Autosave};
+    use std::time::Duration;
+
+    #[test]
+    fn fit_stretches_to_the_frame_budget() {
+        // 50Hz 帧（20ms）× 5% = 1ms 预算；25ms 写档 ⇒ 25 帧。
+        let every = fit_every(Duration::from_millis(25), 0.02, 50);
+        assert_eq!(every, 25);
+        // 写档比预算还便宜 ⇒ 每帧都可以写。
+        assert_eq!(fit_every(Duration::from_micros(100), 0.02, 50), 1);
+    }
+
+    #[test]
+    fn fit_clamps_and_rejects_bad_dt() {
+        assert_eq!(fit_every(Duration::from_secs(60), 0.02, 50), 600);
+        assert_eq!(fit_every(Duration::from_millis(25), 0.0, 50), 1);
+        assert_eq!(fit_every(Duration::from_millis(25), f32::NAN, 50), 1);
+    }
+
+    #[test]
+    fn adaptive_raises_at_once_and_lowers_one_step() {
+        let mut auto = Autosave::adaptive(50);
+        auto.observe(Duration::from_millis(25), 0.02);
+        assert_eq!(auto.every(), 25);
+        assert_eq!(auto.last_cost(), Some(Duration::from_millis(25)));
+        // 快盘只降一档，不直接回 1。
+        auto.observe(Duration::from_micros(50), 0.02);
+        assert_eq!(auto.every(), 24);
+        // 固定节拍不受耗时影响。
+        let mut fixed = Autosave::new(2);
+        fixed.observe(Duration::from_millis(500), 0.02);
+        assert_eq!(fixed.every(), 2);
+        assert_eq!(fixed.budget(), None);
     }
 }
 

@@ -72,6 +72,9 @@ fn writes_every_n_frames() -> TestResult {
     if auto.tick(&mut rt)? != Some(0) {
         return Err("首帧应立即写一份".into());
     }
+    if auto.last_cost().is_none() {
+        return Err("写档后应记录实测耗时（自适应节拍的输入）".into());
+    }
     rt.step();
     if auto.tick(&mut rt)?.is_some() {
         return Err("间隔未到却写了".into());
