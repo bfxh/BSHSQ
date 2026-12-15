@@ -21,6 +21,10 @@ pub(crate) struct WarmManifold {
     pub(crate) n: u8,
     /// 求解印章（本 solve 调用是否刷新过；剪枝用，见 `warm 槽位表` 注）。
     pub(crate) seen: u32,
+    /// **代际**：`clear_warm_start` 只递增 `ImpulseSolver::warm_epoch` 不清表；
+    /// 查找按 `epoch != 当前代` 视为冷（同空表逐位一致），回写时原位覆盖并盖上
+    /// 当前代。这样清表是 O(1)，下一拍不再重建 40 万条 `warm_index`/稠密槽表。
+    pub(crate) epoch: u32,
 }
 
 impl WarmManifold {
@@ -29,6 +33,7 @@ impl WarmManifold {
         points: [WarmPoint::EMPTY; 4],
         n: 0,
         seen: 0,
+        epoch: 0,
     };
 
     #[inline]
@@ -54,3 +59,157 @@ pub(crate) const DEAD_KEY: WarmKey = (u32::MAX, u32::MAX, u32::MAX);
 
 /// warm 回写条目：(槽号（`u32::MAX` = 新键）, 键, 数据)。
 pub(crate) type WarmOutEntry = (u32, WarmKey, WarmManifold);
+
+/// 解算期 warm 只读视图：索引 + 稠密槽 + 当前代际。
+///
+/// 查找仍按 `warm_index` 给槽号（清表后映射保留，供原位回写复用），
+/// 但只有 `epoch` 与当前代相同的槽才交出冲量；过期槽等价冷启动。
+#[derive(Clone, Copy)]
+pub(crate) struct WarmView<'a> {
+    pub(crate) index: &'a HashMap<WarmKey, u32>,
+    pub(crate) slots: &'a [(WarmKey, WarmManifold)],
+    pub(crate) epoch: u32,
+}
+
+impl<'a> WarmView<'a> {
+    #[inline]
+    pub(crate) fn lookup(&self, key: WarmKey) -> (u32, Option<&'a WarmManifold>) {
+        let slot = self.index.get(&key).copied().unwrap_or(u32::MAX);
+        if slot == u32::MAX {
+            return (u32::MAX, None);
+        }
+        let (_, wm) = &self.slots[slot as usize];
+        let hit = if wm.epoch == self.epoch {
+            Some(wm)
+        } else {
+            None
+        };
+        (slot, hit)
+    }
+}
+
+/// 每体邻接链（两条单向链：key.0 一侧 / key.1 一侧），用于只沿清醒体剪枝 warm 槽。
+/// 槽被剪下或复用前先 O(1) 摘链，因此链上永远只有活槽。
+#[derive(Default)]
+pub(crate) struct WarmAdj {
+    head_a: Vec<u32>,
+    head_b: Vec<u32>,
+    next_a: Vec<u32>,
+    prev_a: Vec<u32>,
+    next_b: Vec<u32>,
+    prev_b: Vec<u32>,
+}
+
+impl WarmAdj {
+    pub(crate) fn ensure_bodies(&mut self, n: usize) {
+        if self.head_a.len() < n {
+            self.head_a.resize(n, u32::MAX);
+            self.head_b.resize(n, u32::MAX);
+        }
+    }
+
+    /// 把 `slot` 按 `key` 挂到两个端点的链头（`slot` 必须尚未挂链）。
+    pub(crate) fn attach(&mut self, slot: usize, key: WarmKey) {
+        let s = slot as u32;
+        if self.next_a.len() <= slot {
+            let grow = slot + 1 - self.next_a.len();
+            self.next_a.resize(self.next_a.len() + grow, u32::MAX);
+            self.prev_a.resize(self.next_a.len(), u32::MAX);
+            self.next_b.resize(self.next_a.len(), u32::MAX);
+            self.prev_b.resize(self.next_a.len(), u32::MAX);
+        }
+        let (a, b) = (key.0 as usize, key.1 as usize);
+        let ha = self.head_a[a];
+        self.prev_a[slot] = u32::MAX;
+        self.next_a[slot] = ha;
+        if ha != u32::MAX {
+            self.prev_a[ha as usize] = s;
+        }
+        self.head_a[a] = s;
+        let hb = self.head_b[b];
+        self.prev_b[slot] = u32::MAX;
+        self.next_b[slot] = hb;
+        if hb != u32::MAX {
+            self.prev_b[hb as usize] = s;
+        }
+        self.head_b[b] = s;
+    }
+
+    /// O(1) 摘链（剪枝/清空前调用）。
+    pub(crate) fn detach(&mut self, slot: usize, key: WarmKey) {
+        let (a, b) = (key.0 as usize, key.1 as usize);
+        let (pa, na) = (self.prev_a[slot], self.next_a[slot]);
+        if pa == u32::MAX {
+            self.head_a[a] = na;
+        } else {
+            self.next_a[pa as usize] = na;
+        }
+        if na != u32::MAX {
+            self.prev_a[na as usize] = pa;
+        }
+        let (pb, nb) = (self.prev_b[slot], self.next_b[slot]);
+        if pb == u32::MAX {
+            self.head_b[b] = nb;
+        } else {
+            self.next_b[pb as usize] = nb;
+        }
+        if nb != u32::MAX {
+            self.prev_b[nb as usize] = pb;
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.head_a.fill(u32::MAX);
+        self.head_b.fill(u32::MAX);
+        self.next_a.clear();
+        self.prev_a.clear();
+        self.next_b.clear();
+        self.prev_b.clear();
+    }
+}
+
+/// 稠密剪枝的清醒体版本：等价于「扫全表，删去 `seen != stamp && 双清醒`」，
+/// 但只沿清醒体的 `a` 侧链访问候选槽（双清醒对必然出现在它们的 `a` 体链上）。
+pub(crate) fn prune_warm_awake(
+    bodies: &BodySet,
+    warm_slots: &mut [(WarmKey, WarmManifold)],
+    warm_index: &mut HashMap<WarmKey, u32>,
+    warm_free: &mut Vec<u32>,
+    warm_adj: &mut WarmAdj,
+    stamp: u32,
+) {
+    let n = bodies.len().min(warm_adj.head_a.len());
+    for x in 0..n {
+        if !bodies.is_dynamic_or_kinematic(x) || !bodies.awake[x] {
+            continue;
+        }
+        let mut cur = warm_adj.head_a[x];
+        while cur != u32::MAX {
+            let next = warm_adj.next_a[cur as usize];
+            let slot = cur as usize;
+            let key = warm_slots[slot].0;
+            if key.0 == x as u32 && warm_slots[slot].1.seen != stamp && bodies.awake[key.1 as usize]
+            {
+                warm_index.remove(&key);
+                warm_adj.detach(slot, key);
+                warm_slots[slot].0 = DEAD_KEY;
+                warm_free.push(cur);
+            }
+            cur = next;
+        }
+        let mut cur = warm_adj.head_b[x];
+        while cur != u32::MAX {
+            let next = warm_adj.next_b[cur as usize];
+            let slot = cur as usize;
+            let key = warm_slots[slot].0;
+            if key.1 == x as u32 && warm_slots[slot].1.seen != stamp && bodies.awake[key.0 as usize]
+            {
+                warm_index.remove(&key);
+                warm_adj.detach(slot, key);
+                warm_slots[slot].0 = DEAD_KEY;
+                warm_free.push(cur);
+            }
+            cur = next;
+        }
+    }
+}

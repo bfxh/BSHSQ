@@ -1,4 +1,4 @@
-//! **旧档升级**：`VXLR` v1 → v2（补校验和）。
+//! **旧档升级**：`VXLR` v1 → 当前版本（v5，补校验和）。
 //!
 //! v1 与 v2 的差别只有头长度与校验和，体记录一字不差；所以升级必须是**逐位可复现**的
 //! 字节搬运 —— 这里用“先降级再升级，结果应与原档逐位相同”来钉死这条。
@@ -108,8 +108,8 @@ fn upgrade_refuses_anything_that_is_not_a_whole_v1() -> TestResult {
     let v2 = rt.encode_save()?;
 
     match upgrade_save_v1(&v2) {
-        Err(SaveIoError::Version(4)) => {}
-        other => return Err(format!("当前版档应报 Version(4)，实际 {other:?}").into()),
+        Err(SaveIoError::Version(5)) => {}
+        other => return Err(format!("当前版档应报 Version(5)，实际 {other:?}").into()),
     }
     match upgrade_save_v1(b"XXXX") {
         Err(SaveIoError::Magic) => {}

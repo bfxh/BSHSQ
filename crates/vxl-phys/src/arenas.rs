@@ -6,12 +6,15 @@ use super::*;
 #[derive(Debug)]
 pub struct FrameArenas {
     pub hash: PhaseArena,
+    /// 活跃体索引 scratch（动态/运动学且清醒，升序）：跨子步复用容量。
+    pub(crate) active: Vec<u32>,
 }
 
 impl FrameArenas {
     pub fn new() -> Self {
         Self {
             hash: PhaseArena::with_capacity(HASH_SCRATCH_BYTES),
+            active: Vec::new(),
         }
     }
 }

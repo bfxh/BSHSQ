@@ -64,6 +64,17 @@ impl Integrator {
             bodies.set_rot(i, q);
         }
     }
+
+    /// 与 [`Self::integrate_positions`] 逐位一致，但只走调用方给的活跃体索引
+    /// （升序、动态/运动学且清醒）：大量睡眠体时省去对全表的类型/清醒位扫描。
+    pub fn integrate_positions_active(bodies: &mut BodySet, active: &[u32], dt: f32) {
+        for &i in active {
+            let i = i as usize;
+            bodies.position[i] = bodies.position[i] + bodies.linvel[i] * dt;
+            let q = bodies.rot(i).integrate_angular(bodies.angvel(i), dt);
+            bodies.set_rot(i, q);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -95,6 +106,46 @@ mod tests {
             (got - analytic).abs() < 1e-3,
             "got {got}, analytic {analytic}"
         );
+    }
+
+    #[test]
+    fn active_positions_match_full_table() {
+        let mut a = BodySet::new();
+        a.push_static(Shape::Sphere { radius: 1.0 }, Vec3::ZERO, Quat::IDENTITY);
+        a.push_dynamic(
+            Shape::Sphere { radius: 0.5 },
+            Vec3::new(1.0, 2.0, 3.0),
+            Quat::IDENTITY,
+            1.0,
+        );
+        a.push_dynamic(
+            Shape::Sphere { radius: 0.5 },
+            Vec3::new(-1.0, 0.5, 2.0),
+            Quat::IDENTITY,
+            1.0,
+        );
+        a.push_kinematic(
+            Shape::Sphere { radius: 0.5 },
+            Vec3::new(2.0, 0.0, 1.0),
+            Quat::IDENTITY,
+        );
+        a.set_linvel(1, Vec3::new(0.5, -1.0, 2.0));
+        a.set_angvel(1, Vec3::new(0.1, 0.2, -0.3));
+        a.awake[2] = false;
+        a.set_linvel(2, Vec3::new(9.0, 9.0, 9.0));
+        a.set_linvel(3, Vec3::new(-0.25, 0.0, 0.5));
+        a.set_angvel(3, Vec3::new(0.0, 0.4, 0.0));
+        let mut b = a.clone();
+        let active: Vec<u32> = (0..a.len())
+            .filter(|&i| a.is_dynamic_or_kinematic(i) && a.awake[i])
+            .map(|i| i as u32)
+            .collect();
+        Integrator::integrate_positions(&mut a, 1.0 / 60.0);
+        Integrator::integrate_positions_active(&mut b, &active, 1.0 / 60.0);
+        for i in 0..a.len() {
+            assert_eq!(a.position[i], b.position[i]);
+            assert_eq!(a.rot(i), b.rot(i));
+        }
     }
 
     #[test]

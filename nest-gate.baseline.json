@@ -8,6 +8,7 @@
   "crates/vxl-phys-narrow/src/gjk.rs": 1,
   "crates/vxl-phys-narrow/src/mesh_pair.rs": 1,
   "crates/vxl-phys-sim-runtime/src/save_file.rs": 1,
+  "crates/vxl-phys-sim-runtime/src/save_ring.rs": 1,
   "crates/vxl-phys-soft/src/cloth/ext/selfcollide.rs": 1,
   "crates/vxl-phys-terrain/src/mesh.rs": 1,
   "crates/vxl-phys-terrain/src/voxel/surface.rs": 1,

@@ -264,7 +264,8 @@ vxl_story::load(graph, cur, done, flags, epoch) -> Result<StoryRunner, LoadError
 **第二个坑在 warm-start**：求解器的接触冲量表是跨帧保留的。回滚只把体搬回旧位置、不清这张表，
 下一帧就会拿**未来那条时间线**的冲量去推现在的世界 —— 位置对得上，轨迹对不上（`tests/replay_determinism.rs`
 的“回滚后重演”用例就是在这里红的：第 14 个字开始分叉）。修法是把检查点定成**冷接触边界**：
-`World::invalidate_warm_start()` 清空 warm 表，`advance_story` 成功推进后调用一次（原时间线从冷态继续），
+`World::invalidate_warm_start()` 使 warm 表**懒惰代际失效**（求解器 epoch +1，旧槽等价冷启动；
+40 万条槽表/索引保留供下一拍原位回写，不再重建），`advance_story` 成功推进后调用一次（原时间线从冷态继续），
 `apply_parts`（回滚/读档）也调用一次（重演也从冷态开始）—— 两边起点相同，重演才逐位落回同一点。
 代价是推进节点那一帧少一次 warm 命中，剧情推进是低频操作，可忽略。
 
@@ -285,7 +286,7 @@ vxl_story::load(graph, cur, done, flags, epoch) -> Result<StoryRunner, LoadError
 `VXLS` 只写剧情，读回来「剧情能退、物理退不动」。`VXLR` 在它外面套一层，把**当前世界**也写进去：
 
 ```text
-magic "VXLR" 4 | version u16 (=4) | world_tick u64 | body_count u32 | story_len u32 | sum u64
+magic "VXLR" 4 | version u16 (=5) | world_tick u64 | body_count u32 | story_len u32 | sum u64
 story  story_len × u8            （内含 VXLS v2，解码末步强制审计）
 bodies body_count × 57           （pos 12 | rot 16 | linvel 12 | angvel 12 | awake 1 | sleep 4）
 hist   history_count u32         （v3 起；v2 视为 0）
@@ -300,7 +301,8 @@ guard  guard_count u32           （v4 起；v2/v3 视为 0）
   要诊断/造现场请用 `encode_save`（纯函数，不做这道检查）或 `ring_mut().push(...)`。
 - **读档必审计**：`story` 段走 `vxl_story::decode`，破损档拿不到运行时，世界一个字节不动；
 - **先校验后落笔**：校验和、长度账、解码、体数比对全在写世界之前做完 —— 坏字节不留半个状态；
-- **内容校验和**（v2 新增）：`sum` 是 FNV-1a 64，覆盖**除它自己以外的整个头部 + 全部载荷**。
+- **内容校验和**（v2 新增；v5 换 XXH3-64）：`sum` 覆盖**除它自己以外的整个头部 + 全部载荷**。
+  v2–v4 旧档按 FNV-1a 64 校验，v5 起用 XXH3-64（多 MB 载荷宽并行哈希）。
   只做结构校验是不够的 —— 位翻转只要不破坏结构（比如某个 `pos.x` 的最低位、帧号）就会静默通过，
   世界从错误状态开始跑，这正是「歪档跑起来」。它防的是意外位翻转、半截写入与拼接，不是密码学对手。
   历史段也在载荷里，所以历史被改一样被抓。
@@ -577,9 +579,9 @@ guard  guard_count u32           （v4 起；v2/v3 视为 0）
   完备性（`allDone_iff`），闭包展开由 Rust 的 `walk` 负责并有测试。
 - 没有接渲染、输入、对话系统。字节格式见 §7.1（`save`），但那只是编解码，
   Lean 不证序列化往返，往返由 `tests/save_bytes.rs` 行为兜底。
-- **校验和不在 Lean 里**：`VXLR` 的 FNV-1a 64 是字节层的事，证它等于重述算法本身；
+- **校验和不在 Lean 里**：`VXLR` 的校验和（v5 起 XXH3-64，v2–v4 为 FNV-1a 64）是字节层的事，证它等于重述算法本身；
   这里改用更强的行为口径 —— `tests/runtime_save.rs` 把存档的每个字节每一位各翻一次，
-  要求全部被拒。**单比特**之外的多比特碰撞没有穷举（FNV 不是密码学哈希），
+  要求全部被拒。**单比特**之外的多比特碰撞没有穷举（不是密码学哈希），
   要抗恶意篡改得换成带密钥的校验，那属于存档加密范畴，不在本层。
   v1 升级（`upgrade_save_v1`）同理：它只保证**升级之后**的档可校验；v1 本身没有校验和，
   升级无法证明“当时没坏”—— 那由长度账、`VXLS` 解码与剧情审计三道拦着。

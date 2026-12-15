@@ -367,20 +367,30 @@ impl World {
         film::pass(self, dt);
         // 6) 位置积分。
         let t0 = vxl_phys_core::probe::start();
+        // 活跃体索引（升序）：本子步所有求解/唤醒都已发生，后续位置积分、快进补转、
+        // CCD 只需遍历清醒的动态/运动学体；睡眠体状态不变。scratch 跨子步复用容量。
+        let mut active = std::mem::take(&mut self.arenas.active);
+        active.clear();
+        for i in 0..self.bodies.len() {
+            if self.bodies.is_dynamic_or_kinematic(i) && self.bodies.awake[i] {
+                active.push(i as u32);
+            }
+        }
         // 6.0) CCD 预算收口：**位置积分之前**限速（否则回扫窗口不等于真实位移，见 sweep.rs）。
-        crate::world_ccd::sweep::clamp_flagged(self, dt);
+        crate::world_ccd::sweep::clamp_flagged(self, dt, &active);
         // S2（默认开）：快转运动学体的姿态按子步推进，积分时不转，积分后分 N 份补转并逐份推离。
-        let (spins, pre) = crate::world_ccd::spin_prepass(self, dt);
-        Integrator::integrate_positions(&mut self.bodies, dt);
+        let (spins, pre) = crate::world_ccd::spin_prepass_active(self, dt, &active);
+        Integrator::integrate_positions_active(&mut self.bodies, &active, dt);
         crate::world_ccd::spin_advance(self, dt, &spins, &pre);
         self.timings.integrate_pos_us += vxl_phys_core::probe::us(t0);
         stabilization_pass(self, dt);
         // 7) 选择性 CCD（§4.12）：对高速体回扫本子步位移，命中即钳位 + 清法向速度。
         let t0 = vxl_phys_core::probe::start();
-        let flagged = self.ccd_pass(dt);
+        let flagged = self.ccd_pass(dt, &active);
         // P17：CCD 的位置钳位不看关节约束 ⇒ 钳完把相关关节的锚点位置级拉回（`flagged` 空 ⇒ 零成本）。
         self.joints.project_after_ccd(&mut self.bodies, &flagged);
         self.timings.ccd_us += vxl_phys_core::probe::us(t0);
+        self.arenas.active = active;
     }
 }
 

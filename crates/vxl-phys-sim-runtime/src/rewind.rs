@@ -13,6 +13,8 @@
 //! ⚠️ 恢复必须让宽相全量重建（[`vxl_phys::World::invalidate_broadphase`]）：AABB 是增量
 //! 维护的，睡着的体在恢复后仍是睡着的，增量分支会直接跳过它们 ⇒ 包围盒停在旧位置。
 
+use std::sync::Arc;
+
 use vxl_phys::World;
 use vxl_story::{BeatId, Checkpoint, Violation};
 
@@ -35,12 +37,17 @@ pub(crate) struct BodyPose {
 }
 
 /// 一份物理存档点：`story_epoch` 指「存档时剧情处于哪个 epoch」。
+///
+/// `bodies` 用 `Arc<Vec<BodyPose>>` 共享：存档点一旦捕获就不可变，读档历史
+/// （以及 `save_image` 冻结的 `history`）之间克隆只增引用计数，不再深拷
+/// 每份 5.7 MB 的体表。`Arc<Vec<_>>` 而非 `Arc<[_]>` 是为了让 `capture`
+/// 直接移交已建好的 `Vec`，连转换为切片的一次分配+拷贝也省掉。
 #[derive(Clone, Debug)]
 pub struct SavePoint {
     tick: u64,
     story_epoch: u64,
     beat: BeatId,
-    bodies: Vec<BodyPose>,
+    bodies: Arc<Vec<BodyPose>>,
 }
 
 impl SavePoint {
@@ -75,7 +82,7 @@ impl SavePoint {
             tick,
             story_epoch,
             beat,
-            bodies,
+            bodies: Arc::new(bodies),
         }
     }
 }
@@ -98,7 +105,7 @@ fn capture(world: &World, story_epoch: u64, beat: BeatId) -> SavePoint {
         tick: world.tick,
         story_epoch,
         beat,
-        bodies,
+        bodies: Arc::new(bodies),
     }
 }
 
@@ -230,6 +237,7 @@ impl crate::Runtime {
             let tick = apply(&mut self.world, &self.saves[i])?;
             self.saves.truncate(i + 1);
             self.snapshot_dirty = true;
+            self.snapshot_full = true;
             self.clock.set_tick(tick);
         }
         Ok(cp)

@@ -186,6 +186,11 @@ pub struct Runtime {
     /// `tick`/`time_s`，跳过全量重填（100 万体 10.9 ms → 0）。任何能改世界的出口
     /// （非 idle 的 `step`、`presettle`、`world_mut`、运动学驱动）都必须把它标 `true`。
     snapshot_dirty: bool,
+    /// **强制整表重建**：逃逸口/读档/回滚等绕过正常 `step` 的改动无法用活跃位推断
+    /// 哪些行变了 ⇒ 置 `true`；正常 `step` 只置 `snapshot_dirty`（走增量）。
+    snapshot_full: bool,
+    /// 上次快照时每一行是否为「动态/运动学且清醒」：增量更新据此覆盖刚睡下那一帧。
+    snapshot_active: Vec<bool>,
     story: StoryLink,
     /// **剧情节点 → 场景体号**。空 = 不限制驱动（默认、向后兼容）；一旦有绑定，
     /// 每帧只允许驱动**当前节点**绑定的体 —— 剧情没到那一段，玩家就推不动它。
@@ -242,7 +247,8 @@ impl Runtime {
         }
 
         let clock = FixedClock::new(world.config.dt)?;
-        let snapshot = Snapshot::with_capacity(scene.len());
+        let scene_len = scene.len();
+        let snapshot = Snapshot::with_capacity(scene_len);
         Ok(Self {
             world,
             clock,
@@ -250,6 +256,8 @@ impl Runtime {
             bodies,
             snapshot,
             snapshot_dirty: true,
+            snapshot_full: true,
+            snapshot_active: Vec::with_capacity(scene_len),
             story: StoryLink::empty(),
             beat_bodies: Vec::new(),
             saves: Vec::new(),
@@ -409,6 +417,7 @@ impl Runtime {
     pub fn presettle(&mut self) -> usize {
         self.step();
         self.snapshot_dirty = true; // 置睡改了 `awake`/速度 ⇒ 快照必须重填
+        self.snapshot_full = true;
         self.world.settle_initial()
     }
 
@@ -430,6 +439,7 @@ impl Runtime {
     /// 可变世界（逃逸口）：拿它就直接改状态，绕过早退判据 ⇒ 快照必须重填。
     pub fn world_mut(&mut self) -> &mut World {
         self.snapshot_dirty = true;
+        self.snapshot_full = true;
         &mut self.world
     }
 
@@ -450,24 +460,54 @@ impl Runtime {
             self.snapshot.time_s = time_s;
             return &self.snapshot;
         }
+        let n = self.bodies.len();
         let world = &self.world;
-        let scene = &self.scene;
-        let snapshot = &mut self.snapshot;
-        snapshot.tick = tick;
-        snapshot.time_s = time_s;
-        snapshot.bodies.clear();
-        for (spec, &body) in scene.bodies().iter().zip(&self.bodies) {
-            let i = body as usize;
-            snapshot.bodies.push(BodyState {
-                id: spec.id,
-                position: world.bodies.position[i],
-                rotation: world.bodies.rot(i),
-                linvel: world.bodies.linvel[i],
-                angvel: world.bodies.angvel(i),
-            });
+        let wb = &world.bodies;
+        let full = self.snapshot_full
+            || self.snapshot.bodies.len() != n
+            || self.snapshot_active.len() != n;
+        {
+            let snapshot = &mut self.snapshot;
+            let active = &mut self.snapshot_active;
+            snapshot.tick = tick;
+            snapshot.time_s = time_s;
+            if full {
+                snapshot.bodies.clear();
+                active.clear();
+                for (spec, &body) in self.scene.bodies().iter().zip(&self.bodies) {
+                    let i = body as usize;
+                    snapshot.bodies.push(BodyState {
+                        id: spec.id,
+                        position: wb.position[i],
+                        rotation: wb.rot(i),
+                        linvel: wb.linvel[i],
+                        angvel: wb.angvel(i),
+                    });
+                    active.push(wb.is_dynamic_or_kinematic(i) && wb.awake[i]);
+                }
+            } else {
+                // 增量：静态/睡眠体的状态不可能被物理推进改到；正常 step 只可能
+                // 改「本帧清醒」或「上一帧清醒（这一帧刚睡下，末态仍要覆盖）」的行。
+                for (row, (&body, _spec)) in self.bodies.iter().zip(self.scene.bodies()).enumerate()
+                {
+                    let i = body as usize;
+                    let now = wb.is_dynamic_or_kinematic(i) && wb.awake[i];
+                    if now || active.get(row).copied().unwrap_or(false) {
+                        let state = &mut snapshot.bodies[row];
+                        state.position = wb.position[i];
+                        state.rotation = wb.rot(i);
+                        state.linvel = wb.linvel[i];
+                        state.angvel = wb.angvel(i);
+                    }
+                    if let Some(flag) = active.get_mut(row) {
+                        *flag = now;
+                    }
+                }
+            }
         }
+        self.snapshot_full = false;
         self.snapshot_dirty = false;
-        snapshot
+        &self.snapshot
     }
 
     /// 接上叙事层；此后玩家驱动要过 [`Self::story_allows_motion`] 的闸。

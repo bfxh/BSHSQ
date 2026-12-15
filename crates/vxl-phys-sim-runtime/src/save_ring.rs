@@ -127,6 +127,8 @@ pub struct Autosave {
     light_first: bool,
     /// 后台正在编码/落盘的那一份；同一时间只允许一份。
     pending: Option<Pending>,
+    /// 常驻后台 worker（首次异步写档时懒启动，跨写档复用，避免每份档 CreateThread）。
+    worker: Option<Worker>,
 }
 
 /// 后台存档完成后的归类：正常入环，或因中途回滚而作废。
@@ -175,18 +177,78 @@ pub struct FrameReport {
 /// 后台任务回传：编码后的字节（作废时为 `None`）和提交代次。
 type JobResult = (Option<Vec<u8>>, Result<u64, crate::FileError>);
 
+/// 常驻后台 worker 的任务：冻结的存档输入 + 提交目标与序号 + 回传通道。
+struct AsyncJob {
+    image: crate::save_runtime::SaveImage,
+    target: crate::SaveDir,
+    seq: u64,
+    reply: mpsc::Sender<JobResult>,
+}
+
+/// 常驻后台 worker 句柄（Drop 时关通道并等当前任务收尾）。
+struct Worker {
+    tx: Option<mpsc::Sender<AsyncJob>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // 先断发送端，worker 的 `recv()` 才会返回 Err 退出；再 join，否则死锁。
+        drop(self.tx.take());
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn spawn_worker() -> Result<Worker, crate::FileError> {
+    let (tx, rx) = mpsc::channel::<AsyncJob>();
+    let handle = thread::Builder::new()
+        .name("vxl-autosave".into())
+        .spawn(move || {
+            while let Ok(job) = rx.recv() {
+                let payload = match job.image.encode() {
+                    Ok(bytes) => {
+                        // 核屏障、发号、rename 在 SaveDir 的同一把门里完成：
+                        // 捕获之后又回滚过 ⇒ `RolledBack`，一个字节不写；
+                        // 否则拿到的新代次必然越过屏障的 max_gen。
+                        match job
+                            .target
+                            .commit_seq(&bytes, job.seq)
+                            .map_err(crate::FileError::Store)
+                        {
+                            Ok(gen) => (Some(bytes), Ok(gen)),
+                            Err(err @ crate::FileError::Store(crate::StoreError::RolledBack)) => {
+                                (None, Err(err))
+                            }
+                            Err(err) => (Some(bytes), Err(err)),
+                        }
+                    }
+                    Err(err) => (None, Err(crate::FileError::Save(err))),
+                };
+                let _ = job.reply.send(payload);
+            }
+        })
+        .map_err(|err| crate::FileError::Store(crate::StoreError::Io(err)))?;
+    Ok(Worker {
+        tx: Some(tx),
+        handle: Some(handle),
+    })
+}
+
 /// 后台存档任务：主线程只等结果，不等编码和磁盘。
 struct Pending {
     done: Done,
     rx: Receiver<JobResult>,
-    handle: JoinHandle<()>,
 }
 
 impl Drop for Autosave {
     fn drop(&mut self) {
         if let Some(pending) = self.pending.take() {
-            let _ = pending.handle.join();
+            // 等当前任务把结果发回来（等价于旧实现的 join：在飞提交必须收尾）。
+            let _ = pending.rx.recv();
         }
+        drop(self.worker.take());
     }
 }
 
@@ -207,6 +269,7 @@ impl Autosave {
             first_tick: 0,
             light_first: false,
             pending: None,
+            worker: None,
         }
     }
 
@@ -231,6 +294,7 @@ impl Autosave {
             first_tick: 0,
             light_first: false,
             pending: None,
+            worker: None,
         }
     }
 
@@ -455,32 +519,33 @@ impl Autosave {
         let epoch = image.epoch();
         let digest = image.digest();
         let (tx, rx) = mpsc::channel();
+        if self.worker.is_none() {
+            self.worker = Some(spawn_worker()?);
+        }
         let target = dir.to_owned();
         let watch = dir.to_owned();
-        let handle = thread::Builder::new()
-            .name("vxl-autosave".into())
-            .spawn(move || {
-                let payload = match image.encode() {
-                    Ok(bytes) => {
-                        // 核屏障、发号、rename 在 SaveDir 的同一把门里完成：
-                        // 捕获之后又回滚过 ⇒ `RolledBack`，一个字节不写；
-                        // 否则拿到的新代次必然越过屏障的 max_gen。
-                        match target
-                            .commit_seq(&bytes, seq)
-                            .map_err(crate::FileError::Store)
-                        {
-                            Ok(gen) => (Some(bytes), Ok(gen)),
-                            Err(err @ crate::FileError::Store(crate::StoreError::RolledBack)) => {
-                                (None, Err(err))
-                            }
-                            Err(err) => (Some(bytes), Err(err)),
-                        }
-                    }
-                    Err(err) => (None, Err(crate::FileError::Save(err))),
-                };
-                let _ = tx.send(payload);
+        let Some(worker) = self.worker.as_ref() else {
+            return Err(crate::FileError::Store(crate::StoreError::Io(
+                std::io::Error::other("autosave worker missing"),
+            )));
+        };
+        let Some(worker_tx) = worker.tx.as_ref() else {
+            return Err(crate::FileError::Store(crate::StoreError::Io(
+                std::io::Error::other("autosave worker missing"),
+            )));
+        };
+        worker_tx
+            .send(AsyncJob {
+                image,
+                target,
+                seq,
+                reply: tx,
             })
-            .map_err(|err| crate::FileError::Store(crate::StoreError::Io(err)))?;
+            .map_err(|_| {
+                crate::FileError::Store(crate::StoreError::Io(std::io::Error::other(
+                    "autosave worker exited",
+                )))
+            })?;
         self.pending = Some(Pending {
             done: Done {
                 tick: captured,
@@ -491,7 +556,6 @@ impl Autosave {
                 started,
             },
             rx,
-            handle,
         });
         Ok(Some(tick))
     }
@@ -549,7 +613,6 @@ impl Autosave {
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => {
                 let failed = self.pending.take()?;
-                let _ = failed.handle.join();
                 self.observe(failed.done.started.elapsed(), rt.world().config.dt);
                 return Some(Err(crate::FileError::Store(crate::StoreError::Io(
                     std::io::Error::other("autosave worker exited without a result"),
@@ -557,12 +620,7 @@ impl Autosave {
             }
         };
         let pending = self.pending.take()?;
-        let Pending {
-            done,
-            rx: _,
-            handle,
-        } = pending;
-        let _ = handle.join();
+        let Pending { done, rx: _ } = pending;
         Some(self.finish(rt, done, payload))
     }
 
@@ -578,12 +636,7 @@ impl Autosave {
             Err(_) => return self.poll_disk(rt),
         };
         let pending = self.pending.take()?;
-        let Pending {
-            done,
-            rx: _,
-            handle,
-        } = pending;
-        let _ = handle.join();
+        let Pending { done, rx: _ } = pending;
         Some(self.finish(rt, done, payload))
     }
 

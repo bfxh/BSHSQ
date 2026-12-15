@@ -29,7 +29,21 @@ pub(crate) struct SpinSave {
 
 /// **积分前**挑出"每子步角位移 > skin"的运动学体并暂时清零其角速度（位置积分不转它们）。
 /// 返回的计划交给 [`spin_advance`] 在积分后按 N 份补上。
+#[cfg(test)]
 pub(crate) fn spin_prepass(world: &mut World, dt: f32) -> (Vec<SpinSave>, Vec<Vec3>) {
+    let active: Vec<u32> = (0..world.bodies.len())
+        .filter(|&i| world.bodies.is_dynamic_or_kinematic(i) && world.bodies.awake[i])
+        .map(|i| i as u32)
+        .collect();
+    spin_prepass_active(world, dt, &active)
+}
+
+/// 同 [`spin_prepass`]，但只扫调用方给的活跃体索引（升序）；不再全表扫 `body_type`。
+pub(crate) fn spin_prepass_active(
+    world: &mut World,
+    dt: f32,
+    active: &[u32],
+) -> (Vec<SpinSave>, Vec<Vec3>) {
     if !s2_enabled(&world.config) || !dt.is_finite() || dt <= 0.0 {
         return (Vec::new(), Vec::new());
     }
@@ -41,8 +55,9 @@ pub(crate) fn spin_prepass(world: &mut World, dt: f32) -> (Vec<SpinSave>, Vec<Ve
     //    一上来就快照全体位置 = 10 万体场景每子步拷 10 万个位置（1.2 MB）—— 那才是真代价。
     //    没有快转体 ⇒ 直接返回（**零分配**）；快转体存在时才付 ② 的快照钱。
     let mut out = Vec::new();
-    for (i, ty) in world.bodies.body_type.iter().enumerate() {
-        if *ty != vxl_phys_core::BodyType::Kinematic {
+    for &ii in active {
+        let i = ii as usize;
+        if world.bodies.body_type[i] != vxl_phys_core::BodyType::Kinematic {
             continue;
         }
         let omega = world.bodies.angvel(i);

@@ -1144,6 +1144,7 @@ dependencies = [
  "vxl-phys",
  "vxl-phys-sim",
  "vxl-story",
+ "xxhash-rust",
 ]
 
 [[package]]

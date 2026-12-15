@@ -107,7 +107,7 @@ fn cost(n: usize, depth: usize) -> Result<(u64, f64, f64), Box<dyn std::error::E
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
-        "存档成本（VXLR v3，{} 次取 p50，本机单位 ms）\n\
+        "存档成本（VXLR v5，{} 次取 p50，本机单位 ms）\n\
          {:>8} {:>5} {:>12} {:>10} {:>10}",
         REPS, "体数", "深度", "字节", "编码", "解码"
     );

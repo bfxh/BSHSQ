@@ -86,11 +86,12 @@ fn clamp_one(world: &mut World, i: usize, dt: f32) {
 /// `p1 − v·dt`，只有"限速后的 v"就是"本子步积分用的 v"时，那个窗口才等于真实走过的路径。
 /// 放在积分之后（本函数从 `ccd_pass` 里拆出来之前就是这么写的）会让第一个子步整段不受检——
 /// 实测 3000 m/s 的球第一子步就跳过 25 m，回扫窗口只剩 1.6 m，直接穿过薄墙。
-pub(crate) fn clamp_flagged(world: &mut World, dt: f32) {
+pub(crate) fn clamp_flagged(world: &mut World, dt: f32, active: &[u32]) {
     if !world.config.ccd_speed_threshold.is_finite() {
         return;
     }
-    for i in 0..world.bodies.len() {
+    for &ii in active {
+        let i = ii as usize;
         if ccd::needs_ccd(&world.bodies, i, &world.config, dt) {
             clamp_one(world, i, dt);
         }

@@ -229,6 +229,27 @@ cargo run --release -p vxl-phys-sim-runtime --example sim_bench -- \
 回归门 `tests/idle_snapshot.rs`：全睡连续 30 帧 `bodies` 逐位相同 + 缓冲指针不变 +
 `tick` 照常前进；唤醒后立刻反映新位置；`world_mut` 之后必须重填。
 
+活跃帧也不再全表转置：`snapshot_dirty` 只做**增量更新**（写当前清醒/运动学行 + 上一帧清醒
+刚睡下的行，后者保证终态被覆盖）；`world_mut` / `presettle` / 回滚 / 读档等逃逸口把
+`snapshot_full` 置真走全量重建。10 万体、1% 活跃实测单次 snapshot **1.32 → 0.08 ms**
+（增量与全量逐位一致的回归门在同一测试文件 `incremental_snapshot_matches_full_rebuild`）。
+
+### 稀疏活跃帧：warm 剪枝邻接链与活跃体索引
+
+100k 体 ~1% 活跃（`sim_bench --presettle --awake-frac 0.01`）此前每子步仍被几处 O(N) 表扫拖住：
+
+- **warm 剪枝**：原 `commit_warm_slots` 每子步扫 10 万条槽（约 0.8 ms/子步）。现在每条槽按
+  `key.0/key.1` 挂进两体各自的邻接双向链，只沿清醒的动态/运动学体的链剪枝（O(活跃度)），
+  命中集合与旧稠密扫相同（回归门 `warm_prune_follows_awake_adjacency`）；实测 0.85 → **0.05 ms/子步**；
+- **岛桶构建**：不再全表扫两遍 + 对 10 万睡眠体做 HashMap 查找；只扫一遍收集清醒体，
+  根→岛槽用代际戳数组，睡眠侧只从流形端点收集后升序去重（保持岛内体序逐位不变）。
+  实测算上 gather 0.55 → **0.07 ms/子步**；
+- **位置积分 / 旋转运动学补转 / CCD 限速与扫掠**：`World::substep` 在解算之后构建一次升序
+  活跃索引（`FrameArenas::active`，跨子步复用容量），这些相位只遍历活跃体；
+  `sim_bench` 100k 1% 活跃：`step_p50` **5.79 → 3.49 ms**、`tick_p50` 7.26 → 4.80 ms，
+  其中 `integrate_pos` 0.46 → 0.10 ms、`ccd` 0.31 → ≈0、`solve` 1.58 → 1.14 ms。
+  全睡早退与全醒路径语义不变（活跃体索引只含动态/运动学且清醒的体，升序 = 旧遍历序）。
+
 恒活跃场景（任何一帧都有体在动）在第一块就短路，代价是几次判空，不进误差。
 回归门 `tests/idle_early_exit.rs`：全睡帧零耗时 + 位置一根不动 + `tick` 照常推进；
 唤醒后下一帧立刻恢复；有运动学体 / 有气动域时不早退。

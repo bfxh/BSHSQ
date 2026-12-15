@@ -1116,9 +1116,9 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-integrate/src/lib.rs": {
-   "file_lines": 115,
-   "max_fn_lines": 35,
-   "max_type_members": 2
+   "file_lines": 166,
+   "max_fn_lines": 38,
+   "max_type_members": 3
   },
   "crates/vxl-phys-marine/src/lib.rs": {
    "file_lines": 33,
@@ -1441,13 +1441,13 @@
    "max_type_members": 7
   },
   "crates/vxl-phys-sim-runtime/src/lib.rs": {
-   "file_lines": 605,
-   "max_fn_lines": 38,
+   "file_lines": 645,
+   "max_fn_lines": 57,
    "max_type_members": 27
   },
   "crates/vxl-phys-sim-runtime/src/rewind.rs": {
-   "file_lines": 246,
-   "max_fn_lines": 48,
+   "file_lines": 254,
+   "max_fn_lines": 49,
    "max_type_members": 8
   },
   "crates/vxl-phys-sim-runtime/src/save_file.rs": {
@@ -1456,13 +1456,13 @@
    "max_type_members": 17
   },
   "crates/vxl-phys-sim-runtime/src/save_ring.rs": {
-   "file_lines": 851,
+   "file_lines": 904,
    "max_fn_lines": 73,
    "max_type_members": 12
   },
   "crates/vxl-phys-sim-runtime/src/save_runtime.rs": {
-   "file_lines": 796,
-   "max_fn_lines": 92,
+   "file_lines": 840,
+   "max_fn_lines": 99,
    "max_type_members": 6
   },
   "crates/vxl-phys-sim-runtime/src/story_link.rs": {
@@ -1491,8 +1491,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/idle_snapshot.rs": {
-   "file_lines": 107,
-   "max_fn_lines": 24,
+   "file_lines": 141,
+   "max_fn_lines": 32,
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/property_walk.rs": {
@@ -1911,8 +1911,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/constraint.rs": {
-   "file_lines": 385,
-   "max_fn_lines": 102,
+   "file_lines": 376,
+   "max_fn_lines": 93,
    "max_type_members": 6
   },
   "crates/vxl-phys-solver/src/constraint/friction.rs": {
@@ -1931,7 +1931,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/island.rs": {
-   "file_lines": 458,
+   "file_lines": 454,
    "max_fn_lines": 84,
    "max_type_members": 0
   },
@@ -1981,8 +1981,8 @@
    "max_type_members": 12
   },
   "crates/vxl-phys-solver/src/lib.rs": {
-   "file_lines": 99,
-   "max_fn_lines": 52,
+   "file_lines": 244,
+   "max_fn_lines": 76,
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/shock_budget.rs": {
@@ -1991,8 +1991,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/solver_impl.rs": {
-   "file_lines": 678,
-   "max_fn_lines": 87,
+   "file_lines": 736,
+   "max_fn_lines": 91,
    "max_type_members": 13
   },
   "crates/vxl-phys-solver/src/solver_impl/sleep.rs": {
@@ -2011,9 +2011,9 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/types.rs": {
-   "file_lines": 238,
+   "file_lines": 249,
    "max_fn_lines": 29,
-   "max_type_members": 21
+   "max_type_members": 28
   },
   "crates/vxl-phys-solver/src/warm.rs": {
    "file_lines": 34,
@@ -2021,9 +2021,9 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/warm_data.rs": {
-   "file_lines": 57,
-   "max_fn_lines": 3,
-   "max_type_members": 1
+   "file_lines": 216,
+   "max_fn_lines": 43,
+   "max_type_members": 4
   },
   "crates/vxl-phys-solver/src/warm_match.rs": {
    "file_lines": 172,
@@ -2411,7 +2411,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/arenas.rs": {
-   "file_lines": 73,
+   "file_lines": 76,
    "max_fn_lines": 9,
    "max_type_members": 7
   },
@@ -2501,17 +2501,17 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_ccd.rs": {
-   "file_lines": 32,
-   "max_fn_lines": 13,
+   "file_lines": 34,
+   "max_fn_lines": 15,
    "max_type_members": 1
   },
   "crates/vxl-phys/src/world_ccd/spin.rs": {
-   "file_lines": 260,
-   "max_fn_lines": 45,
+   "file_lines": 275,
+   "max_fn_lines": 50,
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_ccd/sweep.rs": {
-   "file_lines": 596,
+   "file_lines": 597,
    "max_fn_lines": 62,
    "max_type_members": 8
   },
@@ -2541,8 +2541,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_step.rs": {
-   "file_lines": 422,
-   "max_fn_lines": 88,
+   "file_lines": 432,
+   "max_fn_lines": 98,
    "max_type_members": 6
   },
   "crates/vxl-phys/src/world_step/added_mass.rs": {
@@ -4093,7 +4093,7 @@
   },
   "crates/vxl-phys-integrate::Integrator": {
    "fields": 0,
-   "methods": 4
+   "methods": 6
   },
   "crates/vxl-phys-marine::MarineConfig": {
    "fields": 6,
@@ -4275,8 +4275,12 @@
    "fields": 10,
    "methods": 0
   },
+  "crates/vxl-phys-sim-runtime::AsyncJob": {
+   "fields": 4,
+   "methods": 0
+  },
   "crates/vxl-phys-sim-runtime::Autosave": {
-   "fields": 10,
+   "fields": 11,
    "methods": 12
   },
   "crates/vxl-phys-sim-runtime::Cover": {
@@ -4324,7 +4328,7 @@
    "methods": 0
   },
   "crates/vxl-phys-sim-runtime::Pending": {
-   "fields": 3,
+   "fields": 2,
    "methods": 0
   },
   "crates/vxl-phys-sim-runtime::PhaseSample": {
@@ -4340,7 +4344,7 @@
    "methods": 0
   },
   "crates/vxl-phys-sim-runtime::Runtime": {
-   "fields": 14,
+   "fields": 16,
    "methods": 31
   },
   "crates/vxl-phys-sim-runtime::RuntimeConfig": {
@@ -4380,6 +4384,10 @@
    "methods": 8
   },
   "crates/vxl-phys-sim-runtime::Tick": {
+   "fields": 2,
+   "methods": 0
+  },
+  "crates/vxl-phys-sim-runtime::Worker": {
    "fields": 2,
    "methods": 0
   },
@@ -4556,7 +4564,7 @@
    "methods": 0
   },
   "crates/vxl-phys-solver::ImpulseSolver": {
-   "fields": 21,
+   "fields": 28,
    "methods": 16
   },
   "crates/vxl-phys-solver::IslandDiag": {
@@ -4582,6 +4590,10 @@
   "crates/vxl-phys-solver::SolverParams": {
    "fields": 0,
    "methods": 1
+  },
+  "crates/vxl-phys-solver::WarmAdj": {
+   "fields": 0,
+   "methods": 4
   },
   "crates/vxl-phys-solver::WarmManifold": {
    "fields": 0,
@@ -4728,7 +4740,7 @@
    "methods": 3
   },
   "crates/vxl-phys::FrameArenas": {
-   "fields": 1,
+   "fields": 2,
    "methods": 1
   },
   "crates/vxl-phys::Frozen": {

@@ -5,7 +5,7 @@
 //! 读档后剧情与世界严格对齐，不会出现「故事在第 3 拍、世界在第 900 帧」的错位。
 //!
 //! ```text
-//! magic "VXLR" 4 | version u16 (=4) | world_tick u64 | body_count u32 | story_len u32 | sum u64
+//! magic "VXLR" 4 | version u16 (=5) | world_tick u64 | body_count u32 | story_len u32 | sum u64
 //! story  story_len × u8            （内含 VXLS v2，解码末步强制审计）
 //! bodies body_count × 57           （pos 12 | rot 16 | linvel 12 | angvel 12 | awake 1 | sleep 4）
 //! hist   history_count u32         （v3 起；v2 视为 0）
@@ -14,9 +14,10 @@
 //!        × [ beat 4 | digest 8 ]   （规则指纹，见 `world_gate::manifest`）
 //! ```
 //!
-//! `sum` 是 FNV-1a 64，覆盖**除它自己以外的整个头部 + 全部载荷**：帧号、体数这些头字段
+//! `sum` 覆盖**除它自己以外的整个头部 + 全部载荷**：帧号、体数这些头字段
 //! 被改一样会被拒。它防的不是密码学对手，而是意外位翻转、半截写入与拼接 —— 也就是
-//! “结构还合法、内容已经歪了”的那类坏档。
+//! “结构还合法、内容已经歪了”的那类坏档。**v5 起用 XXH3-64**（对多 MB 载荷 ~几十 GB/s）；
+//! v2–v4 仍是 FNV-1a 64，读旧档按版本分派。
 //!
 //! 三条硬约束，和叙事侧同源：
 //! - **读档必审计**：`story` 段走 `vxl_story::decode`，破损档拿不到运行时，世界也不动；
@@ -39,10 +40,11 @@ use crate::RuntimeError;
 pub const MAGIC: [u8; 4] = *b"VXLR";
 /// 当前版本。
 ///
-/// v4 = v3 + **规则清单段**（尾部）：读档时核对“这些节点还挂着同一份规则”，
-/// 堵住“读档方忘了重新登记规则”这种静默失效。
-/// v3 仍可读（清单视为空，不检查规则）；v2 仍可读（历史与清单都视为空）；v1 走 [`upgrade_v1`]。
-pub const VERSION: u16 = 4;
+/// v5 = v4 + 校验和换 **XXH3-64**（多 MB 载荷从 ~4 GB/s 的串行 FNV 链换到宽并行哈希）。
+/// 头布局不变（sum 仍 8 字节）。
+/// v4 仍可读（FNV 校验，含规则清单）；v3 仍可读（清单视为空）；v2 仍可读（历史与
+/// 清单都视为空）；v1 走 [`upgrade_v1`]（升级产物直接是当前 v5）。
+pub const VERSION: u16 = 5;
 /// 单个体的定长记录：pos(12) + rot(16) + linvel(12) + angvel(12) + awake(1) + sleep_timer(4)。
 const BODY_BYTES: usize = 57;
 /// 校验和字段在头里的偏移。
@@ -60,7 +62,15 @@ pub const SAVE_HISTORY: usize = 3;
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-/// FNV-1a 64：先喂头（校验和之前那截），再喂载荷。
+/// v5 起：XXH3-64（流式喂头 + 载荷，不拼接、不额外分配）。
+fn xxh3_of(head: &[u8], payload: &[u8]) -> u64 {
+    let mut h = xxhash_rust::xxh3::Xxh3::new();
+    h.update(head);
+    h.update(payload);
+    h.digest()
+}
+
+/// v2–v4 的 FNV-1a 64：先喂头（校验和之前那截），再喂载荷。
 pub(crate) fn story_digest(bytes: &[u8]) -> u64 {
     checksum_of(bytes, &[])
 }
@@ -76,6 +86,15 @@ fn checksum_of(head: &[u8], payload: &[u8]) -> u64 {
     h
 }
 
+/// 按档版本分派校验和：v5+ 用 XXH3-64，v2–v4 用 FNV-1a 64。
+fn checksum_for(version: u16, head: &[u8], payload: &[u8]) -> u64 {
+    if version >= 5 {
+        xxh3_of(head, payload)
+    } else {
+        checksum_of(head, payload)
+    }
+}
+
 /// 重算并写入校验和 —— **给有意改档的工具用**。
 ///
 /// 手工改过字节就必须重新封口，否则 [`crate::Runtime::decode_save`] 会按“被篡改”拒掉。
@@ -84,8 +103,9 @@ pub fn seal(bytes: &mut [u8]) -> Result<(), SaveIoError> {
     if bytes.len() < HEADER_BYTES {
         return Err(SaveIoError::Short);
     }
+    let version = u16::from_le_bytes([bytes[4], bytes[5]]);
     let (head, rest) = bytes.split_at_mut(CHECKSUM_AT);
-    let sum = checksum_of(head, &rest[HEADER_BYTES - CHECKSUM_AT..]);
+    let sum = checksum_for(version, head, &rest[HEADER_BYTES - CHECKSUM_AT..]);
     rest[..8].copy_from_slice(&sum.to_le_bytes());
     Ok(())
 }
@@ -103,7 +123,7 @@ pub(crate) fn save_identity(bytes: &[u8]) -> Option<(u64, u64)> {
     // v1 头 22 字节；v2 起 30 字节（多一个校验和字段）。
     let head = match version {
         1 => HEADER_V1,
-        2..=4 => HEADER_BYTES,
+        2..=5 => HEADER_BYTES,
         _ => return None,
     };
     if bytes.len() < head {
@@ -128,11 +148,12 @@ fn u32_at(bytes: &[u8], at: usize) -> Result<u32, SaveIoError> {
     Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
-/// **旧档升级**：`VXLR` v1 → v2（补上校验和）；其它版本一律按版本拒。
+/// **旧档升级**：`VXLR` v1 → 当前版本（v5，补校验和并封 XXH3-64）；其它版本一律按版本拒。
 ///
-/// v1 与 v2 只差两处：头 22 → 30 字节（v2 多一个 `sum u64`），以及 v2 末尾的校验和。
+/// v1 与 v2 只差两处：头 22 → 30 字节（v2 多一个 `sum u64`），以及末尾的校验和。
 /// 体记录 57 B/体、字段顺序完全一致，所以升级是**字节搬运**，不重解世界：
-/// 抄头 → 版本号写 2 → 插 8 字节占位 → 接上载荷（剧情段 + 体记录）→ 封口。
+/// 抄头 → 版本号写当前版本 → 插 8 字节占位 → 接上载荷（剧情段 + 体记录）
+/// → 补空的 hist/guard 计数段 → 封口（v5 用 XXH3-64）。
 ///
 /// 长度账不平就拒（`Short` / `Corrupt`），绝不产出半个档。返回的字节可以直接
 /// 走 [`crate::Runtime::decode_save`]；也能写回盘上 —— 旧文件不用删，它不再是
@@ -363,8 +384,7 @@ impl<'a> Cursor<'a> {
 ///
 /// 先拼成 57 字节的小数组再一次性追加：按字段逐段 `extend` 是每条记录 15 次
 /// 容量检查与拷贝，10 万体就是 600 万次 —— 存档成本会翻倍。
-fn put_pose(out: &mut Vec<u8>, p: &BodyPose) {
-    let mut rec = [0u8; BODY_BYTES];
+fn write_pose(rec: &mut [u8], p: &BodyPose) {
     rec[0..4].copy_from_slice(&p.position.x.to_le_bytes());
     rec[4..8].copy_from_slice(&p.position.y.to_le_bytes());
     rec[8..12].copy_from_slice(&p.position.z.to_le_bytes());
@@ -380,7 +400,28 @@ fn put_pose(out: &mut Vec<u8>, p: &BodyPose) {
     rec[48..52].copy_from_slice(&p.angvel.z.to_le_bytes());
     rec[52] = u8::from(p.awake);
     rec[53..57].copy_from_slice(&p.sleep_timer.to_le_bytes());
-    put(out, &rec);
+}
+
+/// 在预分配缓冲的游标处写一段字节（无容量检查、无重分配）。
+fn put_at(out: &mut [u8], at: &mut usize, part: &[u8]) {
+    let end = *at + part.len();
+    out[*at..end].copy_from_slice(part);
+    *at = end;
+}
+
+/// 成块写体表：先把整块切出来，再按 57 B 记录直写，省掉每条记录的 `Vec::extend`。
+fn put_poses(out: &mut [u8], at: &mut usize, poses: &[BodyPose]) {
+    let start = *at;
+    let end = start + poses.len() * BODY_BYTES;
+    for (rec, pose) in out[start..end]
+        .as_chunks_mut::<BODY_BYTES>()
+        .0
+        .iter_mut()
+        .zip(poses)
+    {
+        write_pose(rec, pose);
+    }
+    *at = end;
 }
 
 fn put(out: &mut Vec<u8>, part: &[u8]) {
@@ -428,32 +469,34 @@ impl SaveImage {
             + self.history.len() * (HISTORY_HEAD + bodies * BODY_BYTES)
             + 4
             + self.guards.len() * 12;
-        let mut out = Vec::with_capacity(room);
-        put(&mut out, &MAGIC);
-        put(&mut out, &VERSION.to_le_bytes());
-        put(&mut out, &self.tick.to_le_bytes());
-        put(&mut out, &(bodies as u32).to_le_bytes());
-        put(&mut out, &(self.story.len() as u32).to_le_bytes());
-        put(&mut out, &0u64.to_le_bytes()); // 校验和占位，最后一趟再封口
-        put(&mut out, &self.story);
-        for pose in &self.bodies {
-            put_pose(&mut out, pose);
-        }
-        put(&mut out, &(self.history.len() as u32).to_le_bytes());
+        let mut out = vec![0u8; room];
+        let mut at = 0usize;
+        put_at(&mut out, &mut at, &MAGIC);
+        put_at(&mut out, &mut at, &VERSION.to_le_bytes());
+        put_at(&mut out, &mut at, &self.tick.to_le_bytes());
+        put_at(&mut out, &mut at, &(bodies as u32).to_le_bytes());
+        put_at(&mut out, &mut at, &(self.story.len() as u32).to_le_bytes());
+        put_at(&mut out, &mut at, &0u64.to_le_bytes()); // 校验和占位，最后一趟再封口
+        put_at(&mut out, &mut at, &self.story);
+        put_poses(&mut out, &mut at, &self.bodies);
+        put_at(
+            &mut out,
+            &mut at,
+            &(self.history.len() as u32).to_le_bytes(),
+        );
         for sp in &self.history {
-            put(&mut out, &sp.story_epoch().to_le_bytes());
-            put(&mut out, &sp.tick().to_le_bytes());
-            put(&mut out, &sp.beat().0.to_le_bytes());
-            put(&mut out, &(bodies as u32).to_le_bytes());
-            for pose in sp.bodies() {
-                put_pose(&mut out, pose);
-            }
+            put_at(&mut out, &mut at, &sp.story_epoch().to_le_bytes());
+            put_at(&mut out, &mut at, &sp.tick().to_le_bytes());
+            put_at(&mut out, &mut at, &sp.beat().0.to_le_bytes());
+            put_at(&mut out, &mut at, &(bodies as u32).to_le_bytes());
+            put_poses(&mut out, &mut at, sp.bodies());
         }
-        put(&mut out, &(self.guards.len() as u32).to_le_bytes());
+        put_at(&mut out, &mut at, &(self.guards.len() as u32).to_le_bytes());
         for (beat, digest) in &self.guards {
-            put(&mut out, &beat.to_le_bytes());
-            put(&mut out, &digest.to_le_bytes());
+            put_at(&mut out, &mut at, &beat.to_le_bytes());
+            put_at(&mut out, &mut at, &digest.to_le_bytes());
         }
+        debug_assert_eq!(at, out.len());
         seal(&mut out)?;
         Ok(out)
     }
@@ -637,8 +680,9 @@ fn parse(bytes: &[u8]) -> Result<Parsed, SaveIoError> {
         return Err(SaveIoError::Magic);
     }
     let version = cur.u16()?;
-    // v2 / v3 都读：v2 没有历史段（视为空），v3 没有规则清单（视为空）。
-    if version != VERSION && version != 3 && version != 2 {
+    // v2 / v3 / v4 / v5 都读：v2 没有历史段（视为空），v3 没有规则清单（视为空），
+    // v5 只把校验和换成 XXH3-64（头布局一致）。
+    if !(2..=5).contains(&version) {
         return Err(SaveIoError::Version(version));
     }
     let tick = cur.u64()?;
@@ -654,7 +698,11 @@ fn parse(bytes: &[u8]) -> Result<Parsed, SaveIoError> {
     if payload.len() < span {
         return Err(SaveIoError::Short);
     }
-    let got = checksum_of(bytes.get(..CHECKSUM_AT).ok_or(SaveIoError::Short)?, payload);
+    let got = checksum_for(
+        version,
+        bytes.get(..CHECKSUM_AT).ok_or(SaveIoError::Short)?,
+        payload,
+    );
     if got != want {
         return Err(SaveIoError::Checksum {
             expected: want,
@@ -662,9 +710,10 @@ fn parse(bytes: &[u8]) -> Result<Parsed, SaveIoError> {
         });
     }
     let story = cur.take(story_len)?.to_vec();
+    let body_block = cur.take(body_count * BODY_BYTES)?;
     let mut bodies = Vec::with_capacity(body_count.min(1 << 20));
-    for _ in 0..body_count {
-        bodies.push(read_pose(&mut cur)?);
+    for rec in body_block.as_chunks::<BODY_BYTES>().0 {
+        bodies.push(read_pose(rec));
     }
     let mut history = Vec::new();
     if version >= 3 {
@@ -685,9 +734,10 @@ fn parse(bytes: &[u8]) -> Result<Parsed, SaveIoError> {
             if n != body_count {
                 return Err(SaveIoError::Corrupt("history body count"));
             }
+            let block = cur.take(n * BODY_BYTES)?;
             let mut poses = Vec::with_capacity(n.min(1 << 20));
-            for _ in 0..n {
-                poses.push(read_pose(&mut cur)?);
+            for rec in block.as_chunks::<BODY_BYTES>().0 {
+                poses.push(read_pose(rec));
             }
             history.push(crate::SavePoint::from_parts(
                 tick,
@@ -724,13 +774,9 @@ fn parse(bytes: &[u8]) -> Result<Parsed, SaveIoError> {
     })
 }
 
-/// 读一条体记录。
-///
-/// 一次取满 57 字节再切片：按字段逐个 `cur.f32()` 是每条记录 15 次游标调用
-/// 与边界检查，10 万体 × 4 份就是 600 万次 —— 解码成本的大头不在拷贝，在这里。
-fn read_pose(cur: &mut Cursor<'_>) -> Result<BodyPose, SaveIoError> {
-    let rec = cur.take(BODY_BYTES)?;
-    Ok(BodyPose {
+/// 读一条体记录（`rec` 必为 57 字节块；固定下标无 Option 分支）。
+fn read_pose(rec: &[u8]) -> BodyPose {
+    BodyPose {
         position: vxl_phys::Vec3::new(f32_at(rec, 0), f32_at(rec, 4), f32_at(rec, 8)),
         rotation: vxl_phys::Quat::new(
             f32_at(rec, 12),
@@ -742,15 +788,13 @@ fn read_pose(cur: &mut Cursor<'_>) -> Result<BodyPose, SaveIoError> {
         angvel: vxl_phys::Vec3::new(f32_at(rec, 40), f32_at(rec, 44), f32_at(rec, 48)),
         awake: rec[52] != 0,
         sleep_timer: f32_at(rec, 53),
-    })
+    }
 }
 
-/// 从 57 字节记录里取一个小端 f32（`rec` 已由 [`Cursor::take`] 保证长度）。
+/// 从 57 字节记录里取一个小端 f32。
 fn f32_at(rec: &[u8], at: usize) -> f32 {
     let mut word = [0u8; 4];
-    if let Some(slot) = rec.get(at..at + 4) {
-        word.copy_from_slice(slot);
-    }
+    word.copy_from_slice(&rec[at..at + 4]);
     f32::from_le_bytes(word)
 }
 

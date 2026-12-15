@@ -284,8 +284,7 @@ pub(crate) fn build_constraint(
     out: &mut Vec<ContactConstraint>,
     m: &Manifold,
     bodies: &BodySet,
-    warm_index: &HashMap<WarmKey, u32>,
-    warm_slots: &[(WarmKey, WarmManifold)],
+    warm: WarmView<'_>,
     match_dist: f32,
     e_threshold: f32,
     sp: &SolverParams,
@@ -303,15 +302,7 @@ pub(crate) fn build_constraint(
     // 流形（复合体每个子形状一条），共用 `(a, b)` 键会相互覆盖 ⇒ 该对暖缓存整条失效。
     // 非复合体恒 0 ⇒ 键退化为 `(a, b, 0)`。
     let warm_space = m.points.space() as u32;
-    let warm_slot = warm_index
-        .get(&(m.a, m.b, warm_space))
-        .copied()
-        .unwrap_or(u32::MAX);
-    let warmm = if warm_slot == u32::MAX {
-        None
-    } else {
-        Some(&warm_slots[warm_slot as usize].1)
-    };
+    let (warm_slot, warmm) = warm.lookup((m.a, m.b, warm_space));
     // K5：各向异性 ⇒ 切向基取主轴投影 + 带速（`None` ⇒ 原路径，逐位不变）。
     let frame = crate::seg_time!(seg, 2, friction_frame(bodies, a, b, m.normal, m));
     let (t1, t2, mu_stick, belt) = tangent_setup(frame, m.normal, mu);

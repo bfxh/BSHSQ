@@ -184,6 +184,11 @@ pub struct ImpulseSolver {
     pub(crate) warm_index: HashMap<WarmKey, u32>,
     /// 求解印章（自增）。
     pub(crate) warm_stamp: u32,
+    /// **warm 代际**：`clear_warm_start` 递增它而非清表；代不同的槽按冷处理，
+    /// 回写按原槽号原位覆盖（O(1) 清表，不重建索引/槽表）。
+    pub(crate) warm_epoch: u32,
+    /// 清醒体邻接链：只沿清醒体遍历它参与的 warm 槽，避免每帧扫全表剪枝。
+    pub(crate) warm_adj: WarmAdj,
     /// **世界逆惯量矩阵缓存（按组紧凑）**：`M = R·diag(inv_local)·Rᵀ`，一帧内姿态
     /// 不变 ⇒ 每帧 gather 一次、求解环内复用（每点每轮由两次矩阵乘降为**一次**
     /// `M·(r×imp)`）。**索引 = 组内局部索引**（`local_of[i]`）：原先是全局数组
@@ -228,6 +233,12 @@ pub struct ImpulseSolver {
     pub(crate) parent: Vec<u32>,
     /// 岛池（跨帧复用：Vec 容量保留，全清醒场景不逐帧分配）。
     pub(crate) island_pool: Vec<Island>,
+    /// 岛构建 scratch：清醒体扫描列表 / 根 → 岛槽（代际戳）/ 睡眠端点收集。
+    pub(crate) island_awake: Vec<u32>,
+    pub(crate) island_roots: Vec<u32>,
+    pub(crate) island_root_stamp: Vec<u32>,
+    pub(crate) island_root_gen: u32,
+    pub(crate) island_sleep: Vec<u32>,
 }
 
 pub(crate) struct Island {

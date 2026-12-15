@@ -9,3 +9,4 @@ description = "vxl_phys 模拟器运行时：把后端无关场景接到 BSHSQ W
 vxl-phys = { workspace = true }
 vxl-phys-sim = { workspace = true }
 vxl-story = { workspace = true }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }

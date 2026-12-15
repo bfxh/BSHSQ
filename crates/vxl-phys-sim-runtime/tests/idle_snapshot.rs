@@ -88,6 +88,40 @@ fn wake_is_visible_in_next_snapshot() -> Result<(), Box<dyn std::error::Error>> 
 }
 
 #[test]
+fn incremental_snapshot_matches_full_rebuild() -> Result<(), Box<dyn std::error::Error>> {
+    let mut scene = Scene::new(Vec3::new(0.0, -9.81, 0.0))?;
+    scene.push(
+        BodyKind::Static,
+        Shape::Box {
+            half: Vec3::new(4.0, 0.5, 4.0),
+        },
+        Vec3::new(0.0, -0.5, 0.0),
+        Quat::IDENTITY,
+        0.0,
+    )?;
+    for i in 0..5 {
+        scene.push(
+            BodyKind::Dynamic,
+            Shape::Box {
+                half: Vec3::splat(0.2),
+            },
+            Vec3::new(i as f32 * 0.5 - 1.0, 0.3 + i as f32 * 0.4, 0.0),
+            Quat::IDENTITY,
+            1000.0,
+        )?;
+    }
+    let mut rt = Runtime::new(scene)?;
+    for tick in 0..120 {
+        rt.step();
+        let incremental = rt.snapshot().bodies.clone();
+        let _ = rt.world_mut(); // 只置「下一次全量重建」，不改世界
+        let full = rt.snapshot().bodies.clone();
+        assert_eq!(incremental, full, "tick {tick}: 增量快照必须与全量逐位一致");
+    }
+    Ok(())
+}
+
+#[test]
 fn world_mut_marks_snapshot_dirty() -> Result<(), Box<dyn std::error::Error>> {
     let mut rt = settled_runtime(4)?;
     let _ = rt.snapshot(); // 先填一份干净的
