@@ -656,3 +656,66 @@ fn frame_entry_runs_and_leaves_no_pending() -> TestResult {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// 世界破了：帧入口先自愈回退，再按回退后的状态写档；重启读回的是回退后的帧。
+#[test]
+fn frame_recovers_a_broken_world_before_saving() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-recover-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    rt.advance_story(0)?;
+    // 当前节点也挂同一条世界条件，才能制造“当前帧破损”。
+    rt.guard_beat(
+        BeatId(1),
+        [WorldReq::InBox {
+            body: SimId(1),
+            min: [-1.0, 0.0, -1.0],
+            max: [1.0, 5.0, 1.0],
+        }],
+    )?;
+    rt.world_mut().bodies.position[1] = Vec3::new(50.0, 50.0, 50.0);
+
+    let mut auto = Autosave::new(1);
+    let report = auto.frame(&mut rt, &store)?;
+    if report.rewound == 0 {
+        return Err("帧入口没有触发自愈回退".into());
+    }
+    if rt.story().map(|r| r.state().cur()) != Some(BeatId(0)) {
+        return Err("自愈后没退到健康检查点".into());
+    }
+    if !rt.world_is_sound() {
+        return Err("自愈后的世界仍不成立".into());
+    }
+    match report.queued {
+        Some(_) => {}
+        None => return Err("自愈后没有按回退状态排档".into()),
+    }
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(DiskDone::Saved(_)) => {}
+        other => return Err(format!("自愈后的档应正常保存，实得 {other:?}").into()),
+    }
+
+    drop(rt);
+    let mut fresh = Runtime::new(scene()?)?;
+    fresh.attach_story(story()?);
+    guard(&mut fresh)?;
+    fresh.guard_beat(
+        BeatId(1),
+        [WorldReq::InBox {
+            body: SimId(1),
+            min: [-1.0, 0.0, -1.0],
+            max: [1.0, 5.0, 1.0],
+        }],
+    )?;
+    fresh.load_newest(&store)?;
+    if fresh.story().map(|r| r.state().cur()) != Some(BeatId(0)) || !fresh.world_is_sound() {
+        return Err("重启读回的不是自愈后的健康帧".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

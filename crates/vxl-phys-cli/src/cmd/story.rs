@@ -82,6 +82,7 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
     let mut auto_disk_errors = 0usize;
     let mut auto_skipped = 0usize;
     let mut auto_stale = 0usize;
+    let mut auto_rewound = 0u32;
     for tick in 0..ticks {
         // 统一帧入口：poll 上一份 → step → 按推进后的世界决定是否排下一份。
         let report = autosave
@@ -90,6 +91,7 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
         if report.skipped {
             auto_skipped += 1;
         }
+        auto_rewound += report.rewound;
         match report.polled {
             Some(Ok(DiskDone::Saved(_))) => auto_writes += 1,
             Some(Ok(DiskDone::Stale(_))) => auto_stale += 1,
@@ -169,12 +171,13 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
         ticks, bodies, cur, epoch, breaks, saved.len(), rejected
     ));
     out.push_str(&format!(
-        "自动存档：{} 份（环 + 盘，后台编码，每 {} 帧，共 {} 帧；忙时跳过 {} 拍，回滚作废 {} 份；歪帧跳过且不消耗间隔）\n",
+        "自动存档：{} 份（环 + 盘，后台编码，每 {} 帧，共 {} 帧；忙时跳过 {} 拍，回滚作废 {} 份，自愈回退 {} 格；歪帧跳过且不消耗间隔）\n",
         auto_writes,
         autosave.every(),
         ticks,
         auto_skipped,
-        auto_stale
+        auto_stale,
+        auto_rewound
     ));
     match recovery {
         Some(line) => out.push_str(&line),

@@ -148,6 +148,10 @@ struct Done {
 pub struct FrameReport {
     /// 推进后的世界帧。
     pub tick: u64,
+    /// 本帧为了自愈退了几格（0 = 没坏，直接推进）。
+    pub rewound: u32,
+    /// 推进后剧情停在哪个节点（没接叙事层时为 0）。
+    pub at: u32,
     /// 本帧领到的上一份后台结果（`None` = 还没完成）。
     pub polled: Option<Result<DiskDone, crate::FileError>>,
     /// 到期了但上一份还在飞，本拍被跳过。
@@ -421,17 +425,18 @@ impl Autosave {
         self.pending.is_some()
     }
 
-    /// **游戏帧入口**：固定顺序 `poll_disk → step_gated → tick_disk_async`。
+    /// **游戏帧入口**：固定顺序 `poll_disk → step_recovering → tick_disk_async`。
     ///
-    /// 调用方不用自己排顺序：先领上一份结果（写环/记账/作废），再推进这一帧，
-    /// 最后按推进后的世界决定要不要排下一份。排档失败只记在报告里，不打断帧。
+    /// 调用方不用自己排顺序：先领上一份结果（写环/记账/作废），再推进这一帧
+    /// （世界/叙事破损先退回健康检查点），最后按推进后的世界决定要不要排下一份。
+    /// 排档失败只记在报告里，不打断帧。
     pub fn frame(
         &mut self,
         rt: &mut Runtime,
         dir: &crate::SaveDir,
     ) -> Result<FrameReport, crate::RuntimeError> {
         let polled = self.poll_disk(rt);
-        rt.step_gated()?;
+        let advanced = rt.step_recovering()?;
         let tick = rt.world().tick;
         let skipped = self.busy() && self.due(tick);
         let mut queue_error = None;
@@ -444,6 +449,8 @@ impl Autosave {
         };
         Ok(FrameReport {
             tick,
+            rewound: advanced.rewound,
+            at: advanced.at.0,
             polled,
             skipped,
             queued,
