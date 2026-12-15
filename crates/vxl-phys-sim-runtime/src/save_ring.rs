@@ -15,6 +15,8 @@
 //! “最小下标”、“全坏才 none”三条。Rust 侧用 `tests/save_ring.rs` 行为对齐。
 
 use crate::{Runtime, WorldGuardExt};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 /// 环里默认留几份档。
@@ -106,7 +108,6 @@ impl Default for SaveRing {
 /// - [`Self::adaptive`]：按**实测写档耗时**自动拉长。目标是把自动存档的均值开销
 ///   压在每帧预算的千分比以内（`50` = 5%）。耗时涨 ⇒ 间隔立刻涨；耗时降 ⇒
 ///   每次只减 1 帧，避免一次快盘把间隔打回 1、下帧又被慢盘顶回去。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Autosave {
     every: u64,
     last: Option<u64>,
@@ -117,6 +118,24 @@ pub struct Autosave {
     first_tick: u64,
     /// 首次盘档只写当前帧（不带回滚历史），把首档体积压到 1/4。
     light_first: bool,
+    /// 后台正在编码/落盘的那一份；同一时间只允许一份。
+    pending: Option<Pending>,
+}
+
+/// 后台存档任务：主线程只等结果，不等编码和磁盘。
+struct Pending {
+    tick: u64,
+    started: Instant,
+    rx: Receiver<(Option<Vec<u8>>, Result<u64, crate::FileError>)>,
+    handle: JoinHandle<()>,
+}
+
+impl Drop for Autosave {
+    fn drop(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            let _ = pending.handle.join();
+        }
+    }
 }
 
 /// 自适应的上限：600 帧（60Hz 下 10 秒）。再慢也不让崩溃丢掉十秒以上。
@@ -132,6 +151,7 @@ impl Autosave {
             last_cost: None,
             first_tick: 0,
             light_first: false,
+            pending: None,
         }
     }
 
@@ -152,6 +172,7 @@ impl Autosave {
             last_cost: None,
             first_tick: 0,
             light_first: false,
+            pending: None,
         }
     }
 
@@ -295,6 +316,118 @@ impl Autosave {
             Ok(_) => Ok(Some(tick)),
             Err(err) => Err(crate::FileError::Store(err)),
         }
+    }
+
+    /// 后台版写档：主线程只冻结当前状态（一次 `Vec` 拷贝），编码与落盘交给线程。
+    ///
+    /// 同一时间只允许一份在飞；若上一份还没完成，返回 `Ok(None)`。
+    /// 完成结果由 [`Self::poll_disk`] 领取（写环、记账、报盘错误）。
+    pub fn tick_disk_async(
+        &mut self,
+        rt: &mut Runtime,
+        dir: &crate::SaveDir,
+    ) -> Result<Option<u64>, crate::FileError> {
+        if self.pending.is_some() {
+            return Ok(None);
+        }
+        let tick = rt.world().tick;
+        if !self.due(tick) {
+            return Ok(None);
+        }
+        match crate::world_gate::require_world_sound(rt) {
+            Ok(()) => {}
+            Err(crate::SaveIoError::WorldBroken(_)) => return Ok(None),
+            Err(err) => return Err(crate::FileError::Save(err)),
+        }
+        let depth = if self.light_first && self.last.is_none() {
+            0
+        } else {
+            crate::SAVE_HISTORY
+        };
+        let image = rt.save_image(depth)?;
+        let captured = image.tick();
+        let (tx, rx) = mpsc::channel();
+        let target = dir.to_owned();
+        let handle = thread::Builder::new()
+            .name("vxl-autosave".into())
+            .spawn(move || {
+                let payload = match image.encode() {
+                    Ok(bytes) => {
+                        let result = target.commit(&bytes).map_err(crate::FileError::Store);
+                        (Some(bytes), result)
+                    }
+                    Err(err) => (None, Err(crate::FileError::Save(err))),
+                };
+                let _ = tx.send(payload);
+            })
+            .map_err(|err| crate::FileError::Store(crate::StoreError::Io(err)))?;
+        self.pending = Some(Pending {
+            tick: captured,
+            started: Instant::now(),
+            rx,
+            handle,
+        });
+        Ok(Some(tick))
+    }
+
+    /// 是否有一份后台存档还在飞（此时新的到期拍会被跳过，不排队堆积）。
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// 每帧调一次：领走后台结果。`None` = 还没有结果。
+    ///
+    /// 成功/盘失败都会把已编好的字节推进环（盘失败不丢帧）；只有编码失败时
+    /// 没有字节可推，环不动。盘错误照原样返回，调用方可降级继续。
+    pub fn poll_disk(&mut self, rt: &mut Runtime) -> Option<Result<u64, crate::FileError>> {
+        let pending = self.pending.as_ref()?;
+        let payload = match pending.rx.try_recv() {
+            Ok(payload) => payload,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => {
+                let failed = self.pending.take()?;
+                let _ = failed.handle.join();
+                self.observe(failed.started.elapsed(), rt.world().config.dt);
+                return Some(Err(crate::FileError::Store(crate::StoreError::Io(
+                    std::io::Error::other("autosave worker exited without a result"),
+                ))));
+            }
+        };
+        let done = self.pending.take()?;
+        let _ = done.handle.join();
+        let cost = done.started.elapsed();
+        let (bytes, result) = payload;
+        if let Some(bytes) = bytes {
+            rt.ring_mut().push(bytes);
+            rt.world_mut().invalidate_warm_start();
+            self.last = Some(done.tick);
+        }
+        self.observe(cost, rt.world().config.dt);
+        Some(result.map(|_| done.tick))
+    }
+
+    /// 阻塞到后台那一份完成（退出前用）。没有在飞的任务则返回 `None`。
+    pub fn flush_disk(&mut self, rt: &mut Runtime) -> Option<Result<u64, crate::FileError>> {
+        self.pending.as_ref()?;
+        if let Some(result) = self.poll_disk(rt) {
+            return Some(result);
+        }
+        let received = self.pending.as_ref()?.rx.recv();
+        let payload = match received {
+            Ok(payload) => payload,
+            Err(_) => return self.poll_disk(rt),
+        };
+        let done = self.pending.take()?;
+        let _ = done.handle.join();
+        let cost = done.started.elapsed();
+        let (bytes, result) = payload;
+        if let Some(bytes) = bytes {
+            rt.ring_mut().push(bytes);
+            rt.world_mut().invalidate_warm_start();
+            self.last = Some(done.tick);
+        }
+        self.observe(cost, rt.world().config.dt);
+        Some(result.map(|_| done.tick))
     }
 }
 

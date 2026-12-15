@@ -346,6 +346,65 @@ fn put(out: &mut Vec<u8>, part: &[u8]) {
     out.extend_from_slice(part);
 }
 
+/// 一份**冻结**的存档输入：只含可 `Send` 的纯数据，不借用世界。
+///
+/// 主线程只负责把当前帧拷进来（`Runtime::save_image`），编码与落盘可以交给
+/// 后台线程；这样 22 MB 的编码不再占帧，帧循环只付一次 `Vec` 拷贝。
+pub(crate) struct SaveImage {
+    tick: u64,
+    story: Vec<u8>,
+    bodies: Vec<BodyPose>,
+    history: Vec<crate::SavePoint>,
+    guards: Vec<(u32, u64)>,
+}
+
+impl SaveImage {
+    /// 存档时捕获的世界帧。
+    pub(crate) fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    /// 把冻结的数据编成 `VXLR` 字节。纯函数，不碰世界、不碰磁盘。
+    pub(crate) fn encode(&self) -> Result<Vec<u8>, SaveIoError> {
+        let bodies = self.bodies.len();
+        let room = HEADER_BYTES
+            + self.story.len()
+            + 4
+            + bodies * BODY_BYTES
+            + self.history.len() * (HISTORY_HEAD + bodies * BODY_BYTES)
+            + 4
+            + self.guards.len() * 12;
+        let mut out = Vec::with_capacity(room);
+        put(&mut out, &MAGIC);
+        put(&mut out, &VERSION.to_le_bytes());
+        put(&mut out, &self.tick.to_le_bytes());
+        put(&mut out, &(bodies as u32).to_le_bytes());
+        put(&mut out, &(self.story.len() as u32).to_le_bytes());
+        put(&mut out, &0u64.to_le_bytes()); // 校验和占位，最后一趟再封口
+        put(&mut out, &self.story);
+        for pose in &self.bodies {
+            put_pose(&mut out, pose);
+        }
+        put(&mut out, &(self.history.len() as u32).to_le_bytes());
+        for sp in &self.history {
+            put(&mut out, &sp.story_epoch().to_le_bytes());
+            put(&mut out, &sp.tick().to_le_bytes());
+            put(&mut out, &sp.beat().0.to_le_bytes());
+            put(&mut out, &(bodies as u32).to_le_bytes());
+            for pose in sp.bodies() {
+                put_pose(&mut out, pose);
+            }
+        }
+        put(&mut out, &(self.guards.len() as u32).to_le_bytes());
+        for (beat, digest) in &self.guards {
+            put(&mut out, &beat.to_le_bytes());
+            put(&mut out, &digest.to_le_bytes());
+        }
+        seal(&mut out)?;
+        Ok(out)
+    }
+}
+
 impl crate::Runtime {
     /// 把「剧情 + 当前世界」写成一段字节。没接叙事层时拒绝（写不出齐整的档）。
     ///
@@ -360,10 +419,28 @@ impl crate::Runtime {
     /// 深度是**存档时**的取舍：大世界（10 万体约 5.5 MB/份）可以调小给磁盘让路，
     /// 读档侧不需要知道当初写了几份 —— 档里写着几份就恢复几份，退到底仍明确拒绝。
     pub fn encode_save_with(&self, depth: usize) -> Result<Vec<u8>, SaveIoError> {
+        self.save_image(depth)?.encode()
+    }
+
+    /// 冻结当前状态：拷贝当前帧与要带的历史，之后不再借用 `self`。
+    ///
+    /// 主线程成本 = `bodies × 57 B` 的整表拷贝 + 历史各一份；编码与磁盘 IO 可移出帧循环。
+    pub(crate) fn save_image(&self, depth: usize) -> Result<SaveImage, SaveIoError> {
         let depth = depth.min(crate::rewind::MAX_SAVES);
         let runner = self.story().ok_or(SaveIoError::NoStory)?;
         let story = vxl_story::encode(runner);
-        let bodies = self.world().bodies.len();
+        // 直接按当前世界构造体表：只分配一次，不经过 `SavePoint` 再拷一遍。
+        let b = &self.world().bodies;
+        let bodies: Vec<BodyPose> = (0..b.len())
+            .map(|i| BodyPose {
+                position: b.position[i],
+                rotation: b.rot(i),
+                linvel: b.linvel[i],
+                angvel: b.angvel(i),
+                awake: b.awake[i],
+                sleep_timer: b.sleep_timer[i],
+            })
+            .collect();
         // 历史段（v3）：旧 → 新，最多 `depth` 份，且只带**严格早于当前 epoch** 的
         // —— 与当前帧同 epoch 的那份就是当前状态本身，重复写只是白占几 MB。
         let cur_epoch = runner.state().epoch();
@@ -373,56 +450,21 @@ impl crate::Runtime {
             .filter(|sp| sp.story_epoch() < cur_epoch)
             .collect();
         let skip = older.len().saturating_sub(depth);
-        let history = older.get(skip..).unwrap_or(&[]);
+        let history: Vec<crate::SavePoint> = older
+            .get(skip..)
+            .unwrap_or(&[])
+            .iter()
+            .map(|sp| (*sp).to_owned())
+            .collect();
         // 规则清单：只写“节点 + 指纹”，不写整份规则 —— 规则由关卡在装载时登记。
         let guards = crate::world_gate::manifest(self);
-        // 一次分配到位：历史让档变大 4 倍，靠 `Vec` 自己翻倍会把 20 MB 拷好几遍。
-        let room = HEADER_BYTES
-            + story.len()
-            + 4
-            + bodies * BODY_BYTES
-            + history.len() * (HISTORY_HEAD + bodies * BODY_BYTES)
-            + 4
-            + guards.len() * 12;
-        let mut out = Vec::with_capacity(room);
-        put(&mut out, &MAGIC);
-        put(&mut out, &VERSION.to_le_bytes());
-        put(&mut out, &self.world().tick.to_le_bytes());
-        put(&mut out, &(bodies as u32).to_le_bytes());
-        put(&mut out, &(story.len() as u32).to_le_bytes());
-        put(&mut out, &0u64.to_le_bytes()); // 校验和占位，最后一趟再封口
-        put(&mut out, &story);
-        {
-            let b = &self.world().bodies;
-            for i in 0..bodies {
-                let pose = BodyPose {
-                    position: b.position[i],
-                    rotation: b.rot(i),
-                    linvel: b.linvel[i],
-                    angvel: b.angvel(i),
-                    awake: b.awake[i],
-                    sleep_timer: b.sleep_timer[i],
-                };
-                put_pose(&mut out, &pose);
-            }
-        }
-        put(&mut out, &(history.len() as u32).to_le_bytes());
-        for sp in history {
-            put(&mut out, &sp.story_epoch().to_le_bytes());
-            put(&mut out, &sp.tick().to_le_bytes());
-            put(&mut out, &sp.beat().0.to_le_bytes());
-            put(&mut out, &(bodies as u32).to_le_bytes());
-            for pose in sp.bodies() {
-                put_pose(&mut out, pose);
-            }
-        }
-        put(&mut out, &(guards.len() as u32).to_le_bytes());
-        for (beat, digest) in &guards {
-            put(&mut out, &beat.to_le_bytes());
-            put(&mut out, &digest.to_le_bytes());
-        }
-        seal(&mut out)?;
-        Ok(out)
+        Ok(SaveImage {
+            tick: self.world().tick,
+            story,
+            bodies,
+            history,
+            guards,
+        })
     }
 
     /// 读档：**先全部校验，再落笔**。任何一步失败都不留下半个状态。

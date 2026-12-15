@@ -80,6 +80,7 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
     let mut autosave = Autosave::new(2);
     let mut auto_writes = 0usize;
     let mut auto_disk_errors = 0usize;
+    let mut auto_skipped = 0usize;
     for tick in 0..ticks {
         runtime.step_gated().map_err(|e| e.to_string())?;
         match tick {
@@ -98,13 +99,32 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
             }
             _ => {}
         }
-        match autosave.tick_disk(&mut runtime, &auto_store) {
-            Ok(Some(_)) => auto_writes += 1,
-            Ok(None) => {}
-            // 盘满/目录写不进去：这一帧已经进了环，节拍照走，不打断帧循环。
+        // 后台写档：本帧只冻结状态；编码与落盘在 worker 线程里跑。
+        // 上一份还没写完就又到期：跳过这一拍，不排队堆积（帧循环优先）。
+        if autosave.busy() && autosave.due(runtime.world().tick) {
+            auto_skipped += 1;
+        }
+        match autosave.tick_disk_async(&mut runtime, &auto_store) {
+            Ok(_) => {}
             Err(FileError::Store(_)) => auto_disk_errors += 1,
             Err(err) => return Err(err.to_string()),
         }
+        // 每帧领一次结果；完成才记“写成功”，盘错误只降级不打断。
+        match autosave.poll_disk(&mut runtime) {
+            Some(Ok(_)) => auto_writes += 1,
+            Some(Err(FileError::Store(_))) => auto_disk_errors += 1,
+            Some(Err(err)) => return Err(err.to_string()),
+            None => {}
+        }
+        // 模拟真实帧间隔：给后台线程一点时间；真实引擎里这段就是下一帧的 16ms。
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    // 退出前把最后一份在飞的档等完，别让进程先走。
+    match autosave.flush_disk(&mut runtime) {
+        Some(Ok(_)) => auto_writes += 1,
+        Some(Err(FileError::Store(_))) => auto_disk_errors += 1,
+        Some(Err(err)) => return Err(err.to_string()),
+        None => {}
     }
     // 模拟“进程退出后重启”：新运行时只拿盘上的目录，从最新一份恢复。
     let recovery = if auto_disk_errors == 0 {
@@ -146,10 +166,11 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
         ticks, bodies, cur, epoch, breaks, saved.len(), rejected
     ));
     out.push_str(&format!(
-        "自动存档：{} 份（环 + 盘，每 {} 帧，共 {} 帧；歪帧跳过且不消耗间隔）\n",
+        "自动存档：{} 份（环 + 盘，后台编码，每 {} 帧，共 {} 帧；忙时跳过 {} 拍；歪帧跳过且不消耗间隔）\n",
         auto_writes,
         autosave.every(),
-        ticks
+        ticks,
+        auto_skipped
     ));
     match recovery {
         Some(line) => out.push_str(&line),

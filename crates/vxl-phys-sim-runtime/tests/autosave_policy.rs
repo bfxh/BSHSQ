@@ -344,3 +344,118 @@ fn missing_story_still_errors_out() -> TestResult {
     }
     Ok(())
 }
+
+fn wait_disk(
+    auto: &mut Autosave,
+    rt: &mut Runtime,
+) -> Result<Result<u64, FileError>, Box<dyn std::error::Error>> {
+    for _ in 0..2000 {
+        if let Some(result) = auto.poll_disk(rt) {
+            return Ok(result);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    Err("后台存档 2s 内没有结果".into())
+}
+
+/// 后台写档：调用当场只冻结状态，编码/落盘不占帧；轮询到结果后才进环记账。
+#[test]
+fn async_autosave_encodes_and_writes_off_the_frame() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-async-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    let mut auto = Autosave::new(1);
+
+    if auto.tick_disk_async(&mut rt, &store)? != Some(0) {
+        return Err("首帧应把后台写档排上".into());
+    }
+    if rt.ring().len() != 0 {
+        return Err("编码还没完成就往环里塞了".into());
+    }
+    if !auto.busy() {
+        return Err("排上之后应显示有一份在飞".into());
+    }
+    if auto.tick_disk_async(&mut rt, &store)?.is_some() {
+        return Err("同一时间不该有两份在飞".into());
+    }
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(0) => {}
+        other => return Err(format!("首份后台档应完成第 0 帧，实得 {other:?}").into()),
+    }
+    if rt.ring().len() != 1 || store.entries()?.len() != 1 {
+        return Err("后台档完成后没有同时进环与盘".into());
+    }
+    if auto.last() != Some(0) || auto.last_cost().is_none() {
+        return Err("后台档没有记进节拍/耗时".into());
+    }
+
+    rt.step();
+    if auto.tick_disk_async(&mut rt, &store)? != Some(1) {
+        return Err("第 1 帧应再排一份".into());
+    }
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(1) => {}
+        other => return Err(format!("第二份后台档应完成第 1 帧，实得 {other:?}").into()),
+    }
+    if rt.ring().len() != 2 || store.entries()?.len() != 2 {
+        return Err("第二份后台档形状不对".into());
+    }
+
+    drop(rt);
+    let mut fresh = Runtime::new(scene()?)?;
+    fresh.attach_story(story()?);
+    guard(&mut fresh)?;
+    let load = fresh.load_newest(&store)?;
+    if load.gen != 2 || fresh.world().tick != 1 {
+        return Err(format!("后台档读不回第 1 帧：{load:?}").into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 后台路径的盘失败同样不许丢帧：错误从 poll 冒出来，字节仍进环、节拍照走。
+#[test]
+fn async_disk_failure_keeps_the_frame_in_ring() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-async-bad-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    let mut auto = Autosave::new(1);
+
+    std::fs::remove_dir_all(&dir)?;
+    if auto.tick_disk_async(&mut rt, &store)? != Some(0) {
+        return Err("首帧应把后台写档排上".into());
+    }
+    match wait_disk(&mut auto, &mut rt)? {
+        Err(FileError::Store(_)) => {}
+        other => return Err(format!("盘写失败应报 Store，实得 {other:?}").into()),
+    }
+    if rt.ring().len() != 1 || auto.last() != Some(0) {
+        return Err("后台盘失败把这一帧从环里丢了".into());
+    }
+
+    // 目录恢复后下一拍补盘；环里两份、盘上一份。
+    std::fs::create_dir_all(&dir)?;
+    rt.step();
+    if auto.tick_disk_async(&mut rt, &store)? != Some(1) {
+        return Err("目录恢复后应再排一份".into());
+    }
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(1) => {}
+        other => return Err(format!("补盘应成功，实得 {other:?}").into()),
+    }
+    if rt.ring().len() != 2 || store.entries()?.len() != 1 {
+        return Err("后台补盘形状不对".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

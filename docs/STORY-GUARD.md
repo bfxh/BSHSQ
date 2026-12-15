@@ -386,6 +386,12 @@ guard  guard_count u32           （v4 起；v2/v3 视为 0）
   降到 ≈5.7 MB / 6 ms；代价是这份首档读回来退不动，下一份盘档恢复完整历史。
   CLI `story` 已按这条口径跑：每 2 帧环 + 盘，跑完丢开运行时、用新运行时 `load_newest`
   读回最新一代，输出“重启恢复：gen / tick / 节点 / y”。
+  后台写档（`tick_disk_async`）：主线程只把当前状态冻结成 `SaveImage`（体表一次分配，
+  十万体 ≈5.7 MB 拷贝），编码与 `commit` 在 worker 线程里做；`poll_disk` 每帧领结果，
+  `flush_disk` 在退出前等完最后一份。同一时间只允许一份在飞 —— 上一份没完成又到期，
+  本拍直接跳过（`busy()` 可查），不排队堆积、不让帧循环等磁盘。
+  盘失败同样由 `poll_disk` 以 `FileError::Store` 返回，字节仍进环、节拍照走。
+  CLI 已改用这条路径（每帧 `poll_disk`，循环后 `flush_disk`）。
   环、写档闸、节流三者合起来才是“跑得动、坏帧不写、坏档可退、崩了还在”的闭环；
 - 返回 `LoadReport { slot, skipped }`：上层能据此提示“最近那份坏了，已回到上一格”，
   而不是悄悄换一份档继续跑。
