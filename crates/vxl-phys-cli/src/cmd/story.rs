@@ -73,8 +73,11 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
     runtime.attach_story(runner);
 
     let mut rejected = 0usize;
-    // 自动存档节流：每 3 帧试一次；歪帧跳过、不消耗间隔（这里世界一直健全）。
-    let mut autosave = Autosave::new(3);
+    // 自动存档：每 2 帧把同一份字节同时写进内存环与磁盘目录（崩溃后还在）。
+    let auto_dir = std::env::temp_dir().join(format!("vxlr-cli-auto-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&auto_dir);
+    let auto_store = SaveDir::open(&auto_dir, 3).map_err(|e| e.to_string())?;
+    let mut autosave = Autosave::new(2);
     let mut auto_writes = 0usize;
     for tick in 0..ticks {
         runtime.step_gated().map_err(|e| e.to_string())?;
@@ -95,13 +98,20 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
             _ => {}
         }
         if autosave
-            .tick(&mut runtime)
+            .tick_disk(&mut runtime, &auto_store)
             .map_err(|e| e.to_string())?
             .is_some()
         {
             auto_writes += 1;
         }
     }
+    // 模拟“进程退出后重启”：新运行时只拿盘上的目录，从最新一份恢复。
+    let mut reboot = Runtime::new(scene()?).map_err(|e| e.to_string())?;
+    let recovered = reboot.load_newest(&auto_store).map_err(|e| e.to_string())?;
+    let reboot_tick = reboot.snapshot().tick;
+    let reboot_y = reboot.snapshot().body(SimId(1)).map(|b| b.position.y);
+    let reboot_node = reboot.story().map(|r| r.state().cur().0);
+    let _ = std::fs::remove_dir_all(&auto_dir);
 
     let (cur, epoch, breaks) = match runtime.story() {
         Some(runner) => (
@@ -123,10 +133,18 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
         ticks, bodies, cur, epoch, breaks, saved.len(), rejected
     ));
     out.push_str(&format!(
-        "自动存档：{} 份（每 {} 帧，共 {} 帧；歪帧跳过且不消耗间隔）\n",
+        "自动存档：{} 份（环 + 盘，每 {} 帧，共 {} 帧；歪帧跳过且不消耗间隔）\n",
         auto_writes,
         autosave.every(),
         ticks
+    ));
+    out.push_str(&format!(
+        "重启恢复：gen {}（跳过 {} 份），tick {}，节点 {}，y {}（只拿盘上的目录）\n",
+        recovered.gen,
+        recovered.skipped,
+        reboot_tick,
+        reboot_node.map_or(u32::MAX, |n| n),
+        reboot_y.map_or("?".to_string(), |y| format!("{y:.3}"))
     ));
     out.push_str(&format!("末态 tick {tick}，time {time_s:.3}s\n"));
     if let Some(bytes) = live_save {

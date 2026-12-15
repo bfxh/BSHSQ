@@ -163,6 +163,19 @@ impl Autosave {
         rt: &mut Runtime,
         dir: &crate::SaveDir,
     ) -> Result<Option<u64>, crate::FileError> {
+        self.tick_disk_with(rt, dir, crate::SAVE_HISTORY)
+    }
+
+    /// 同 [`Self::tick_disk`]，但显式指定带几份回滚历史（夹在 `0..=MAX_SAVES`）。
+    ///
+    /// 十万体一份历史 ≈5.5 MB，`depth = 3` 时单次写盘 ≈22.8 MB / 25 ms：
+    /// 帧预算紧就调小，`0` 只写当前帧（读回来退不动，但崩溃恢复的进度还在）。
+    pub fn tick_disk_with(
+        &mut self,
+        rt: &mut Runtime,
+        dir: &crate::SaveDir,
+        depth: usize,
+    ) -> Result<Option<u64>, crate::FileError> {
         let tick = rt.world().tick;
         if !self.due(tick) {
             return Ok(None);
@@ -172,7 +185,7 @@ impl Autosave {
             Err(crate::SaveIoError::WorldBroken(_)) => return Ok(None),
             Err(err) => return Err(crate::FileError::Save(err)),
         }
-        let bytes = rt.encode_save_with(crate::SAVE_HISTORY)?;
+        let bytes = rt.encode_save_with(depth)?;
         dir.commit(&bytes)?;
         rt.ring_mut().push(bytes);
         rt.world_mut().invalidate_warm_start();
