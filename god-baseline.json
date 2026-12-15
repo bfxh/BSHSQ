@@ -256,7 +256,7 @@
    "max_type_members": 31
   },
   "crates/vxl-phys-broad/src/bvh_phase.rs": {
-   "file_lines": 632,
+   "file_lines": 639,
    "max_fn_lines": 90,
    "max_type_members": 20
   },
@@ -266,7 +266,7 @@
    "max_type_members": 7
   },
   "crates/vxl-phys-broad/src/lib.rs": {
-   "file_lines": 335,
+   "file_lines": 400,
    "max_fn_lines": 77,
    "max_type_members": 0
   },

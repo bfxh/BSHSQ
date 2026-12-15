@@ -232,11 +232,14 @@ impl BvhBroadPhase {
             return;
         }
         if self.leaves.len() != n {
+            // 树新增叶子会改变查询结果：既有查询缓存必须整体失效（EMPTY ⇒ contains 恒假），
+            // 否则活跃体的旧候选表看不到新插入的静态/睡眠体（它们不发查询，不能靠双侧发射补）。
+            self.cache_fat.clear();
+            self.cache_fat.resize(n, Aabb::EMPTY);
             // 首次插入 / 新体加入：沿用按索引升序的逐体分派（含补插新叶）。
             for i in 0..n {
                 if (i as u32) >= self.leaves.len() as u32 {
                     self.leaves.push(self.tree.insert(i as u32, self.aabbs[i]));
-                    self.cache_fat.resize(n, Aabb::EMPTY);
                 } else if bodies.is_dynamic_or_kinematic(i) && bodies.awake[i] {
                     let fat = self.fat_box_for(&self.aabbs[i], bodies.linvel[i]);
                     let (nl, changed) =
@@ -452,8 +455,12 @@ impl BroadPhase for BvhBroadPhase {
     /// 清空叶子表：下一次 `compute_pairs` 会看到 `leaves.len() != n` ⇒ `full = true`
     /// （AABB 全量重算 + 树重建 + `cache_fat` 失效），正是状态回滚后需要的路径。
     fn invalidate(&mut self) {
+        // 树本身也必须清空：否则小世界（n<32 走逐体 insert 分支）会把新叶插进旧树，
+        // 陈旧叶子与重复体号永久累积；同时清 prev_active，下一拍按翻转帧整体失效。
+        self.tree.clear();
         self.leaves.clear();
         self.cache_fat.clear();
+        self.prev_active.clear();
     }
 
     fn compute_pairs(

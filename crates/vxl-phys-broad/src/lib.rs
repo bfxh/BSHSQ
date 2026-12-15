@@ -260,6 +260,71 @@ mod tests {
         );
     }
 
+    /// `invalidate` 必须连树一起清空：否则小世界（n<32）下一拍把新叶插进旧树，
+    /// 陈旧叶子/重复体号无限累积（回滚/恢复路径反复调用必踩）。
+    #[test]
+    pub(crate) fn invalidate_clears_tree_for_small_worlds() {
+        let mut b = world();
+        for k in 0..2 {
+            b.push_dynamic(
+                Shape::Box {
+                    half: Vec3::splat(0.5),
+                },
+                Vec3::new(k as f32, 0.0, 0.0),
+                Quat::IDENTITY,
+                1.0,
+            );
+        }
+        let mut bp = BvhBroadPhase::new(0.01);
+        for _ in 0..5 {
+            let _ = bp.compute_pairs(&b, &[], &[], &SerialJobSystem);
+            bp.invalidate();
+        }
+        let pairs = bp.compute_pairs(&b, &[], &[], &SerialJobSystem).to_vec();
+        assert_eq!(
+            bp.tree.node_count(),
+            3,
+            "2 体小树应为 2 叶 + 1 根 = 3 节点，重复失效不得把旧叶插重"
+        );
+        assert_eq!(pairs, vec![(0, 1)]);
+    }
+
+    /// 查询缓存后新增**静态/睡眠体**：活跃体本身没动、active 列表也没变，
+    /// 但树新增叶子必须让旧候选缓存失效，否则清醒体看不到新障碍物。
+    #[test]
+    pub(crate) fn adding_static_body_invalidates_existing_query_cache() {
+        let mut b = world();
+        let d = b.push_dynamic(
+            Shape::Box {
+                half: Vec3::splat(0.5),
+            },
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            1.0,
+        );
+        let active = [d];
+        let mut bp = BvhBroadPhase::new(0.01);
+        assert!(bp
+            .compute_pairs_active(&b, &[], &[], &active, &SerialJobSystem)
+            .is_empty());
+        let s = b.push_static(
+            Shape::Box {
+                half: Vec3::splat(0.5),
+            },
+            Vec3::new(0.5, 0.0, 0.0),
+            Quat::IDENTITY,
+        );
+        let due = if d < s { (d, s) } else { (s, d) };
+        let got = bp
+            .compute_pairs_active(&b, &[], &[], &active, &SerialJobSystem)
+            .to_vec();
+        assert_eq!(
+            got,
+            vec![due],
+            "新增静态体与既有清醒体精确重叠，旧查询缓存失效后必须产出该对"
+        );
+    }
+
     #[test]
     pub(crate) fn overlapping_pair_found_once() {
         let mut b = world();
