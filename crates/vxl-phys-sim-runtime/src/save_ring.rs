@@ -92,6 +92,65 @@ impl Default for SaveRing {
     }
 }
 
+/// 自动存档节流：每 `every` 个世界帧尝试写一次环。
+///
+/// 三条口径：
+/// - **到期才试**：距上次成功写档不足 `every` 帧就什么都不做；
+/// - **歪帧不写、也不消耗间隔**：到期但世界不健全 ⇒ 跳过（返回 `Ok(None)`），
+///   下一帧继续试 —— 否则玩家会在“刚歪了一下”之后白等 `every` 帧；
+/// - **只有成功才记账**：写失败不会把 `last` 推后，避免“失败一次就沉默一段”。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Autosave {
+    every: u64,
+    last: Option<u64>,
+}
+
+impl Autosave {
+    /// `every == 0` 按 1 处理（每帧都试）。
+    pub const fn new(every: u64) -> Self {
+        Self {
+            every: if every == 0 { 1 } else { every },
+            last: None,
+        }
+    }
+
+    /// 间隔（世界帧）。
+    pub const fn every(&self) -> u64 {
+        self.every
+    }
+
+    /// 上次成功写档的世界帧；从未写过为 `None`。
+    pub const fn last(&self) -> Option<u64> {
+        self.last
+    }
+
+    /// 现在是否到期（从未写过则立即到期）。
+    pub fn due(&self, tick: u64) -> bool {
+        match self.last {
+            None => true,
+            Some(at) => tick >= at.saturating_add(self.every),
+        }
+    }
+
+    /// 每帧调一次：到期且世界健全才写；歪世界跳过、不算一次成功。
+    ///
+    /// 返回写入时的世界帧（`Some`）或“这帧没写”（`None`）。除歪世界外的错误照常上抛。
+    pub fn tick(&mut self, rt: &mut Runtime) -> Result<Option<u64>, crate::SaveIoError> {
+        let tick = rt.world().tick;
+        if !self.due(tick) {
+            return Ok(None);
+        }
+        match rt.push_autosave() {
+            Ok(()) => {
+                self.last = Some(tick);
+                Ok(Some(tick))
+            }
+            Err(crate::SaveIoError::WorldBroken(_)) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+}
+
 /// 读档降级的结果：落在哪一格、跳过了几份坏档。
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct LoadReport {

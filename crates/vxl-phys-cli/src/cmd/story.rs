@@ -8,7 +8,7 @@
 use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene};
 use vxl_phys_sim::SimId;
-use vxl_phys_sim_runtime::{Runtime, SaveDir, SaveIoError};
+use vxl_phys_sim_runtime::{Autosave, Runtime, SaveDir, SaveIoError};
 use vxl_story::{build, decode, encode, Beat, BeatId, Edge, Guard, StoryRunner, Tri};
 
 /// 一块地板 + 一个落体 + 一个运动学体。
@@ -73,6 +73,9 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
     runtime.attach_story(runner);
 
     let mut rejected = 0usize;
+    // 自动存档节流：每 3 帧试一次；歪帧跳过、不消耗间隔（这里世界一直健全）。
+    let mut autosave = Autosave::new(3);
+    let mut auto_writes = 0usize;
     for tick in 0..ticks {
         runtime.step_gated().map_err(|e| e.to_string())?;
         match tick {
@@ -90,6 +93,13 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
                 runtime.advance_story(1).map_err(|e| e.to_string())?;
             }
             _ => {}
+        }
+        if autosave
+            .tick(&mut runtime)
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
+            auto_writes += 1;
         }
     }
 
@@ -111,6 +121,12 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
     out.push_str(&format!(
         "story: {} tick，{} 体，末态节点 {}，epoch {}，审计破损 {}，存档 {} 字节（成功往返），被拒推进 {}\n",
         ticks, bodies, cur, epoch, breaks, saved.len(), rejected
+    ));
+    out.push_str(&format!(
+        "自动存档：{} 份（每 {} 帧，共 {} 帧；歪帧跳过且不消耗间隔）\n",
+        auto_writes,
+        autosave.every(),
+        ticks
     ));
     out.push_str(&format!("末态 tick {tick}，time {time_s:.3}s\n"));
     if let Some(bytes) = live_save {
