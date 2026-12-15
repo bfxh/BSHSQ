@@ -414,7 +414,9 @@ guard  guard_count u32           （v4 起；v2/v3 视为 0）
   恢复 `seq`，新会话不会被误判为落后。这样即使进程在下一帧补写之前崩掉，重启也不会
   把回滚前的档读回来。屏障写失败**不是 best-effort**：`rewind*` 返回
   `RuntimeError::RollbackBarrier`，剧情与物理存档点一个字节不动，宁可这次回滚失败，
-  也不留下“崩后会读回未来档”的窗口。
+  也不留下“崩后会读回未来档”的窗口。屏障文件存在但长度、魔数、版本或 FNV 不完整时
+  返回 `StoreError::BarrierCorrupt`；`load*` 直接拒绝，后台 worker 不 commit。坏屏障
+  绝不当作“没有屏障”——那等于把未来档重新放回候选集。
   清扫后的不变量在 Lean 里锚成 `VxlStory/Autosave.lean`：
   `purged_not_future`（剩下的都不晚于回滚点）与 `future_not_mem_purge`
   （未来的一定被清掉），另有 `purge_subset` 保证不会凭空造档。

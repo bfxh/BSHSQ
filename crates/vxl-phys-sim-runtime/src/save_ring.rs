@@ -447,11 +447,14 @@ impl Autosave {
                     Ok(bytes) => {
                         // 捕获之后又回滚过：屏障序号已经更新，这份不许再 commit，
                         // 否则清理完之后盘上会多出一份 gen > max_gen 的未来档。
-                        let behind = target
-                            .rollback_bar()
-                            .ok()
-                            .flatten()
-                            .is_some_and(|bar| bar.seq > seq);
+                        let bar = match target.rollback_bar() {
+                            Ok(bar) => bar,
+                            Err(err) => {
+                                let _ = tx.send((None, Err(crate::FileError::Store(err))));
+                                return;
+                            }
+                        };
+                        let behind = bar.is_some_and(|bar| bar.seq > seq);
                         if behind {
                             let err = crate::FileError::Store(crate::StoreError::Io(
                                 std::io::Error::other("rollback barrier advanced"),

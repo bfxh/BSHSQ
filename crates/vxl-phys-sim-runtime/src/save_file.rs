@@ -48,6 +48,8 @@ pub enum StoreError {
     Io(std::io::Error),
     /// 目录已被另一个写入者独占（`SaveDir::lock` 拿不到）。
     Locked,
+    /// `rollback.bar` 存在但长度、魔数、版本或校验和不完整。
+    BarrierCorrupt,
 }
 
 impl fmt::Display for StoreError {
@@ -55,6 +57,7 @@ impl fmt::Display for StoreError {
         match self {
             Self::Io(err) => write!(f, "save store io: {err}"),
             Self::Locked => write!(f, "save dir locked by another writer"),
+            Self::BarrierCorrupt => write!(f, "rollback barrier is corrupt"),
         }
     }
 }
@@ -227,7 +230,9 @@ impl SaveDir {
         Ok(max_gen)
     }
 
-    /// 读回滚屏障；文件不存在或不是完整屏障时返回 `None`（不让一个坏屏障把读档全锁死）。
+    /// 读回滚屏障；文件不存在返回 `None`，存在但坏掉返回 `BarrierCorrupt`。
+    ///
+    /// 坏屏障绝不当作“没有屏障”：后者会让回滚前的未来档重新变成最新档。
     pub fn rollback_bar(&self) -> Result<Option<RollbackBar>, StoreError> {
         let bytes = match fs::read(self.dir.join(BARRIER_FILE)) {
             Ok(bytes) => bytes,
@@ -237,11 +242,9 @@ impl SaveDir {
         if bytes.len() != BARRIER_BYTES
             || bytes.get(..4) != Some(BARRIER_MAGIC)
             || u16::from_le_bytes([bytes[4], bytes[5]]) != BARRIER_VERSION
+            || barrier_sum(&bytes[..30]) != barrier_u64(&bytes, 30)
         {
-            return Ok(None);
-        }
-        if barrier_sum(&bytes[..30]) != barrier_u64(&bytes, 30) {
-            return Ok(None);
+            return Err(StoreError::BarrierCorrupt);
         }
         Ok(Some(RollbackBar {
             epoch: barrier_u64(&bytes, 6),

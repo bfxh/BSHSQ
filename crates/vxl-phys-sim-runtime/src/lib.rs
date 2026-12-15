@@ -251,7 +251,10 @@ impl Runtime {
     pub fn bind_save_dir(&mut self, dir: &SaveDir) {
         if self.save_dir.as_ref() != Some(dir) {
             self.save_dir = Some(dir.to_owned());
-            self.rollback_seq = dir.rollback_bar().ok().flatten().map_or(0, |bar| bar.seq);
+            // 坏屏障不覆盖 `seq`：worker/读档会把它报成 `BarrierCorrupt`，不会静默放行。
+            if let Ok(Some(bar)) = dir.rollback_bar() {
+                self.rollback_seq = bar.seq;
+            }
         }
     }
 

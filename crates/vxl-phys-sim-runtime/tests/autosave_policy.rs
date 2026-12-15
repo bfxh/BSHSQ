@@ -8,8 +8,8 @@ use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene, SceneError};
 use vxl_phys_sim::SimId;
 use vxl_phys_sim_runtime::{
-    Autosave, DiskDone, FileError, Runtime, RuntimeError, SaveDir, SaveIoError, WorldGuardExt,
-    WorldReq,
+    Autosave, DiskDone, FileError, Runtime, RuntimeError, SaveDir, SaveIoError, StoreError,
+    WorldGuardExt, WorldReq,
 };
 use vxl_story::{build, Beat, BeatId, Edge, GraphError, Guard, StoryRunner};
 
@@ -987,6 +987,31 @@ fn barrier_failure_aborts_rewind_without_touching_state() -> TestResult {
         return Err("屏障失败后剧情被动了".into());
     }
     let _ = std::fs::remove_file(&dir);
+    Ok(())
+}
+
+/// 坏屏障不能被当成“没有屏障”：那样未来档会重新变成最新档。
+#[test]
+fn corrupt_barrier_is_reported_and_blocks_load() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-barrier-bad-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    rt.save_to(&store)?;
+
+    std::fs::write(store.dir().join("rollback.bar"), vec![0u8; 38])?;
+    match store.rollback_bar() {
+        Err(StoreError::BarrierCorrupt) => {}
+        other => return Err(format!("坏屏障应显式报错，实得 {other:?}").into()),
+    }
+    match rt.load_newest(&store) {
+        Err(FileError::Store(StoreError::BarrierCorrupt)) => {}
+        other => return Err(format!("坏屏障应挡住读档，实得 {other:?}").into()),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
