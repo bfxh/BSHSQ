@@ -189,6 +189,7 @@ pub enum SaveIoError {
     ///
     /// 这类档不是“坏字节”，是“歪世界”：叙事账本没问题，人却站在墙外。
     /// 环里遇到它按坏档处理（继续往旧试），但盘上不隔离（文件本身没坏）。
+    /// 读档落笔前用当前规则预检时也用它：新加的规则在旧档里不成立，同样读不进来。
     WorldBroken(usize),
     /// 档里要求某节点挂世界规则，但当前运行时没登记（读档方漏了）。
     GuardMissing(u32),
@@ -504,13 +505,25 @@ impl crate::Runtime {
         } = parsed;
         // 规则覆盖检查必须在落笔之前：缺规则/规则变了就拒绝装载，世界一个字节不动。
         crate::world_gate::check_manifest(self, &guards)?;
+        // 清单只证明“当时那套规则还在”，证明不了“新加的规则在旧档里成立”。
+        // 用当前规则审一遍目标节点的存档体状态；不成立就不落笔 —— 否则读档成功、
+        // 下一帧 step_gated 立刻判 WorldBroken，玩家卡在“读得进、动不了”。
+        let beat = runner.state().cur();
+        let broken = crate::world_gate::audit_parts(self, beat, &bodies).len();
+        if broken > 0 {
+            return Err(SaveIoError::WorldBroken(broken));
+        }
         apply_parts(self.world_mut(), &bodies, tick)?;
         self.clock.set_tick(tick);
         // 旧历史整份作废：要么按档里的历史重放，要么从读档处重新开始（补演路径）。
         self.clear_saves();
         if keep_history {
             for sp in history {
-                self.push_save(sp);
+                // 新规则可能比历史里的旧帧更严：那种帧退回去也只会立刻冻结，
+                // 不进栈（只影响可退深度，不影响读档本身）。
+                if crate::world_gate::audit_parts(self, sp.beat(), sp.bodies()).is_empty() {
+                    self.push_save(sp);
+                }
             }
         }
         self.attach_story(runner);

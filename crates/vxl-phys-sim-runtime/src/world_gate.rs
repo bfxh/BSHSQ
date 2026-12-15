@@ -99,9 +99,22 @@ impl WorldReq {
         if i >= world.bodies.len() {
             return false;
         }
+        self.holds_at(world.bodies.position[i], world.bodies.linvel[i])
+    }
+
+    /// 对“还没写进世界”的体状态判定（读档落笔前的预检用）。
+    pub(crate) fn holds_parts(self, parts: &[crate::rewind::BodyPose]) -> bool {
+        let i = self.body().0 as usize;
+        match parts.get(i) {
+            Some(p) => self.holds_at(p.position, p.linvel),
+            None => false,
+        }
+    }
+
+    /// 谓词的唯一判定口：位置 + 线速度。
+    fn holds_at(self, p: vxl_phys::Vec3, v: vxl_phys::Vec3) -> bool {
         match self {
             Self::InBox { min, max, .. } => {
-                let p = world.bodies.position[i];
                 p.x >= min[0]
                     && p.x <= max[0]
                     && p.y >= min[1]
@@ -109,11 +122,8 @@ impl WorldReq {
                     && p.z >= min[2]
                     && p.z <= max[2]
             }
-            Self::SpeedBelow { max, .. } => {
-                let v = world.bodies.linvel[i];
-                v.x * v.x + v.y * v.y + v.z * v.z <= max * max
-            }
-            Self::AboveY { min, .. } => world.bodies.position[i].y >= min,
+            Self::SpeedBelow { max, .. } => v.x * v.x + v.y * v.y + v.z * v.z <= max * max,
+            Self::AboveY { min, .. } => p.y >= min,
         }
     }
 
@@ -343,4 +353,28 @@ pub(crate) fn check_manifest(rt: &Runtime, saved: &[(u32, u64)]) -> Result<(), c
         }
     }
     Ok(())
+}
+
+/// 读档落笔前，用**当前**规则审一遍目标节点的存档体状态。
+///
+/// 清单只证明“写档时那套规则还在”，证明不了“新加的规则在旧档里成立”。
+/// 少了这一步，读档能成功，但下一帧 `step_gated` 立刻判 `WorldBroken`，
+/// 玩家卡在“读得进、动不了”的死角，而且此时已没有更旧的档可退。
+/// 所以把审计挪到落笔前：不成立就拒绝装载，世界与叙事都不动。
+pub(crate) fn audit_parts(
+    rt: &Runtime,
+    beat: BeatId,
+    parts: &[crate::rewind::BodyPose],
+) -> Vec<WorldBreak> {
+    let mut out = Vec::new();
+    for (i, req) in rt.guards(beat).iter().enumerate() {
+        if !req.holds_parts(parts) {
+            out.push(WorldBreak {
+                beat,
+                req: i,
+                body: req.body(),
+            });
+        }
+    }
+    out
 }

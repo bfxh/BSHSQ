@@ -114,6 +114,35 @@ fn extra_guards_do_not_block_a_save_without_manifest() -> TestResult {
 }
 
 #[test]
+fn stricter_new_guard_rejects_load_before_writing() -> TestResult {
+    let mut src = Runtime::new(scene()?)?;
+    src.attach_story(story()?);
+    for _ in 0..3 {
+        src.step();
+    }
+    let bytes = src.encode_save()?; // 写档时没有规则
+
+    // 读档方新加一条更严的规则：存档里的体（y≈2.99）过不了。
+    let mut dst = Runtime::new(scene()?)?;
+    dst.attach_story(story()?);
+    dst.guard_beat(BeatId(0), [home(1.0)])?;
+    let tick = dst.world().tick;
+    let pos = dst.world().bodies.position[1];
+    let saves = dst.save_points();
+    match dst.decode_save(&bytes) {
+        Err(SaveIoError::WorldBroken(1)) => {}
+        other => return Err(format!("新规则不成立应报 WorldBroken(1)，实得 {other:?}").into()),
+    }
+    if dst.world().tick != tick || dst.world().bodies.position[1] != pos {
+        return Err("被世界审计拒绝的读档动了世界".into());
+    }
+    if dst.save_points() != saves {
+        return Err("被世界审计拒绝的读档动了回滚历史".into());
+    }
+    Ok(())
+}
+
+#[test]
 fn disk_keeps_the_save_when_the_guard_is_missing() -> TestResult {
     let dir = std::env::temp_dir().join(format!("vxlr-guard-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
