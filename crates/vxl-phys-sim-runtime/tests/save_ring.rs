@@ -209,7 +209,7 @@ fn world_broken_slots_are_skipped() -> TestResult {
             min: [-1.0, 0.0, -1.0],
             max: [1.0, 5.0, 1.0],
         }],
-    );
+    )?;
     for _ in 0..5 {
         rt.step();
     }
@@ -250,7 +250,7 @@ fn all_world_broken_leaves_world_untouched() -> TestResult {
             min: [-1.0, 0.0, -1.0],
             max: [1.0, 5.0, 1.0],
         }],
-    );
+    )?;
     for _ in 0..3 {
         rt.world_mut().bodies.position[1] = Vec3::new(50.0, 50.0, 50.0);
         rt.push_autosave()?;

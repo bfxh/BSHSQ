@@ -33,7 +33,7 @@ pub use save_runtime::{
     seal as seal_save, upgrade_v1 as upgrade_save_v1, LoadOutcome, SaveIoError,
     MAGIC as SAVE_MAGIC, SAVE_HISTORY, VERSION as SAVE_VERSION,
 };
-pub use world_gate::{WorldBreak, WorldGuardExt, WorldReq};
+pub use world_gate::{GuardError, WorldBreak, WorldGuardExt, WorldReq};
 
 use vxl_phys::{BodyBuildExt, BodyId, KinematicExt, World};
 use vxl_phys_sim::{

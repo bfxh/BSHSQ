@@ -5,11 +5,13 @@
 //! 读档后剧情与世界严格对齐，不会出现「故事在第 3 拍、世界在第 900 帧」的错位。
 //!
 //! ```text
-//! magic "VXLR" 4 | version u16 (=3) | world_tick u64 | body_count u32 | story_len u32 | sum u64
+//! magic "VXLR" 4 | version u16 (=4) | world_tick u64 | body_count u32 | story_len u32 | sum u64
 //! story  story_len × u8            （内含 VXLS v2，解码末步强制审计）
 //! bodies body_count × 57           （pos 12 | rot 16 | linvel 12 | angvel 12 | awake 1 | sleep 4）
 //! hist   history_count u32         （v3 起；v2 视为 0）
 //!        × [ epoch 8 | tick 8 | beat 4 | body_count 4 | bodies 57×n ]
+//! guard  guard_count u32           （v4 起；v2/v3 视为 0）
+//!        × [ beat 4 | digest 8 ]   （规则指纹，见 `world_gate::manifest`）
 //! ```
 //!
 //! `sum` 是 FNV-1a 64，覆盖**除它自己以外的整个头部 + 全部载荷**：帧号、体数这些头字段
@@ -37,9 +39,10 @@ use crate::RuntimeError;
 pub const MAGIC: [u8; 4] = *b"VXLR";
 /// 当前版本。
 ///
-/// v3 = v2 + **回滚历史段**（尾部）：读档之后还能像存档前一样退好几格，而不是只剩一份基点。
-/// v2 仍可读（历史段视为空），v1 走 [`upgrade_v1`]。
-pub const VERSION: u16 = 3;
+/// v4 = v3 + **规则清单段**（尾部）：读档时核对“这些节点还挂着同一份规则”，
+/// 堵住“读档方忘了重新登记规则”这种静默失效。
+/// v3 仍可读（清单视为空，不检查规则）；v2 仍可读（历史与清单都视为空）；v1 走 [`upgrade_v1`]。
+pub const VERSION: u16 = 4;
 /// 单个体的定长记录：pos(12) + rot(16) + linvel(12) + angvel(12) + awake(1) + sleep_timer(4)。
 const BODY_BYTES: usize = 57;
 /// 校验和字段在头里的偏移。
@@ -149,6 +152,8 @@ pub fn upgrade_v1(bytes: &[u8]) -> Result<Vec<u8>, SaveIoError> {
     put(&mut out, payload);
     // 升级出来的档没有历史段：v1 里本来就没存，别假装有。
     put(&mut out, &0u32.to_le_bytes());
+    // v4 的规则清单同样为空：v1 没有规则概念，读档方按需登记。
+    put(&mut out, &0u32.to_le_bytes());
     seal(&mut out)?;
     Ok(out)
 }
@@ -185,6 +190,10 @@ pub enum SaveIoError {
     /// 这类档不是“坏字节”，是“歪世界”：叙事账本没问题，人却站在墙外。
     /// 环里遇到它按坏档处理（继续往旧试），但盘上不隔离（文件本身没坏）。
     WorldBroken(usize),
+    /// 档里要求某节点挂世界规则，但当前运行时没登记（读档方漏了）。
+    GuardMissing(u32),
+    /// 当前登记的规则与写档时不是同一份（阈值/体号被改过）。
+    GuardChanged(u32),
     /// 运行时没接叙事层，没有可写的故事。
     NoStory,
 }
@@ -211,6 +220,14 @@ impl fmt::Display for SaveIoError {
                     "runtime save has {n} broken world invariant(s) at its beat"
                 )
             }
+            Self::GuardMissing(beat) => write!(
+                f,
+                "runtime save expects world guards on beat {beat}, but none are registered"
+            ),
+            Self::GuardChanged(beat) => write!(
+                f,
+                "runtime save expects different world guards on beat {beat}"
+            ),
             Self::NoStory => write!(f, "runtime has no story to save"),
         }
     }
@@ -260,6 +277,8 @@ struct Parsed {
     bodies: Vec<BodyPose>,
     /// 回滚历史（旧 → 新）；v2 档为空。
     history: Vec<crate::SavePoint>,
+    /// 规则清单（节点 → 指纹）；v2/v3 档为空（不检查规则）。
+    guards: Vec<(u32, u64)>,
 }
 
 /// 游标：所有读取都做边界检查，越界一律 `Short`。
@@ -354,12 +373,16 @@ impl crate::Runtime {
             .collect();
         let skip = older.len().saturating_sub(depth);
         let history = older.get(skip..).unwrap_or(&[]);
+        // 规则清单：只写“节点 + 指纹”，不写整份规则 —— 规则由关卡在装载时登记。
+        let guards = crate::world_gate::manifest(self);
         // 一次分配到位：历史让档变大 4 倍，靠 `Vec` 自己翻倍会把 20 MB 拷好几遍。
         let room = HEADER_BYTES
             + story.len()
             + 4
             + bodies * BODY_BYTES
-            + history.len() * (HISTORY_HEAD + bodies * BODY_BYTES);
+            + history.len() * (HISTORY_HEAD + bodies * BODY_BYTES)
+            + 4
+            + guards.len() * 12;
         let mut out = Vec::with_capacity(room);
         put(&mut out, &MAGIC);
         put(&mut out, &VERSION.to_le_bytes());
@@ -391,6 +414,11 @@ impl crate::Runtime {
             for pose in sp.bodies() {
                 put_pose(&mut out, pose);
             }
+        }
+        put(&mut out, &(guards.len() as u32).to_le_bytes());
+        for (beat, digest) in &guards {
+            put(&mut out, &beat.to_le_bytes());
+            put(&mut out, &digest.to_le_bytes());
         }
         seal(&mut out)?;
         Ok(out)
@@ -472,7 +500,10 @@ impl crate::Runtime {
             story: _,
             bodies,
             history,
+            guards,
         } = parsed;
+        // 规则覆盖检查必须在落笔之前：缺规则/规则变了就拒绝装载，世界一个字节不动。
+        crate::world_gate::check_manifest(self, &guards)?;
         apply_parts(self.world_mut(), &bodies, tick)?;
         self.clock.set_tick(tick);
         // 旧历史整份作废：要么按档里的历史重放，要么从读档处重新开始（补演路径）。
@@ -494,8 +525,8 @@ fn parse(bytes: &[u8]) -> Result<Parsed, SaveIoError> {
         return Err(SaveIoError::Magic);
     }
     let version = cur.u16()?;
-    // v2 与 v3 都读：v2 没有历史段（视为空），不必让老档变废纸。
-    if version != VERSION && version != 2 {
+    // v2 / v3 都读：v2 没有历史段（视为空），v3 没有规则清单（视为空）。
+    if version != VERSION && version != 3 && version != 2 {
         return Err(SaveIoError::Version(version));
     }
     let tick = cur.u64()?;
@@ -554,6 +585,21 @@ fn parse(bytes: &[u8]) -> Result<Parsed, SaveIoError> {
             ));
         }
     }
+    let mut guards = Vec::new();
+    if version >= 4 {
+        let count = cur.u32()? as usize;
+        if count > 1_000_000 {
+            return Err(SaveIoError::Corrupt("guard manifest too deep"));
+        }
+        for _ in 0..count {
+            if bytes.len().saturating_sub(cur.at) < 12 {
+                return Err(SaveIoError::Corrupt("guard manifest short"));
+            }
+            let beat = cur.u32()?;
+            let digest = cur.u64()?;
+            guards.push((beat, digest));
+        }
+    }
     if cur.at != bytes.len() {
         return Err(SaveIoError::Corrupt("trailing bytes"));
     }
@@ -562,6 +608,7 @@ fn parse(bytes: &[u8]) -> Result<Parsed, SaveIoError> {
         story,
         bodies,
         history,
+        guards,
     })
 }
 

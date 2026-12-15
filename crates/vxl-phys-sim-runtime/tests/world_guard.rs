@@ -8,7 +8,7 @@
 
 use vxl_phys::{Quat, Shape, Vec3};
 use vxl_phys_sim::scene::{BodyKind, Scene, SceneError};
-use vxl_phys_sim_runtime::{Runtime, RuntimeError, WorldGuardExt, WorldReq};
+use vxl_phys_sim_runtime::{GuardError, Runtime, RuntimeError, WorldGuardExt, WorldReq};
 use vxl_story::{all, build, flag, Beat, BeatId, Edge, Guard};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -75,7 +75,7 @@ fn entry_is_rejected_when_target_world_does_not_hold() -> TestResult {
             min: [100.0, 100.0, 100.0],
             max: [101.0, 101.0, 101.0],
         }],
-    );
+    )?;
     match rt.advance_story(0) {
         Err(RuntimeError::WorldRejected(broken)) => {
             if broken.beat != BeatId(1) || broken.req != 0 {
@@ -92,7 +92,7 @@ fn entry_is_rejected_when_target_world_does_not_hold() -> TestResult {
     }
 
     // 修好物理条件后，同一条边可以原样重试。
-    rt.guard_beat(BeatId(1), [home()]);
+    rt.guard_beat(BeatId(1), [home()])?;
     rt.advance_story(0)?;
     if rt.story().map(|s| s.state().cur()) != Some(BeatId(1)) {
         return Err("条件满足后没进节点".into());
@@ -104,7 +104,7 @@ fn entry_is_rejected_when_target_world_does_not_hold() -> TestResult {
 fn broken_world_blocks_a_frame_without_burning_time() -> TestResult {
     let mut rt = Runtime::new(scene()?)?;
     rt.attach_story(story()?);
-    rt.guard_beat(BeatId(1), [home()]);
+    rt.guard_beat(BeatId(1), [home()])?;
     for _ in 0..5 {
         rt.step();
     }
@@ -134,7 +134,7 @@ fn broken_world_blocks_a_frame_without_burning_time() -> TestResult {
 fn recovering_steps_back_to_the_previous_beat() -> TestResult {
     let mut rt = Runtime::new(scene()?)?;
     rt.attach_story(story()?);
-    rt.guard_beat(BeatId(1), [home()]);
+    rt.guard_beat(BeatId(1), [home()])?;
     for _ in 0..5 {
         rt.step();
     }
@@ -175,7 +175,7 @@ fn all_three_predicates_are_checked() -> TestResult {
                 min: 0.0,
             },
         ],
-    );
+    )?;
     if !rt.world_is_sound() {
         return Err("宽松条件下不应判破损".into());
     }
@@ -190,16 +190,45 @@ fn all_three_predicates_are_checked() -> TestResult {
         return Err("破损项下标记错了".into());
     }
 
-    // 体号越界 = 未知，按破损算，不许当通过。
-    rt.guard_beat(
+    // 登记期就拒绝：未知节点、越界体号、倒置盒、负限速；规则表保持原样。
+    let before = rt.guards(BeatId(0)).len();
+    match rt.guard_beat(BeatId(99), [home()]) {
+        Err(GuardError::UnknownBeat(BeatId(99))) => {}
+        other => return Err(format!("未知节点应报 UnknownBeat，实得 {other:?}").into()),
+    }
+    match rt.guard_beat(
         BeatId(0),
         [WorldReq::AboveY {
             body: vxl_phys_sim::SimId(99),
             min: 0.0,
         }],
-    );
-    if rt.world_is_sound() {
-        return Err("越界体号被当成了通过".into());
+    ) {
+        Err(GuardError::UnknownBody(_)) => {}
+        other => return Err(format!("越界体号应报 UnknownBody，实得 {other:?}").into()),
+    }
+    match rt.guard_beat(
+        BeatId(0),
+        [WorldReq::InBox {
+            body: vxl_phys_sim::SimId(1),
+            min: [1.0, 0.0, 0.0],
+            max: [0.0, 1.0, 1.0],
+        }],
+    ) {
+        Err(GuardError::InvertedBox) => {}
+        other => return Err(format!("倒置盒应报 InvertedBox，实得 {other:?}").into()),
+    }
+    match rt.guard_beat(
+        BeatId(0),
+        [WorldReq::SpeedBelow {
+            body: vxl_phys_sim::SimId(1),
+            max: -1.0,
+        }],
+    ) {
+        Err(GuardError::BadNumber) => {}
+        other => return Err(format!("负限速应报 BadNumber，实得 {other:?}").into()),
+    }
+    if rt.guards(BeatId(0)).len() != before {
+        return Err("被拒的登记改动了规则表".into());
     }
     Ok(())
 }

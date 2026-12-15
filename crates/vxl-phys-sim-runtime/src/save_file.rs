@@ -294,13 +294,17 @@ fn restore_after_failed_load(rt: &mut crate::Runtime, original: &Option<Vec<u8>>
 ///   藏进角落；读不了就跳过，文件原样留在正式槽位里，留给将来的迁移工具。
 /// - 世界不变量不成立是「歪世界」—— 字节与剧情都好的，隔离等于把一份可诊断的现场
 ///   也挪走；它只是不满足当前规则，规则改了可能还能用。
+/// - 规则清单不符同理：档里的规则没挂上（`GuardMissing`）或改过（`GuardChanged`），
+///   坏的是读档方的登记，不是文件；挪走只会让重新登记之后也找不回这份进度。
 ///
 /// 隔离失败（权限、占用）不该让还能读的档也读不到 —— 只记账，不退。
 fn quarantine_if_damaged(dir: &SaveDir, gen: u64, err: &crate::SaveIoError) -> Option<u64> {
     match err {
         crate::SaveIoError::Shape { .. }
         | crate::SaveIoError::Version(_)
-        | crate::SaveIoError::WorldBroken(_) => None,
+        | crate::SaveIoError::WorldBroken(_)
+        | crate::SaveIoError::GuardMissing(_)
+        | crate::SaveIoError::GuardChanged(_) => None,
         _ => match dir.quarantine(gen) {
             Ok(true) => Some(gen),
             Ok(false) | Err(_) => None,

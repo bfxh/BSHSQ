@@ -10,7 +10,9 @@
 //! - 每一拍验当前节点的条件（不满足 `step_gated` 一帧不推进，`step_recovering`
 //!   退回上一个健康检查点）。
 //!
-//! 谓词只读世界、不改世界；也不落进存档：它是**规则**，不是状态。
+//! 谓词只读世界、不改世界；规则本身也不落进存档：它是**规则**，不是状态。
+//! v4 起档尾只带一份“哪些节点挂了规则”的指纹清单，读档时核对有没有漏登记、
+//! 规则有没有被改过（`GuardMissing` / `GuardChanged`）；谓词内容仍由上层提供。
 //! 读档/回滚之后规则照旧生效，且因为进入节点时验过，退回的那一格必然仍然满足。
 
 use vxl_phys::World;
@@ -18,6 +20,38 @@ use vxl_phys_sim::SimId;
 use vxl_story::BeatId;
 
 use crate::{Runtime, RuntimeError};
+
+/// 规则登记失败：把“规则写错”从运行期挪到装载期。
+///
+/// 未知节点、场景里没有的体号、倒置的盒、负数/NaN 阈值 —— 全部当场拒绝。
+/// 以前这些会静默挂上，然后在某一帧把世界冻死；错误信息无法指向登记处。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuardError {
+    /// 还没接叙事层，无法校验节点号。
+    NoStory,
+    /// 图里没有这个节点。
+    UnknownBeat(BeatId),
+    /// 场景里没有这个体。
+    UnknownBody(SimId),
+    /// 盒的最小角大于最大角（这条谓词永远不成立）。
+    InvertedBox,
+    /// 阈值不是有限数，或限速上限为负。
+    BadNumber,
+}
+
+impl std::fmt::Display for GuardError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoStory => write!(f, "no story attached to validate the beat"),
+            Self::UnknownBeat(beat) => write!(f, "beat {} is not in the graph", beat.0),
+            Self::UnknownBody(id) => write!(f, "body {id:?} is not in the scene"),
+            Self::InvertedBox => write!(f, "box min corner is greater than max corner"),
+            Self::BadNumber => write!(f, "threshold is not finite or is negative"),
+        }
+    }
+}
+
+impl std::error::Error for GuardError {}
 
 /// 一条世界不变量：只针对单个体的可观测谓词。
 ///
@@ -110,8 +144,17 @@ pub struct WorldBreak {
 pub trait WorldGuardExt {
     /// 给某节点挂一组世界不变量；同一节点重复挂会**整组替换**。
     ///
-    /// 空组等于没挂。规则不随存档走，读档后仍然生效。
-    fn guard_beat(&mut self, beat: BeatId, reqs: impl Into<Box<[WorldReq]>>);
+    /// 登记即校验：没有叙事层（`NoStory`）、图里没有这个节点（`UnknownBeat`）、
+    /// 场景里没有这个体（`UnknownBody`）、盒倒置（`InvertedBox`）、阈值是
+    /// NaN/无穷或负数（`BadNumber`）都当场拒绝，规则表保持原样。
+    ///
+    /// 空组等于没挂。规则本身不随存档走，读档后仍然生效；v4 档尾记一份
+    /// “这些节点当时挂着哪套规则”的指纹，读档方漏登记或改规则会被拒载。
+    fn guard_beat(
+        &mut self,
+        beat: BeatId,
+        reqs: impl Into<Box<[WorldReq]>>,
+    ) -> Result<(), GuardError>;
 
     /// 摘掉某节点的世界不变量。
     fn clear_guard(&mut self, beat: BeatId);
@@ -130,12 +173,24 @@ pub trait WorldGuardExt {
 }
 
 impl WorldGuardExt for Runtime {
-    fn guard_beat(&mut self, beat: BeatId, reqs: impl Into<Box<[WorldReq]>>) {
+    fn guard_beat(
+        &mut self,
+        beat: BeatId,
+        reqs: impl Into<Box<[WorldReq]>>,
+    ) -> Result<(), GuardError> {
         let reqs = reqs.into();
+        let runner = self.story.runner().ok_or(GuardError::NoStory)?;
+        if runner.graph().beat(beat).is_none() {
+            return Err(GuardError::UnknownBeat(beat));
+        }
+        for req in reqs.iter() {
+            check_req(self, req)?;
+        }
         match self.guards.iter_mut().find(|(b, _)| *b == beat) {
             Some((_, slot)) => *slot = reqs,
             None => self.guards.push((beat, reqs)),
         }
+        Ok(())
     }
 
     fn clear_guard(&mut self, beat: BeatId) {
@@ -196,4 +251,96 @@ pub(crate) fn check_entry(rt: &Runtime, edge: u32) -> Result<(), RuntimeError> {
         Some(broken) => Err(RuntimeError::WorldRejected(*broken)),
         None => Ok(()),
     }
+}
+
+/// 登记期校验一条谓词：体在场景里、盒不倒置、阈值是有限数。
+fn check_req(rt: &Runtime, req: &WorldReq) -> Result<(), GuardError> {
+    let i = req.body().0 as usize;
+    if i >= rt.world.bodies.len() {
+        return Err(GuardError::UnknownBody(req.body()));
+    }
+    match *req {
+        WorldReq::InBox { min, max, .. } => {
+            for axis in 0..3 {
+                let (lo, hi) = (min[axis], max[axis]);
+                if !lo.is_finite() || !hi.is_finite() {
+                    return Err(GuardError::BadNumber);
+                }
+                if lo > hi {
+                    return Err(GuardError::InvertedBox);
+                }
+            }
+            Ok(())
+        }
+        WorldReq::SpeedBelow { max, .. } => {
+            if !max.is_finite() || max < 0.0 {
+                return Err(GuardError::BadNumber);
+            }
+            Ok(())
+        }
+        WorldReq::AboveY { min, .. } => {
+            if !min.is_finite() {
+                return Err(GuardError::BadNumber);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// 规则指纹：FNV-1a 64，输入是**规范编码**（按节点号升序、每条谓词定长）。
+///
+/// 只用来判断“读档时的规则是不是当初写档的那一份”，不参与安全判定；
+/// 碰撞被当成“规则没变”的后果与“规则变了没发现”同量级，接受。
+fn digest_beat(beat: BeatId, reqs: &[WorldReq]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut eat = |bytes: &[u8]| {
+        for b in bytes {
+            hash ^= u64::from(*b);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    eat(&beat.0.to_le_bytes());
+    eat(&(reqs.len() as u32).to_le_bytes());
+    for req in reqs {
+        let (tag, body, words) = match *req {
+            WorldReq::InBox { body, min, max } => {
+                (0u8, body, [min[0], min[1], min[2], max[0], max[1], max[2]])
+            }
+            WorldReq::SpeedBelow { body, max } => (1, body, [max, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            WorldReq::AboveY { body, min } => (2, body, [min, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        };
+        eat(&[tag]);
+        eat(&body.0.to_le_bytes());
+        for word in words {
+            eat(&word.to_bits().to_le_bytes());
+        }
+    }
+    hash
+}
+
+/// 当前规则表的清单：`(节点, 指纹)`，按节点号升序（与登记顺序无关）。
+pub(crate) fn manifest(rt: &Runtime) -> Vec<(u32, u64)> {
+    let mut out: Vec<(u32, u64)> = rt
+        .guards
+        .iter()
+        .map(|(beat, reqs)| (beat.0, digest_beat(*beat, reqs)))
+        .collect();
+    out.sort_unstable_by_key(|(beat, _)| *beat);
+    out
+}
+
+/// 读档时的规则覆盖检查：档里记的每个节点都必须**已登记且指纹一致**。
+///
+/// 这条堵的是“读档方忘了重新登记规则”：字节与剧情全对，但没有规则表，
+/// 闸等于没挂。缺一条就拒绝装载，而不是静默放行。
+pub(crate) fn check_manifest(rt: &Runtime, saved: &[(u32, u64)]) -> Result<(), crate::SaveIoError> {
+    let current = manifest(rt);
+    for (beat, want) in saved {
+        match current.iter().find(|(b, _)| b == beat) {
+            None => return Err(crate::SaveIoError::GuardMissing(*beat)),
+            Some((_, got)) if got != want => return Err(crate::SaveIoError::GuardChanged(*beat)),
+            Some(_) => {}
+        }
+    }
+    Ok(())
 }

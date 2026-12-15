@@ -108,8 +108,8 @@ fn upgrade_refuses_anything_that_is_not_a_whole_v1() -> TestResult {
     let v2 = rt.encode_save()?;
 
     match upgrade_save_v1(&v2) {
-        Err(SaveIoError::Version(3)) => {}
-        other => return Err(format!("当前版档应报 Version(3)，实际 {other:?}").into()),
+        Err(SaveIoError::Version(4)) => {}
+        other => return Err(format!("当前版档应报 Version(4)，实际 {other:?}").into()),
     }
     match upgrade_save_v1(b"XXXX") {
         Err(SaveIoError::Magic) => {}

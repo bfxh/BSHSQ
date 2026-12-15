@@ -1451,7 +1451,7 @@
    "max_type_members": 8
   },
   "crates/vxl-phys-sim-runtime/src/save_file.rs": {
-   "file_lines": 470,
+   "file_lines": 474,
    "max_fn_lines": 48,
    "max_type_members": 11
   },
@@ -1461,8 +1461,8 @@
    "max_type_members": 8
   },
   "crates/vxl-phys-sim-runtime/src/save_runtime.rs": {
-   "file_lines": 597,
-   "max_fn_lines": 76,
+   "file_lines": 644,
+   "max_fn_lines": 92,
    "max_type_members": 5
   },
   "crates/vxl-phys-sim-runtime/src/story_link.rs": {
@@ -1471,8 +1471,8 @@
    "max_type_members": 8
   },
   "crates/vxl-phys-sim-runtime/src/world_gate.rs": {
-   "file_lines": 200,
-   "max_fn_lines": 22,
+   "file_lines": 347,
+   "max_fn_lines": 32,
    "max_type_members": 6
   },
   "crates/vxl-phys-sim-runtime/tests/crash_recovery.rs": {
@@ -1513,6 +1513,11 @@
   "crates/vxl-phys-sim-runtime/tests/save_file.rs": {
    "file_lines": 645,
    "max_fn_lines": 60,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-sim-runtime/tests/save_guard_manifest.rs": {
+   "file_lines": 146,
+   "max_fn_lines": 38,
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/save_history.rs": {
@@ -1556,8 +1561,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/world_guard.rs": {
-   "file_lines": 206,
-   "max_fn_lines": 44,
+   "file_lines": 235,
+   "max_fn_lines": 73,
    "max_type_members": 0
   },
   "crates/vxl-phys-sim/src/clock.rs": {
@@ -4290,7 +4295,7 @@
    "methods": 0
   },
   "crates/vxl-phys-sim-runtime::Parsed": {
-   "fields": 4,
+   "fields": 5,
    "methods": 0
   },
   "crates/vxl-phys-sim-runtime::PhaseSample": {

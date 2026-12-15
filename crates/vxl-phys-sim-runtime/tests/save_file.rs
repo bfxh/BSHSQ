@@ -557,7 +557,7 @@ fn load_newest_skips_world_broken_generation() -> TestResult {
             min: [-1.0, 0.0, -1.0],
             max: [1.0, 5.0, 1.0],
         }],
-    );
+    )?;
     for _ in 0..5 {
         rt.step();
     }
@@ -611,7 +611,7 @@ fn load_from_rejects_world_broken_and_keeps_world() -> TestResult {
             min: [-1.0, 0.0, -1.0],
             max: [1.0, 5.0, 1.0],
         }],
-    );
+    )?;
     for _ in 0..3 {
         rt.step();
     }
