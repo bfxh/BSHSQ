@@ -132,57 +132,18 @@ fn resolve_anchor(
 
 #[allow(clippy::too_many_arguments)]
 fn contact_masses(
-    bodies: &BodySet,
-    a: usize,
-    b: usize,
+    frames: &[InvInertiaFrame; 2],
     ra: Vec3,
     rb: Vec3,
     normal: Vec3,
     t1: Vec3,
     t2: Vec3,
 ) -> (f32, f32, f32, f32) {
-    let nmass = contact_mass(
-        bodies.inv_mass[a],
-        bodies.inv_mass[b],
-        ra,
-        rb,
-        normal,
-        bodies,
-        a,
-        b,
-    );
-    let tmass1 = contact_mass(
-        bodies.inv_mass[a],
-        bodies.inv_mass[b],
-        ra,
-        rb,
-        t1,
-        bodies,
-        a,
-        b,
-    );
-    let tmass2 = contact_mass(
-        bodies.inv_mass[a],
-        bodies.inv_mass[b],
-        ra,
-        rb,
-        t2,
-        bodies,
-        a,
-        b,
-    );
+    let nmass = contact_mass(ra, rb, normal, &frames[0], &frames[1]);
+    let tmass1 = contact_mass(ra, rb, t1, &frames[0], &frames[1]);
+    let tmass2 = contact_mass(ra, rb, t2, &frames[0], &frames[1]);
     // 切向联立解的交叉项（对角逐轴解的残差泵能问题，见 contact_mass_cross）。
-    let tcross = contact_mass_cross(
-        bodies.inv_mass[a],
-        bodies.inv_mass[b],
-        ra,
-        rb,
-        t1,
-        t2,
-        bodies,
-        a,
-        b,
-    );
+    let tcross = contact_mass_cross(ra, rb, t1, t2, &frames[0], &frames[1]);
     (nmass, tmass1, tmass2, tcross)
 }
 
@@ -197,6 +158,7 @@ fn soft_contact(
     e_threshold: f32,
     sp: &SolverParams,
     is_static_pair: bool,
+    acc: &mut crate::stats::SolveAcc,
 ) -> (f32, f32) {
     let bounce = if vn < -e_threshold { -e * vn } else { 0.0 };
     let sep = -depth;
@@ -208,16 +170,14 @@ fn soft_contact(
     };
     let pen = (depth - sp.slop).max(0.0);
     let bias = (erp_inv_dt * pen).min(sp.max_corr);
-    // 诊断记账（只计数，不改行为；见 `solve_accounting_take`）。
-    {
-        use std::sync::atomic::Ordering::Relaxed;
-        DA_PTS.fetch_add(1, Relaxed);
-        if depth < 0.0 {
-            DA_SEP.fetch_add(1, Relaxed);
-        }
-        DA_SPEC.fetch_add((spec.max(0.0) * 1000.0) as u64, Relaxed);
-        DA_BIAS.fetch_add((bias * 1000.0) as u64, Relaxed);
+    // 诊断记账（只计数，不改行为；见 `solve_accounting_take`）：累加到调用方的
+    // 栈上数组，每组解算结束一次性并入全局，热路径零原子/TLS 开销。
+    acc.da[0] += 1;
+    if depth < 0.0 {
+        acc.da[1] += 1;
     }
+    acc.da[2] += (spec.max(0.0) * 1000.0) as u64;
+    acc.da[3] += (bias * 1000.0) as u64;
     let rhs = bias + if bounce > 0.0 { bounce } else { bounce - spec };
     // 正则化：穿透接触 cfm=1（硬投影，支撑刚性）；speculative 接触 cfm<1
     // （等效柔度 ω/ζ，限制迭代增益，深堆不依赖跨层链收敛——金样定标结论）。
@@ -276,19 +236,28 @@ fn warm_anchors(
     (warm_world, warm_n)
 }
 
+/// 构建约束时的只读参数 + 本组解算记账累加器（打包传参，避免热函数参数膨胀）。
+pub(crate) struct BuildCtx<'a> {
+    pub(crate) warm: WarmView<'a>,
+    pub(crate) match_dist: f32,
+    pub(crate) e_threshold: f32,
+    pub(crate) sp: &'a SolverParams,
+    pub(crate) acc: &'a mut crate::stats::SolveAcc,
+}
+
 /// 构建单个流形的接触约束（预计算质量项/bias/warm）。摩擦/恢复按材质对
 /// 组合（§4.4/§4.5）；静+动档 μ 随预解相对切向速度在 [μk, μs] 线化过渡
 /// （vt 取首个接触点，确定性）。切向基提升到流形级（原为每点重算）。
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_constraint(
     out: &mut Vec<ContactConstraint>,
     m: &Manifold,
     bodies: &BodySet,
-    warm: WarmView<'_>,
-    match_dist: f32,
-    e_threshold: f32,
-    sp: &SolverParams,
+    ctx: &mut BuildCtx<'_>,
 ) {
+    let warm = ctx.warm;
+    let match_dist = ctx.match_dist;
+    let e_threshold = ctx.e_threshold;
+    let sp = ctx.sp;
     let (a, b) = (m.a as usize, m.b as usize);
     if !bodies.is_dynamic(a) && !bodies.is_dynamic(b) {
         return;
@@ -313,23 +282,34 @@ pub(crate) fn build_constraint(
     // 切向漂移判断跨帧稳定（裁剪点每帧重算的几何噪声被消除）。
     let rot_a = vxl_phys_core::Mat3::from_quat(bodies.rot(a));
     let rot_b = vxl_phys_core::Mat3::from_quat(bodies.rot(b));
+    let frames = [
+        InvInertiaFrame {
+            inv_mass: bodies.inv_mass[a],
+            rot: rot_a,
+            diag: bodies.local_inv_inertia[a],
+        },
+        InvInertiaFrame {
+            inv_mass: bodies.inv_mass[b],
+            rot: rot_b,
+            diag: bodies.local_inv_inertia[b],
+        },
+    ];
     let (warm_world, warm_n) =
         crate::seg_time!(seg, 3, warm_anchors(warmm, pos_a, &rot_a, pos_b, &rot_b));
     let mut pts = [PointConstraint::default(); 4];
     let mut npts = 0u8;
     let _loop_t = crate::build_seg::LoopGuard::new(m.a);
     for cp in &m.points {
-        let warm_pt = match_warm_point(cp, m, warmm, &warm_world, warm_n, match_dist);
+        let warm_pt = match_warm_point(cp, m, warmm, &warm_world, warm_n, match_dist, ctx.acc);
         let g = resolve_anchor(cp, warm_pt, pos_a, pos_b, &rot_a, &rot_b, m.normal);
         let ra = g.pt_world - pos_a;
         let rb = g.pt_world - pos_b;
-        let (nmass, tmass1, tmass2, tcross) =
-            contact_masses(bodies, a, b, ra, rb, m.normal, t1, t2);
+        let (nmass, tmass1, tmass2, tcross) = contact_masses(&frames, ra, rb, m.normal, t1, t2);
         let va = bodies.velocity_at(a, ra);
         let vb = bodies.velocity_at(b, rb);
         let vn = (vb - va).dot(m.normal);
         let is_static_pair = bodies.inv_mass[a] == 0.0 || bodies.inv_mass[b] == 0.0;
-        let (rhs, cfm) = soft_contact(g.depth, vn, e, e_threshold, sp, is_static_pair);
+        let (rhs, cfm) = soft_contact(g.depth, vn, e, e_threshold, sp, is_static_pair, ctx.acc);
         let (trhs1, trhs2) = tangential_target(warm_pt, belt, mu_stick, g.drift, sp, (t1, t2));
 
         pts[npts as usize] = PointConstraint {

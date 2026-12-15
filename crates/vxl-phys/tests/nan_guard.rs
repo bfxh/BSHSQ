@@ -108,3 +108,16 @@ fn dirty_pose_is_finitized_without_spreading() {
         "脏四元数应变成单位四元数（实际范数 {n}）"
     );
 }
+
+/// ⑤ 睡眠体的热组被外部直接改脏：热组写标记触发全表扫描，仍能被有限化。
+#[test]
+fn sleeping_dirty_body_is_found_by_hot_touch_scan() {
+    let (mut w, ids) = stack();
+    // 先在稳态跑一步清掉写标记，再把一具体标睡并直接改位置（另有清醒体，不触发全睡早退）。
+    w.step();
+    w.bodies.awake[ids[0]] = false;
+    w.bodies.position[ids[0]] = Vec3::new(f32::NAN, 0.0, f32::INFINITY);
+    w.step();
+    assert!(all_finite(&w), "睡眠体直接写脏也必须在热组标记后全表有限化");
+    assert_eq!(w.health().nan_bodies, 0);
+}

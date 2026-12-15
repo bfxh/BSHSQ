@@ -181,25 +181,38 @@ impl Default for Vel32 {
 #[derive(Clone, Debug, Default)]
 pub struct PoseArray {
     recs: Vec<Pose32>,
+    /// 自上次 `take_touched()` 以来是否被写过（外部直接改数组时驱动 NaN 全表扫描）。
+    touched: bool,
 }
 
 impl PoseArray {
     pub fn new() -> Self {
-        Self { recs: Vec::new() }
+        Self {
+            recs: Vec::new(),
+            touched: false,
+        }
     }
 
     pub fn with_capacity(n: usize) -> Self {
         Self {
             recs: Vec::with_capacity(n),
+            touched: false,
         }
     }
 
     pub fn push(&mut self, pos: Vec3, rot: Quat) {
+        self.touched = true;
         self.recs.push(Pose32 {
             pos,
             _pad: 0.0,
             rot,
         });
+    }
+
+    /// 取走并清零写标记（`World::step` 首尾用来区分外部改动与内部写）。
+    #[inline]
+    pub fn take_touched(&mut self) -> bool {
+        std::mem::replace(&mut self.touched, false)
     }
 
     pub fn len(&self) -> usize {
@@ -217,6 +230,7 @@ impl PoseArray {
 
     #[inline]
     pub fn set_rot(&mut self, i: usize, q: Quat) {
+        self.touched = true;
         self.recs[i].rot = q;
     }
 
@@ -237,6 +251,7 @@ impl std::ops::Index<usize> for PoseArray {
 impl std::ops::IndexMut<usize> for PoseArray {
     #[inline]
     fn index_mut(&mut self, i: usize) -> &mut Vec3 {
+        self.touched = true;
         &mut self.recs[i].pos
     }
 }
@@ -246,20 +261,32 @@ impl std::ops::IndexMut<usize> for PoseArray {
 #[derive(Clone, Debug, Default)]
 pub struct VelArray {
     recs: Vec<Vel32>,
+    /// 自上次 `take_touched()` 以来是否被写过。
+    touched: bool,
 }
 
 impl VelArray {
     pub fn new() -> Self {
-        Self { recs: Vec::new() }
+        Self {
+            recs: Vec::new(),
+            touched: false,
+        }
     }
 
     pub fn push(&mut self, lin: Vec3, ang: Vec3) {
+        self.touched = true;
         self.recs.push(Vel32 {
             lin,
             _pad0: 0.0,
             ang,
             _pad1: 0.0,
         });
+    }
+
+    /// 取走并清零写标记。
+    #[inline]
+    pub fn take_touched(&mut self) -> bool {
+        std::mem::replace(&mut self.touched, false)
     }
 
     pub fn len(&self) -> usize {
@@ -277,6 +304,7 @@ impl VelArray {
 
     #[inline]
     pub fn set_ang(&mut self, i: usize, w: Vec3) {
+        self.touched = true;
         self.recs[i].ang = w;
     }
 
@@ -297,6 +325,7 @@ impl std::ops::Index<usize> for VelArray {
 impl std::ops::IndexMut<usize> for VelArray {
     #[inline]
     fn index_mut(&mut self, i: usize) -> &mut Vec3 {
+        self.touched = true;
         &mut self.recs[i].lin
     }
 }

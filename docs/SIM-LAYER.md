@@ -265,6 +265,31 @@ cargo run --release -p vxl-phys-sim-runtime --example sim_bench -- \
   回归门：`bvh_pairs_match_brute_force_across_frames` / `empty_active_path_matches_full_and_wakes_correctly`
   / `active_velocities_match_full_table` / `active_fields_match_full_on_awake_and_skip_inactive`。
 
+**求解器热路径与跨子步活跃列表（2026-12-16）**：100k 1% 活跃下求解相位仍是最大头，做了一轮
+去竞争 / 去重复扫描的收口：
+
+- **每组件本地统计**：`soft_contact` 每个接触点 4 个全局原子 `fetch_add`、`warm_match` 每个匹配点
+  若干 `WARM_*`/`WN_*`/`WB_*` 原子，在 4–8 组并行时争用同一缓存行；改为组内栈上 `SolveAcc`
+  累加，组末 `flush` 一次并入全局计数（统计语义不变）。
+- **逆惯量帧复用**：`InvInertiaFrame` 预存本约束两侧的 `rot` 与对角逆惯量，`contact_mass` 不再
+  每次经 `apply_world_inv_inertia` 重算 `Mat3::from_quat`；保持原运算顺序 ⇒ 逐位不变。
+- **按工作量分组**：组数改为 `ceil(manifolds / 256)`（1000 流形 → 4 组），并发岛解算摊掉线程
+  启动成本；`solve_active` 直接消费 `World` 的升序活跃索引预填 `island_awake`，岛桶跳过清醒
+  体全表扫描。
+- **稀疏并查集 / `local_of` 复用**：活跃路径只把活跃体与流形端点写回 `parent`（不再每子步
+  `extend(0..n)` 10 万项）；`local_of` 只按当前体数 `truncate`/补哨兵，`scatter` 后按岛体原位
+  复位 `u32::MAX`（只触碰活跃体），不再每子步整表 `fill`。
+- **跨子步活跃列表 + 热组写标记**：首子步用 `guard_collect` 一趟完成检查与收集；后续子步直接
+  复用上一子步的活跃列表，只对活跃体做 NaN 检查，并从 `solver.woken()` 增量并入被休眠通道
+  唤醒的体（睡眠剔除由 `retain` 完成；有关节时保守回退全表扫描）。`PoseArray`/`VelArray` 增加
+  `touched` 标记，`World::step` 末尾清零：正常稳态帧不再每 tick 读 6.4MB 全表（NaN 全表扫只在
+  外部直接改热组或引擎 API 写热组后的那一帧发生），同时外部直接改 `awake` 仍会被清醒扫描捕获。
+  合并扫描后 NaN 全表扫本身也按位判指数、按原始 32B 记录读（0.60 → 0.27 ms）。
+- 实测 100k / 1% 活跃（`sim_bench --phases`，同一机器）：`step_p50` **2.05 → ≈1.19–1.27 ms**、
+  `solve` **0.937 → ≈0.60–0.64 ms**；`solve` 内部 `fill ≈0.02 / scope ≈0.35–0.45 / scatter ≈0.09 ms`。
+  新增/保留回归：`nan_guard.rs::sleeping_dirty_body_is_found_by_hot_touch_scan`、既有
+  `sleep_wake_contract` / `idle_early_exit` / 求解器与全物理测试全绿。
+
 恒活跃场景（任何一帧都有体在动）在第一块就短路，代价是几次判空，不进误差。
 回归门 `tests/idle_early_exit.rs`：全睡帧零耗时 + 位置一根不动 + `tick` 照常推进；
 唤醒后下一帧立刻恢复；有运动学体 / 有气动域时不早退。

@@ -144,29 +144,17 @@ mod rolling;
 use rolling::solve_rolling;
 
 /// 每岛构建约束（岛内流形序 = 全局流形序，§4.14）。
-#[allow(clippy::too_many_arguments)]
 fn build_island_constraints(
     cbuf: &mut Vec<ContactConstraint>,
     manifolds: &[Manifold],
     isl: &Island,
     bodies: &BodySet,
-    warm: WarmView<'_>,
-    match_dist: f32,
-    e_threshold: f32,
-    sp: &SolverParams,
+    ctx: &mut BuildCtx<'_>,
 ) {
     cbuf.clear();
     for &mi in &isl.manifs {
         let t_total = crate::build_seg::start_total(manifolds[mi].a);
-        build_constraint(
-            cbuf,
-            &manifolds[mi],
-            bodies,
-            warm,
-            match_dist,
-            e_threshold,
-            sp,
-        );
+        build_constraint(cbuf, &manifolds[mi], bodies, ctx);
         crate::build_seg::add(0, t_total);
     }
 }
@@ -398,20 +386,21 @@ pub(crate) fn solve_island_group(
         settled_hold,
         hold_max_vn,
     } = tuning;
+    let mut acc = crate::stats::SolveAcc::default();
     for &ii in awake {
         let isl = &islands[ii];
         // 每岛构建约束（岛内流形序 = 全局流形序，§4.14）。
         let t_build = ISLAND_SEG_PROBE.then(vxl_phys_core::probe::start);
-        build_island_constraints(
-            cbuf,
-            manifolds,
-            isl,
-            bodies,
-            warm,
-            match_dist,
-            e_threshold,
-            sp,
-        );
+        {
+            let mut ctx = BuildCtx {
+                warm,
+                match_dist,
+                e_threshold,
+                sp,
+                acc: &mut acc,
+            };
+            build_island_constraints(cbuf, manifolds, isl, bodies, &mut ctx);
+        }
         if let Some(t) = t_build {
             detail[0] += vxl_phys_core::probe::us(t);
         }
@@ -450,4 +439,5 @@ pub(crate) fn solve_island_group(
             collect_warm_update(c, warm_out, detail);
         }
     }
+    acc.flush();
 }

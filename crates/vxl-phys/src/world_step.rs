@@ -46,27 +46,19 @@ impl World {
         self.idle = false;
         let substeps = self.config.substeps.max(1);
         let dt = self.config.dt / substeps as f32;
-        // **运动自适应**（见 `detect_once_per_tick` 注）：只有准静态时才敢复用流形表。
-        // 判据：本 tick 的最大位移 `max|v|·dt` ≤ 半个 skin ⇒ 接触集在一 tick 内不会
-        // 实质变化（运动中冻结检测会漏掉"逼近中的接触"，把平滑接触变成硬碰撞——
-        // 塔沉降期实测 KE ×300）。
-        let reuse = detect_once_per_tick() && {
-            let mut v2 = 0.0f32;
-            for i in 0..self.bodies.len() {
-                if self.bodies.awake[i] {
-                    v2 = v2.max(self.bodies.linvel[i].length_squared());
-                }
-            }
-            v2.sqrt() * self.config.dt <= 0.5 * self.config.contact_skin
-        };
+        let mut reuse = false;
         for k in 0..substeps {
-            self.substep(dt, k == 0, reuse);
+            // **运动自适应**在首子步拿到活跃列表后计算（见 `substep`），后续子步沿用本 tick 结果。
+            reuse = self.substep(dt, k == 0, reuse);
             contact_probe::on_substep(self, k);
         }
         self.domain_pass();
         // **转换窗口（V2）**：tick 末、各域轮次之后（契约卡的时间戳），下一 tick 宽相之前。
         // 默认关 ⇒ 首行短路（零代际）；开档时本拍提取的影子在**本拍末**才提交切换。
         self.conversion_pass();
+        // 本 tick 所有内部热组写均已结束：清掉写标记，下一 tick 首子步才能走「只查活跃体」
+        // 的快速路径（外部在 tick 间改热组会重新置位并触发全表 NaN 保护）。
+        self.bodies.take_hot_touched();
         self.tick += 1;
     }
 
@@ -294,18 +286,38 @@ impl World {
         }
     }
 
-    pub(crate) fn substep(&mut self, dt: f32, first: bool, reuse_manifolds: bool) {
-        // 0) 运行期 NaN 隔离（审计 F-08 第 3 点）：本子步任何相位之前先把脏体冻结/有限化。
-        nan_guard::guard(self);
-        // 起始活跃体索引（升序）：字段、速度积分、宽相的增量路径只遍历清醒的动态/运动学体，
-        // 避免每子步对 99% 睡眠体做多趟全表扫描。求解/休眠后会重建一份用于位置积分与 CCD。
+    pub(crate) fn substep(&mut self, dt: f32, first: bool, reuse_prev: bool) -> bool {
         let mut active = std::mem::take(&mut self.arenas.active);
-        active.clear();
-        for i in 0..self.bodies.len() {
-            if self.bodies.is_dynamic_or_kinematic(i) && self.bodies.awake[i] {
-                active.push(i as u32);
+        if first {
+            // 0) 运行期 NaN 隔离（审计 F-08 第 3 点）：每 tick 首子步检查一次。
+            //    - 热组被外部写标记过（直接改 `bodies.position/linvel` 或引擎 API）：全表扫，
+            //      连同睡眠体一起有限化（保持旧语义）；同趟收集起始活跃索引（升序）。
+            //    - 未被写标记：睡眠体不会变脏；只需扫清醒标志并检查活跃体。
+            //    上一步内部写会在 `step` 末尾清标记，所以稳态每 tick 不读 6.4MB 全表。
+            if self.bodies.take_hot_touched() {
+                nan_guard::guard_collect(self, &mut active);
+            } else {
+                nan_guard::collect_active(self, &mut active);
             }
+        } else {
+            // 非首子步：睡眠/静态体不会在子步之间变脏；只查活跃体并剔除被冻结的。
+            nan_guard::guard_active(self, &mut active);
         }
+        // **运动自适应**（见 `detect_once_per_tick` 注）：只有准静态时才敢复用流形表。
+        // 判据：本 tick 的最大位移 `max|v|·dt` ≤ 半个 skin ⇒ 接触集在一 tick 内不会
+        // 实质变化（运动中冻结检测会漏掉"逼近中的接触"，把平滑接触变成硬碰撞——
+        // 塔沉降期实测 KE ×300）。只遍历首子步的活跃列表（旧实现每 tick 全表扫 linvel）。
+        let reuse_manifolds = if first {
+            detect_once_per_tick() && {
+                let mut v2 = 0.0f32;
+                for &ii in &active {
+                    v2 = v2.max(self.bodies.linvel[ii as usize].length_squared());
+                }
+                v2.sqrt() * self.config.dt <= 0.5 * self.config.contact_skin
+            }
+        } else {
+            reuse_prev
+        };
         // 1) 力场（重力在 World::new 注入注册表）+ 介质耦合（喷溅场作介质）。
         // 计时走跨目标探针：wasm32-unknown-unknown 无时钟（`Instant::now()` 会 panic），该目标下退化为 0。
         let t0 = vxl_phys_core::probe::start();
@@ -364,12 +376,24 @@ impl World {
         //    的岛上晚一步醒），关节冲量本身在接触解算之后施加。
         let t0 = vxl_phys_core::probe::start();
         self.joints.wake(&mut self.bodies);
-        self.solver.solve(
+        // 无关节时 active 仍是本子步开头的升序清醒列表（中间相位不唤醒新体）⇒
+        // 直接交给求解器复用，省掉岛构建里的 N 扫描。有关节时 wake 可能新唤醒体，
+        // 重建一次活跃索引保持旧语义。
+        if !self.joints.is_empty() {
+            active.clear();
+            for i in 0..self.bodies.len() {
+                if self.bodies.is_dynamic_or_kinematic(i) && self.bodies.awake[i] {
+                    active.push(i as u32);
+                }
+            }
+        }
+        self.solver.solve_active(
             &mut self.bodies,
             &self.manifolds,
             &self.config,
             dt,
             self.jobs.as_ref(),
+            &active,
         );
         self.joints.solve(&mut self.bodies, &self.config, dt);
         self.timings.solve_us += vxl_phys_core::probe::us(t0);
@@ -377,13 +401,35 @@ impl World {
         film::pass(self, dt);
         // 6) 位置积分。
         let t0 = vxl_phys_core::probe::start();
-        // 活跃体索引（升序）：本子步所有求解/唤醒都已发生，后续位置积分、快进补转、
-        // CCD 只需遍历清醒的动态/运动学体；睡眠体状态不变。复写同一 scratch 缓冲。
-        active.clear();
-        for i in 0..self.bodies.len() {
-            if self.bodies.is_dynamic_or_kinematic(i) && self.bodies.awake[i] {
-                active.push(i as u32);
+        // 活跃体索引（升序）：无关节时从旧 active 增量维护——剔除被休眠通道睡掉的体，
+        // 并入本次被唤醒的体（`solver.woken()`），不再每子步扫 100k 全表。有关节时
+        // `joints.solve` 也可能唤醒体，保守回退一次全表扫描。
+        if self.joints.is_empty() {
+            active.retain(|&ii| {
+                let i = ii as usize;
+                self.bodies.is_dynamic_or_kinematic(i) && self.bodies.awake[i]
+            });
+            let mut added = false;
+            for &ii in self.solver.woken() {
+                let i = ii as usize;
+                if self.bodies.is_dynamic_or_kinematic(i) && self.bodies.awake[i] {
+                    active.push(ii);
+                    added = true;
+                }
             }
+            self.solver.clear_woken();
+            if added {
+                active.sort_unstable();
+                active.dedup();
+            }
+        } else {
+            active.clear();
+            for i in 0..self.bodies.len() {
+                if self.bodies.is_dynamic_or_kinematic(i) && self.bodies.awake[i] {
+                    active.push(i as u32);
+                }
+            }
+            self.solver.clear_woken();
         }
         // 6.0) CCD 预算收口：**位置积分之前**限速（否则回扫窗口不等于真实位移，见 sweep.rs）。
         crate::world_ccd::sweep::clamp_flagged(self, dt, &active);
@@ -400,6 +446,7 @@ impl World {
         self.joints.project_after_ccd(&mut self.bodies, &flagged);
         self.timings.ccd_us += vxl_phys_core::probe::us(t0);
         self.arenas.active = active;
+        reuse_manifolds
     }
 }
 

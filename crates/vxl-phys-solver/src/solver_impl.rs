@@ -39,7 +39,19 @@ impl ImpulseSolver {
             island_root_stamp: Vec::new(),
             island_root_gen: 0,
             island_sleep: Vec::new(),
+            active_hint_on: false,
+            woken: Vec::new(),
         }
+    }
+
+    /// 本次解算中被休眠通道唤醒的体（上次 `solve_phase` 清零后累计；见 `sleep_pass_*`）。
+    pub fn woken(&self) -> &[u32] {
+        &self.woken
+    }
+
+    /// 调用方消费完 `woken()` 后清空（保留容量）。
+    pub fn clear_woken(&mut self) {
+        self.woken.clear();
     }
 
     /// **清空 warm-start 表**：把求解器恢复到「没有任何接触历史」的冷状态。
@@ -79,6 +91,25 @@ impl ImpulseSolver {
         self.solve_phase(bodies, manifolds, config, dt, jobs, false);
     }
 
+    /// 同 [`Self::solve`]，但调用方给出**升序活跃体索引**（动态/运动学且清醒）：岛构建
+    /// 直接复用该列表，跳过每子步对全体 `bodies` 的清醒扫描（稀疏活跃帧省一次 N 扫描）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn solve_active(
+        &mut self,
+        bodies: &mut BodySet,
+        manifolds: &[Manifold],
+        config: &PhysConfig,
+        dt: f32,
+        jobs: &dyn JobSystem,
+        active: &[u32],
+    ) {
+        debug_assert!(active.windows(2).all(|w| w[0] < w[1]));
+        self.island_awake.clear();
+        self.island_awake.extend_from_slice(active);
+        self.active_hint_on = true;
+        self.solve_phase(bodies, manifolds, config, dt, jobs, false);
+    }
+
     /// **无偏置趟**（Rapier TGS-Soft 的末趟，`rhs_wo_bias` 同义）：位置积分之后
     /// 对同一批流形重解，去掉**去穿透偏置**（`max_corr = 0`），把"修正速度"从
     /// **最终速度**里移除——位置已由带偏置趟的积分推进，去穿透不受影响；最终速度
@@ -111,6 +142,7 @@ impl ImpulseSolver {
         cleanup: bool,
     ) {
         let p = PhaseParams::from_config(config, dt, cleanup, self.match_dist);
+        self.woken.clear();
         let threads = jobs.threads().max(1);
         // 计时走跨目标探针（wasm32 无时钟；原生不变）。
         let t_island = vxl_phys_core::probe::start();
@@ -131,12 +163,14 @@ impl ImpulseSolver {
 
         // 3) 清醒岛分组 + gather（§6 契约：组间写槽位不相交、组内 = 串行语义）。
         let awake: Vec<usize> = (0..islands.len()).collect();
-        // 并行门槛：spawn ≈ 90µs/个（Windows 实测）；流形 < 4096 时并行不划算
-        // （解算工作量 ≈ 1µs/接触/帧），走单组串行（数值路径不变）。
-        let g_count = if threads <= 1 || manifolds.len() < 4096 {
+        // 并行分组：按工作量定组数，而不是「<4096 就全串行 / 否则拉满线程」。
+        // 每个组至少 ~128 条流形，线程数上限与岛数共同封顶；小帧（1% 活跃 1000 流形）
+        // 只开 ~8 组，避免 spawn 成本盖过解算收益；大帧照旧吃满线程。
+        let want_groups = manifolds.len().div_ceil(256);
+        let g_count = if threads <= 1 || manifolds.len() < 256 || islands.len() <= 1 {
             1
         } else {
-            awake.len().min(threads).max(1)
+            want_groups.min(threads).min(islands.len()).max(1)
         };
         let mut bufs = GroupBufs::take(self);
         let gr = self.gather_groups(bodies, islands, awake, &mut bufs, g_count);
@@ -155,7 +189,7 @@ impl ImpulseSolver {
         let t_sg = vxl_phys_core::probe::start();
         self.solve_groups(bodies, manifolds, islands, &gr, &mut bufs, &p);
         let d_sg = vxl_phys_core::probe::us(t_sg);
-        self.scatter_groups(bodies, islands, &gr, &bufs);
+        self.scatter_groups(bodies, islands, &gr, &mut bufs);
         let t_wc = vxl_phys_core::probe::start();
         self.commit_warm_slots(bodies, manifolds, &mut bufs);
         let d_wc = vxl_phys_core::probe::us(t_wc);
@@ -194,8 +228,23 @@ impl ImpulseSolver {
     fn build_union_find(&mut self, bodies: &BodySet, manifolds: &[Manifold]) -> Vec<u32> {
         let n = bodies.len();
         let mut parent = std::mem::take(&mut self.parent);
-        parent.clear();
-        parent.extend(0..n as u32);
+        if parent.len() < n {
+            parent.resize(n, 0);
+        }
+        if self.active_hint_on {
+            // 稀疏路径：只有活跃体与流形两端会被 find 访问；逐一对位即可，不再每子步
+            // 写满 `parent[0..n]`（10 万体 = 400 KB/子步）。
+            for &bi in &self.island_awake {
+                parent[bi as usize] = bi;
+            }
+            for m in manifolds {
+                parent[m.a as usize] = m.a;
+                parent[m.b as usize] = m.b;
+            }
+        } else {
+            parent.clear();
+            parent.extend(0..n as u32);
+        }
         for m in manifolds {
             let (a, b) = (m.a as usize, m.b as usize);
             if bodies.is_dynamic_or_kinematic(a) && bodies.is_dynamic_or_kinematic(b) {
@@ -220,10 +269,15 @@ impl ImpulseSolver {
     ) -> (Vec<Island>, usize) {
         let n = bodies.len();
         let mut awake_list = std::mem::take(&mut self.island_awake);
-        awake_list.clear();
-        for i in 0..n {
-            if bodies.is_dynamic_or_kinematic(i) && bodies.awake[i] {
-                awake_list.push(i as u32);
+        if self.active_hint_on {
+            // 调用方（World）已按同样条件、升序预填活跃列表 ⇒ 跳过 N 扫描。
+            self.active_hint_on = false;
+        } else {
+            awake_list.clear();
+            for i in 0..n {
+                if bodies.is_dynamic_or_kinematic(i) && bodies.awake[i] {
+                    awake_list.push(i as u32);
+                }
             }
         }
         let mut roots = std::mem::take(&mut self.island_roots);
@@ -323,8 +377,13 @@ impl ImpulseSolver {
         bufs.av.resize_with(g_count, Vec::new);
         bufs.iw.resize_with(g_count, Vec::new);
         bufs.im.resize_with(g_count, Vec::new);
-        bufs.local_of.clear();
-        bufs.local_of.resize(bodies.len(), u32::MAX);
+        // `local_of` 常态是全长全 `u32::MAX`：只在首次/扩容时补齐新槽，
+        // 上一轮触碰过的索引在 `scatter_groups` 末尾已原位复位 ⇒ 不再每子步写 400 KB。
+        if bufs.local_of.len() < bodies.len() {
+            bufs.local_of.resize(bodies.len(), u32::MAX);
+        } else {
+            bufs.local_of.truncate(bodies.len());
+        }
         let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(g_count);
         let mut group_manifs_diag: Vec<u32> = Vec::with_capacity(g_count);
         for g in 0..g_count {
@@ -542,7 +601,7 @@ impl ImpulseSolver {
         bodies: &mut BodySet,
         islands: &[Island],
         gr: &Groups,
-        bufs: &GroupBufs,
+        bufs: &mut GroupBufs,
     ) {
         for g in 0..gr.ranges.len() {
             let mut k = 0usize;
@@ -551,6 +610,8 @@ impl ImpulseSolver {
                     let i = bi as usize;
                     bodies.linvel[i] = bufs.lv[g][k];
                     bodies.set_angvel_raw(i, bufs.av[g][k]);
+                    // 复位本轮触碰的局部索引（间隙稀疏 ⇒ 只写活跃体，不整表 fill）。
+                    bufs.local_of[i] = u32::MAX;
                     k += 1;
                 }
             }

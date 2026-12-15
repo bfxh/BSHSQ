@@ -94,6 +94,14 @@ impl BodySet {
         (0..self.len()).any(|i| self.awake[i] && self.is_dynamic_or_kinematic(i))
     }
 
+    /// 取走并清零热组（位姿/速度）的写标记：用于区分「外部/引擎改过热数据」与静止帧。
+    #[inline]
+    pub fn take_hot_touched(&mut self) -> bool {
+        let p = self.position.take_touched();
+        let v = self.linvel.take_touched();
+        p | v
+    }
+
     /// 注册材质，返回材质 id。
     pub fn add_material(
         &mut self,

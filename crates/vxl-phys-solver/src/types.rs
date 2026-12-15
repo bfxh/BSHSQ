@@ -239,6 +239,10 @@ pub struct ImpulseSolver {
     pub(crate) island_root_stamp: Vec<u32>,
     pub(crate) island_root_gen: u32,
     pub(crate) island_sleep: Vec<u32>,
+    /// 调用方已把升序活跃体索引预填进 `island_awake`（`solve_active`）⇒ 岛构建跳过全表扫描。
+    pub(crate) active_hint_on: bool,
+    /// 本次 `solve_phase` 中被休眠通道唤醒的体（供调用方增量更新活跃索引）。
+    pub(crate) woken: Vec<u32>,
 }
 
 pub(crate) struct Island {

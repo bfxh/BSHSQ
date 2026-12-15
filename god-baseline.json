@@ -381,9 +381,9 @@
    "max_type_members": 3
   },
   "crates/vxl-phys-core/src/body.rs": {
-   "file_lines": 281,
+   "file_lines": 289,
    "max_fn_lines": 22,
-   "max_type_members": 24
+   "max_type_members": 25
   },
   "crates/vxl-phys-core/src/config.rs": {
    "file_lines": 385,
@@ -426,7 +426,7 @@
    "max_type_members": 11
   },
   "crates/vxl-phys-core/src/mem.rs": {
-   "file_lines": 473,
+   "file_lines": 502,
    "max_fn_lines": 35,
    "max_type_members": 9
   },
@@ -1911,8 +1911,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/constraint.rs": {
-   "file_lines": 376,
-   "max_fn_lines": 93,
+   "file_lines": 356,
+   "max_fn_lines": 105,
    "max_type_members": 6
   },
   "crates/vxl-phys-solver/src/constraint/friction.rs": {
@@ -1921,17 +1921,17 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/constraint/point_bench.rs": {
-   "file_lines": 161,
-   "max_fn_lines": 104,
+   "file_lines": 163,
+   "max_fn_lines": 105,
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/helpers.rs": {
-   "file_lines": 161,
+   "file_lines": 174,
    "max_fn_lines": 30,
-   "max_type_members": 0
+   "max_type_members": 1
   },
   "crates/vxl-phys-solver/src/island.rs": {
-   "file_lines": 454,
+   "file_lines": 444,
    "max_fn_lines": 84,
    "max_type_members": 0
   },
@@ -1991,13 +1991,13 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/solver_impl.rs": {
-   "file_lines": 736,
-   "max_fn_lines": 91,
-   "max_type_members": 13
+   "file_lines": 797,
+   "max_fn_lines": 96,
+   "max_type_members": 16
   },
   "crates/vxl-phys-solver/src/solver_impl/sleep.rs": {
-   "file_lines": 188,
-   "max_fn_lines": 65,
+   "file_lines": 195,
+   "max_fn_lines": 70,
    "max_type_members": 3
   },
   "crates/vxl-phys-solver/src/solver_impl/wake_signal.rs": {
@@ -2006,14 +2006,14 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/stats.rs": {
-   "file_lines": 199,
-   "max_fn_lines": 11,
-   "max_type_members": 0
+   "file_lines": 245,
+   "max_fn_lines": 20,
+   "max_type_members": 1
   },
   "crates/vxl-phys-solver/src/types.rs": {
-   "file_lines": 249,
+   "file_lines": 253,
    "max_fn_lines": 29,
-   "max_type_members": 28
+   "max_type_members": 30
   },
   "crates/vxl-phys-solver/src/warm.rs": {
    "file_lines": 34,
@@ -2541,8 +2541,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_step.rs": {
-   "file_lines": 441,
-   "max_fn_lines": 107,
+   "file_lines": 488,
+   "max_fn_lines": 162,
    "max_type_members": 6
   },
   "crates/vxl-phys/src/world_step/added_mass.rs": {
@@ -2601,8 +2601,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_step/nan_guard.rs": {
-   "file_lines": 71,
-   "max_fn_lines": 14,
+   "file_lines": 140,
+   "max_fn_lines": 24,
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_step/narrow_pass.rs": {
@@ -2961,7 +2961,7 @@
    "max_type_members": 4
   },
   "crates/vxl-phys/tests/nan_guard.rs": {
-   "file_lines": 111,
+   "file_lines": 124,
    "max_fn_lines": 22,
    "max_type_members": 0
   },
@@ -3553,7 +3553,7 @@
   },
   "crates/vxl-phys-core::BodySet": {
    "fields": 12,
-   "methods": 24
+   "methods": 25
   },
   "crates/vxl-phys-core::BridgeState": {
    "fields": 3,
@@ -3636,8 +3636,8 @@
    "methods": 0
   },
   "crates/vxl-phys-core::PoseArray": {
-   "fields": 1,
-   "methods": 8
+   "fields": 2,
+   "methods": 9
   },
   "crates/vxl-phys-core::PositionsOnly": {
    "fields": 0,
@@ -3680,8 +3680,8 @@
    "methods": 0
   },
   "crates/vxl-phys-core::VelArray": {
-   "fields": 1,
-   "methods": 7
+   "fields": 2,
+   "methods": 8
   },
   "crates/vxl-phys-destruction::DestructionConfig": {
    "fields": 3,
@@ -4564,8 +4564,12 @@
    "methods": 0
   },
   "crates/vxl-phys-solver::ImpulseSolver": {
-   "fields": 28,
-   "methods": 16
+   "fields": 30,
+   "methods": 19
+  },
+  "crates/vxl-phys-solver::InvInertiaFrame": {
+   "fields": 0,
+   "methods": 1
   },
   "crates/vxl-phys-solver::IslandDiag": {
    "fields": 18,
@@ -4586,6 +4590,10 @@
   "crates/vxl-phys-solver::PhaseParams": {
    "fields": 8,
    "methods": 2
+  },
+  "crates/vxl-phys-solver::SolveAcc": {
+   "fields": 0,
+   "methods": 1
   },
   "crates/vxl-phys-solver::SolverParams": {
    "fields": 0,
