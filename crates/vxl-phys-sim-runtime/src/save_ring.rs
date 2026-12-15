@@ -362,6 +362,7 @@ impl Autosave {
         dir: &crate::SaveDir,
         depth: usize,
     ) -> Result<Option<u64>, crate::FileError> {
+        rt.bind_save_dir(dir);
         self.invalidate_if_rewound(rt, Some(dir));
         let tick = rt.world().tick;
         if !self.due(tick) {
@@ -406,6 +407,7 @@ impl Autosave {
         rt: &mut Runtime,
         dir: &crate::SaveDir,
     ) -> Result<Option<u64>, crate::FileError> {
+        rt.bind_save_dir(dir);
         self.invalidate_if_rewound(rt, Some(dir));
         if self.pending.is_some() {
             return Ok(None);
@@ -426,6 +428,7 @@ impl Autosave {
         };
         // 计时从捕获前开始：`save_image` 的体表拷贝是主线程实打实付的帧成本，
         // 漏掉它会把自适应节拍低估（十万体约 5.7 MB 拷贝）。
+        let seq = rt.rollback_seq();
         let started = Instant::now();
         let image = rt.save_image(depth)?;
         let captured = image.tick();
@@ -439,8 +442,22 @@ impl Autosave {
             .spawn(move || {
                 let payload = match image.encode() {
                     Ok(bytes) => {
-                        let result = target.commit(&bytes).map_err(crate::FileError::Store);
-                        (Some(bytes), result)
+                        // 捕获之后又回滚过：屏障序号已经更新，这份不许再 commit，
+                        // 否则清理完之后盘上会多出一份 gen > max_gen 的未来档。
+                        let behind = target
+                            .rollback_bar()
+                            .ok()
+                            .flatten()
+                            .is_some_and(|bar| bar.seq > seq);
+                        if behind {
+                            let err = crate::FileError::Store(crate::StoreError::Io(
+                                std::io::Error::other("rollback barrier advanced"),
+                            ));
+                            (None, Err(err))
+                        } else {
+                            let result = target.commit(&bytes).map_err(crate::FileError::Store);
+                            (Some(bytes), result)
+                        }
                     }
                     Err(err) => (None, Err(crate::FileError::Save(err))),
                 };
@@ -476,6 +493,7 @@ impl Autosave {
         rt: &mut Runtime,
         dir: &crate::SaveDir,
     ) -> Result<FrameReport, crate::RuntimeError> {
+        rt.bind_save_dir(dir);
         let advanced = rt.step_recovering()?;
         let polled = self.poll_disk(rt);
         let tick = rt.world().tick;
@@ -572,36 +590,36 @@ impl Autosave {
             false
         };
         self.observe(cost, rt.world().config.dt);
+        if stale {
+            // 刚 commit 的这份（如果有）和盘上所有未来代次一起隔离；旧帧不进环。
+            if let Ok(gen) = result {
+                let _ = done.dir.quarantine(gen);
+            }
+            quarantine_future(&done.dir, rt);
+            // 节拍回到“还没写过”：回滚后 tick 可能比 last 小，留着 last
+            // 会把补写一路压到旧 tick 追上来，这期间盘上可能一份都没有。
+            self.last = None;
+            self.last_epoch = None;
+            return Ok(DiskDone::Stale(done.tick));
+        }
         match result {
-            Ok(gen) => {
-                if stale {
-                    let _ = done.dir.quarantine(gen);
-                    quarantine_future(&done.dir, rt);
-                    // 节拍回到“还没写过”：回滚后 tick 可能比 last 小，留着 last
-                    // 会把补写一路压到旧 tick 追上来，这期间盘上可能一份都没有。
-                    self.last = None;
-                    self.last_epoch = None;
-                    Ok(DiskDone::Stale(done.tick))
-                } else {
-                    if let Some(bytes) = bytes {
-                        rt.ring_mut().push(bytes);
-                        rt.world_mut().invalidate_warm_start();
-                        self.last = Some(done.tick);
-                        self.last_epoch = Some(done.epoch);
-                        self.wrote = true;
-                    }
-                    Ok(DiskDone::Saved(done.tick))
+            Ok(_) => {
+                if let Some(bytes) = bytes {
+                    rt.ring_mut().push(bytes);
+                    rt.world_mut().invalidate_warm_start();
+                    self.last = Some(done.tick);
+                    self.last_epoch = Some(done.epoch);
+                    self.wrote = true;
                 }
+                Ok(DiskDone::Saved(done.tick))
             }
             Err(err) => {
-                // 盘失败仍保这一帧；但回滚后的旧帧不能进环。
-                if !stale {
-                    if let Some(bytes) = bytes {
-                        rt.ring_mut().push(bytes);
-                        rt.world_mut().invalidate_warm_start();
-                        self.last = Some(done.tick);
-                        self.last_epoch = Some(done.epoch);
-                    }
+                // 盘失败仍保这一帧（非回滚帧）。
+                if let Some(bytes) = bytes {
+                    rt.ring_mut().push(bytes);
+                    rt.world_mut().invalidate_warm_start();
+                    self.last = Some(done.tick);
+                    self.last_epoch = Some(done.epoch);
                 }
                 Err(err)
             }

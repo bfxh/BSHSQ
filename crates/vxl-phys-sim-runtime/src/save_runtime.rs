@@ -225,6 +225,13 @@ pub enum SaveIoError {
     GuardMissing(u32),
     /// 当前登记的规则与写档时不是同一份（阈值/体号被改过）。
     GuardChanged(u32),
+    /// 这份档写于回滚之前，已经越过盘上的回滚屏障（重启时不许再被当成最新）。
+    FutureEpoch {
+        /// 档里的剧情 epoch。
+        epoch: u64,
+        /// 屏障钉住的回滚目标 epoch。
+        bar: u64,
+    },
     /// 运行时没接叙事层，没有可写的故事。
     NoStory,
 }
@@ -254,6 +261,10 @@ impl fmt::Display for SaveIoError {
             Self::GuardMissing(beat) => write!(
                 f,
                 "runtime save expects world guards on beat {beat}, but none are registered"
+            ),
+            Self::FutureEpoch { epoch, bar } => write!(
+                f,
+                "runtime save epoch {epoch} is after rollback barrier {bar}"
             ),
             Self::GuardChanged(beat) => write!(
                 f,

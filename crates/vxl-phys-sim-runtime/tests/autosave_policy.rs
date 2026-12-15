@@ -958,6 +958,77 @@ fn external_rewind_resets_the_schedule_without_a_pending_save() -> TestResult {
     Ok(())
 }
 
+/// 回滚后立刻“崩掉”（下一帧补写之前）：盘上的回滚屏障必须挡住未来档。
+#[test]
+fn crash_after_rewind_does_not_reload_the_future_save() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-barrier-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    let mut auto = Autosave::new(1);
+    if auto.tick_disk(&mut rt, &store)? != Some(0) {
+        return Err("epoch0 应写一份".into());
+    }
+    rt.advance_story(0)?;
+    rt.step();
+    if auto.tick_disk(&mut rt, &store)? != Some(1) {
+        return Err("epoch1 应写一份".into());
+    }
+    rt.rewind()?;
+    let bar = store.rollback_bar()?.ok_or("回滚后应留下屏障")?;
+    if bar.epoch != 0 || bar.max_gen != 3 || bar.seq != 1 {
+        return Err(format!("屏障形状不对：{bar:?}").into());
+    }
+
+    // 模拟进程在下一帧补写之前退出：不做任何 poll/补写。
+    drop(auto);
+    drop(rt);
+    let mut fresh = Runtime::new(scene()?)?;
+    fresh.attach_story(story()?);
+    guard(&mut fresh)?;
+    let load = fresh.load_newest(&store)?;
+    if load.gen != 1 || load.skipped != 1 {
+        return Err(format!("重启应跳过未来档、读回 gen1，实得 {load:?}").into());
+    }
+    if fresh.story().map(|r| r.state().cur()) != Some(BeatId(0)) {
+        return Err("重启读回的不是回滚目标节点".into());
+    }
+
+    // 重启后的新 Autosave 必须从屏障恢复序号，否则 worker 会以为自己落后而永远不写。
+    let mut auto2 = Autosave::new(1);
+    if auto2.tick_disk_async(&mut fresh, &store)?.is_none() {
+        return Err("重启后应能继续写档".into());
+    }
+    match wait_disk(&mut auto2, &mut fresh)? {
+        Ok(DiskDone::Saved(_)) => {}
+        other => return Err(format!("重启后的档应保存，实得 {other:?}").into()),
+    }
+    // 回滚后重新推进：新代次必须被接受，即使 epoch 已经大于屏障目标。
+    fresh.advance_story(0)?;
+    fresh.step();
+    if auto2.tick_disk_async(&mut fresh, &store)?.is_none() {
+        return Err("回滚后新推进应继续写档".into());
+    }
+    match wait_disk(&mut auto2, &mut fresh)? {
+        Ok(DiskDone::Saved(_)) => {}
+        other => return Err(format!("回滚后新推进的档应保存，实得 {other:?}").into()),
+    }
+    drop(fresh);
+    let mut fresh2 = Runtime::new(scene()?)?;
+    fresh2.attach_story(story()?);
+    guard(&mut fresh2)?;
+    let load = fresh2.load_newest(&store)?;
+    if load.gen <= 2 || fresh2.story().map(|r| r.state().cur()) != Some(BeatId(1)) {
+        return Err(format!("回滚后新推进的档没有被接受：{load:?}").into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
 /// 世界破了：帧入口先自愈回退，再按回退后的状态写档；重启读回的是回退后的帧。
 #[test]
 fn frame_recovers_a_broken_world_before_saving() -> TestResult {

@@ -20,6 +20,27 @@ use std::path::{Path, PathBuf};
 
 use crate::WorldGuardExt;
 
+const BARRIER_MAGIC: &[u8; 4] = b"VXLB";
+const BARRIER_VERSION: u16 = 2;
+const BARRIER_BYTES: usize = 38;
+const BARRIER_FILE: &str = "rollback.bar";
+const BARRIER_TMP: &str = "rollback.tmp";
+
+fn barrier_u64(bytes: &[u8], at: usize) -> u64 {
+    let mut slot = [0u8; 8];
+    slot.copy_from_slice(&bytes[at..at + 8]);
+    u64::from_le_bytes(slot)
+}
+
+fn barrier_sum(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 /// 落盘失败。
 #[derive(Debug)]
 pub enum StoreError {
@@ -179,6 +200,55 @@ impl SaveDir {
         Ok(self.entries()?.first().map(|(gen, _)| *gen))
     }
 
+    /// **落回滚屏障**：把“接下来只认 `epoch` 及更早，或代次大于 `max_gen`”钉到盘上。
+    ///
+    /// 在 `Runtime::rewind*` 成功之后立刻调用。这样即使进程在下一帧补写之前崩掉，
+    /// 重启时 `load_newest` 也不会把回滚前的未来档当成最新。返回钉住的 `max_gen`。
+    pub fn mark_rollback(&self, epoch: u64, seq: u64) -> Result<u64, StoreError> {
+        // 预留一代：覆盖“屏障落下瞬间还有一份 worker commit 在飞”的窗口。
+        // 回滚后第一份新档正好可能拿到这个代次，靠 epoch == 目标放行。
+        let max_gen = self.max_gen_on_disk()?.unwrap_or(0).saturating_add(1);
+        let mut out = Vec::with_capacity(BARRIER_BYTES);
+        out.extend_from_slice(BARRIER_MAGIC);
+        out.extend_from_slice(&BARRIER_VERSION.to_le_bytes());
+        out.extend_from_slice(&epoch.to_le_bytes());
+        out.extend_from_slice(&max_gen.to_le_bytes());
+        out.extend_from_slice(&seq.to_le_bytes());
+        let sum = barrier_sum(&out);
+        out.extend_from_slice(&sum.to_le_bytes());
+        let tmp = self.dir.join(BARRIER_TMP);
+        {
+            let mut file = fs::File::create(&tmp)?;
+            file.write_all(&out)?;
+            file.sync_all()?;
+        }
+        fs::rename(&tmp, self.dir.join(BARRIER_FILE))?;
+        Ok(max_gen)
+    }
+
+    /// 读回滚屏障；文件不存在或不是完整屏障时返回 `None`（不让一个坏屏障把读档全锁死）。
+    pub fn rollback_bar(&self) -> Result<Option<RollbackBar>, StoreError> {
+        let bytes = match fs::read(self.dir.join(BARRIER_FILE)) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(StoreError::Io(err)),
+        };
+        if bytes.len() != BARRIER_BYTES
+            || bytes.get(..4) != Some(BARRIER_MAGIC)
+            || u16::from_le_bytes([bytes[4], bytes[5]]) != BARRIER_VERSION
+        {
+            return Ok(None);
+        }
+        if barrier_sum(&bytes[..30]) != barrier_u64(&bytes, 30) {
+            return Ok(None);
+        }
+        Ok(Some(RollbackBar {
+            epoch: barrier_u64(&bytes, 6),
+            max_gen: barrier_u64(&bytes, 14),
+            seq: barrier_u64(&bytes, 22),
+        }))
+    }
+
     /// **原子提交**：写 `save-<gen>.tmp` → `sync_all` → `rename` 成 `save-<gen>.vxlr`，再剪枝。
     ///
     /// 返回新档的代次。中途崩掉只留 `*.tmp`，正式档要么是旧的、要么是完整的新档。
@@ -304,7 +374,8 @@ fn quarantine_if_damaged(dir: &SaveDir, gen: u64, err: &crate::SaveIoError) -> O
         | crate::SaveIoError::Version(_)
         | crate::SaveIoError::WorldBroken(_)
         | crate::SaveIoError::GuardMissing(_)
-        | crate::SaveIoError::GuardChanged(_) => None,
+        | crate::SaveIoError::GuardChanged(_)
+        | crate::SaveIoError::FutureEpoch { .. } => None,
         _ => match dir.quarantine(gen) {
             Ok(true) => Some(gen),
             Ok(false) | Err(_) => None,
@@ -318,6 +389,20 @@ fn remove_if_present(path: &Path) -> Result<usize, StoreError> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(0),
         Err(err) => Err(StoreError::Io(err)),
     }
+}
+
+/// 回滚屏障：记录回滚目标 epoch 与当时盘上的最大代次。
+///
+/// `gen <= max_gen && epoch > epoch` 的档是回滚前写下的“未来”，读档时必须跳过；
+/// 回滚后新写的档代次一定大于 `max_gen`，不受影响。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RollbackBar {
+    /// 回滚目标剧情 epoch。
+    pub epoch: u64,
+    /// 回滚发生时盘上出现过的最大代次。
+    pub max_gen: u64,
+    /// 回滚序号：worker 捕获早于它就不再 commit（防止屏障之后又冒出未来档）。
+    pub seq: u64,
 }
 
 /// 从目录读档的结果。
@@ -398,6 +483,18 @@ impl crate::Runtime {
     /// 但**坏字节这一份会就地隔离**，别让它继续占着剪枝槽位挤掉好档。
     pub fn load_from(&mut self, dir: &SaveDir, gen: u64) -> Result<FileLoad, FileError> {
         let bytes = dir.read(gen)?;
+        if let Some(bar) = dir.rollback_bar()? {
+            if gen <= bar.max_gen {
+                if let Some((epoch, _)) = crate::save_runtime::save_identity(&bytes) {
+                    if epoch > bar.epoch {
+                        return Err(FileError::Save(crate::SaveIoError::FutureEpoch {
+                            epoch,
+                            bar: bar.epoch,
+                        }));
+                    }
+                }
+            }
+        }
         let original = self.encode_save().ok();
         let outcome = match self.decode_save_repairing(&bytes) {
             Ok(outcome) => outcome,
@@ -433,6 +530,7 @@ impl crate::Runtime {
             return Err(FileError::Empty);
         }
         let original = self.encode_save().ok();
+        let bar = dir.rollback_bar()?;
         let mut skipped = 0usize;
         let mut quarantined: Vec<u64> = Vec::new();
         let mut last: Option<FileError> = None;
@@ -445,6 +543,20 @@ impl crate::Runtime {
                     continue;
                 }
             };
+            if let Some(bar) = bar {
+                if gen <= bar.max_gen {
+                    if let Some((epoch, _)) = crate::save_runtime::save_identity(&bytes) {
+                        if epoch > bar.epoch {
+                            skipped += 1;
+                            last = Some(FileError::Save(crate::SaveIoError::FutureEpoch {
+                                epoch,
+                                bar: bar.epoch,
+                            }));
+                            continue;
+                        }
+                    }
+                }
+            }
             match self.decode_save_repairing(&bytes) {
                 Ok(outcome) => {
                     let broken = self.audit_world().len();

@@ -27,7 +27,7 @@ mod world_gate;
 
 pub use config::RuntimeConfig;
 pub use rewind::SavePoint;
-pub use save_file::{DirLock, FileError, FileLoad, SaveDir, StoreError};
+pub use save_file::{DirLock, FileError, FileLoad, RollbackBar, SaveDir, StoreError};
 pub use save_ring::{Autosave, DiskDone, FrameReport, LoadReport, SaveRing, RING_SLOTS};
 pub use save_runtime::{
     seal as seal_save, upgrade_v1 as upgrade_save_v1, LoadOutcome, SaveIoError,
@@ -181,6 +181,11 @@ pub struct Runtime {
     /// **节点 → 世界不变量**。规则不是状态：不进存档、不随回滚变化；
     /// 进节点时验目标、每拍验当前，见 [`Runtime::guard_beat`]。
     guards: Vec<(BeatId, Box<[WorldReq]>)>,
+    /// 绑定的存档目录：`rewind*` 成功后在盘上落回滚屏障，保证“回滚后崩掉”
+    /// 重启时也不会把回滚前的未来档读回来。由自动存档入口自动绑定。
+    save_dir: Option<SaveDir>,
+    /// 回滚序号：每次回滚 +1；后台 worker 捕获旧序号后不再 commit。
+    rollback_seq: u64,
 }
 
 impl Runtime {
@@ -230,7 +235,38 @@ impl Runtime {
             saves: Vec::new(),
             ring: SaveRing::default(),
             guards: Vec::new(),
+            save_dir: None,
+            rollback_seq: 0,
         })
+    }
+
+    /// 绑定存档目录：之后每次 `rewind*` 成功都会同步落一份回滚屏障。
+    ///
+    /// 自动存档入口（`Autosave::frame/tick_disk*`）会自动调用；手动驱动 `rewind`
+    /// 又需要崩溃安全的调用方应显式绑定。
+    pub fn bind_save_dir(&mut self, dir: &SaveDir) {
+        if self.save_dir.as_ref() != Some(dir) {
+            self.save_dir = Some(dir.to_owned());
+            self.rollback_seq = dir.rollback_bar().ok().flatten().map_or(0, |bar| bar.seq);
+        }
+    }
+
+    /// 当前回滚序号（后台写档捕获用：比屏障旧就不 commit）。
+    pub(crate) fn rollback_seq(&self) -> u64 {
+        self.rollback_seq
+    }
+
+    /// 回滚成功后的落盘动作：把目标 epoch 与当前最大代次钉到屏障里。
+    ///
+    /// 失败不改变回滚结果（内存里的回滚已经生效），但会失去“下一次补写前崩掉”
+    /// 的保护；正常磁盘不应走到这里。
+    pub(crate) fn note_rollback(&mut self) {
+        let Some(dir) = self.save_dir.as_ref() else {
+            return;
+        };
+        let epoch = self.story().map(|r| r.state().epoch()).unwrap_or(0);
+        self.rollback_seq = self.rollback_seq.wrapping_add(1);
+        let _ = dir.mark_rollback(epoch, self.rollback_seq);
     }
 
     /// 推进一个固定 tick。

@@ -69,4 +69,37 @@ theorem purge_subset {cur : Saved} {disk : List Saved} :
   intro s h
   exact ((mem_purge_iff).1 h).1
 
+/-- 回滚屏障：回滚目标 epoch、回滚时盘上最大代次、回滚序号。 -/
+structure Barrier where
+  /-- 回滚目标剧情 epoch。 -/
+  epoch : Nat
+  /-- 回滚发生时盘上出现过的最大代次。 -/
+  maxGen : Nat
+  /-- 回滚序号（后台 worker 捕获旧序号就不 commit）。 -/
+  seq : Nat
+deriving Repr, DecidableEq
+
+/-- 屏障之下，哪些档还能读：代次比屏障新（回滚后写的），或 epoch 不晚于目标。 -/
+def Accepts (b : Barrier) (s : Saved) : Prop :=
+  s.gen > b.maxGen ∨ s.epoch ≤ b.epoch
+
+/-- `Accepts` 的可判定版本，对应 Rust 侧读档过滤。 -/
+def acceptB (b : Barrier) (s : Saved) : Bool :=
+  decide (s.gen > b.maxGen) || decide (s.epoch ≤ b.epoch)
+
+theorem acceptB_iff (b : Barrier) (s : Saved) : acceptB b s = true ↔ Accepts b s := by
+  simp [acceptB, Accepts]
+
+/-- **回滚前的未来档被屏障挡住**：代次不晚于 maxGen，epoch 又晚于目标，不能读。 -/
+theorem future_rejected {b : Barrier} {s : Saved}
+    (hepoch : s.epoch > b.epoch) (hgen : s.gen ≤ b.maxGen) : ¬ Accepts b s := by
+  intro h
+  cases h with
+  | inl hnew => exact Nat.not_lt_of_ge hgen hnew
+  | inr hold => exact Nat.not_le_of_gt hepoch hold
+
+/-- **回滚后新写的档能读**：代次已经越过 maxGen，不受旧屏障的 epoch 限制。 -/
+theorem new_gen_accepted {b : Barrier} {s : Saved} (h : s.gen > b.maxGen) : Accepts b s :=
+  Or.inl h
+
 end VxlStory

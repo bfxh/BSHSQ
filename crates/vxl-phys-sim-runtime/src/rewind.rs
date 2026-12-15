@@ -228,6 +228,8 @@ impl crate::Runtime {
             self.snapshot_dirty = true;
             self.clock.set_tick(tick);
         }
+        // 回滚已经生效：立刻把屏障钉到盘上，崩在下一帧补写之前也不会读回未来档。
+        self.note_rollback();
         Ok(cp)
     }
 
