@@ -425,18 +425,18 @@ impl Autosave {
         self.pending.is_some()
     }
 
-    /// **游戏帧入口**：固定顺序 `poll_disk → step_recovering → tick_disk_async`。
+    /// **游戏帧入口**：固定顺序 `step_recovering → poll_disk → tick_disk_async`。
     ///
-    /// 调用方不用自己排顺序：先领上一份结果（写环/记账/作废），再推进这一帧
-    /// （世界/叙事破损先退回健康检查点），最后按推进后的世界决定要不要排下一份。
-    /// 排档失败只记在报告里，不打断帧。
+    /// 调用方不用自己排顺序：先推进这一帧（世界/叙事破损先退回健康检查点），
+    /// 再裁决在飞的后台档——回退发生时上一份捕获属于未来代次，直接作废并清扫；
+    /// 最后按推进后的世界决定要不要排下一份。排档失败只记在报告里，不打断帧。
     pub fn frame(
         &mut self,
         rt: &mut Runtime,
         dir: &crate::SaveDir,
     ) -> Result<FrameReport, crate::RuntimeError> {
-        let polled = self.poll_disk(rt);
         let advanced = rt.step_recovering()?;
+        let polled = self.poll_disk(rt);
         let tick = rt.world().tick;
         let skipped = self.busy() && self.due(tick);
         let mut queue_error = None;

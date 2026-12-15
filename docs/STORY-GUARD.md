@@ -399,10 +399,11 @@ guard  guard_count u32           （v4 起；v2/v3 视为 0）
   清扫后的不变量在 Lean 里锚成 `VxlStory/Autosave.lean`：
   `purged_not_future`（剩下的都不晚于回滚点）与 `future_not_mem_purge`
   （未来的一定被清掉），另有 `purge_subset` 保证不会凭空造档。
-  游戏帧用 `Autosave::frame(&mut rt, &dir)`：顺序钉死为 `poll_disk → step_recovering →
+  游戏帧用 `Autosave::frame(&mut rt, &dir)`：顺序钉死为 `step_recovering → poll_disk →
   tick_disk_async`，返回 `FrameReport{tick,rewound,at,polled,skipped,queued,queue_error}`；
-  世界/叙事破损先在帧内退回健康检查点（`rewound` 记退了几格），再按回退后的状态排档；
-  调用方不可能把 poll 排到 tick 后面，也不会漏 poll。CLI 已改走这个入口，循环后 `flush_disk`。
+  世界/叙事破损先在帧内退回健康检查点（`rewound` 记退了几格），**再裁决在飞档**：
+  回退发生在捕获之后时，那份档属于未来代次，直接作废并清扫，不能认成最新；
+  最后按回退后的状态排档。调用方不可能把 poll 排到 tick 后面，也不会漏 poll。
   环、写档闸、节流三者合起来才是“跑得动、坏帧不写、坏档可退、崩了还在”的闭环；
 - 返回 `LoadReport { slot, skipped }`：上层能据此提示“最近那份坏了，已回到上一格”，
   而不是悄悄换一份档继续跑。

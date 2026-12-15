@@ -657,6 +657,90 @@ fn frame_entry_runs_and_leaves_no_pending() -> TestResult {
     Ok(())
 }
 
+/// 自愈回退发生时，回退前的在飞档必须作废；帧内不能把它认成最新。
+#[test]
+fn self_heal_rewind_rejects_the_in_flight_save() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-selfheal-stale-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    rt.advance_story(0)?;
+    rt.guard_beat(
+        BeatId(1),
+        [WorldReq::InBox {
+            body: SimId(1),
+            min: [-1.0, 0.0, -1.0],
+            max: [1.0, 5.0, 1.0],
+        }],
+    )?;
+    let mut auto = Autosave::new(1);
+    if auto.tick_disk_async(&mut rt, &store)? != Some(0) {
+        return Err("首帧应排上后台档".into());
+    }
+
+    // 在飞期间把当前节点弄坏：帧入口自愈回退，上一份捕获属于未来代次。
+    rt.world_mut().bodies.position[1] = Vec3::new(50.0, 50.0, 50.0);
+    let report = auto.frame(&mut rt, &store)?;
+    if report.rewound == 0 || rt.story().map(|r| r.state().cur()) != Some(BeatId(0)) {
+        return Err("帧入口没有先自愈回退".into());
+    }
+    let mut queued = report.queued;
+    match report.polled {
+        Some(Ok(DiskDone::Stale(_))) => {}
+        Some(Ok(DiskDone::Saved(_))) => {
+            return Err("回退前的在飞档被认成最新".into());
+        }
+        Some(Err(err)) => return Err(format!("盘错误：{err}").into()),
+        None => match wait_disk(&mut auto, &mut rt)? {
+            Ok(DiskDone::Stale(_)) => {}
+            other => return Err(format!("在飞档应作废，实得 {other:?}").into()),
+        },
+    }
+    if rt.ring().len() != 0 || store.entries()?.len() != 0 {
+        return Err("回退前的档进了环或留在盘上".into());
+    }
+    if queued.is_none() {
+        let again = auto.frame(&mut rt, &store)?;
+        if again.rewound != 0 {
+            return Err("健康帧不应再回退".into());
+        }
+        queued = again.queued;
+    }
+    if queued.is_none() {
+        return Err("回退后没有补写当前状态".into());
+    }
+    match wait_disk(&mut auto, &mut rt)? {
+        Ok(DiskDone::Saved(_)) => {}
+        other => return Err(format!("回退后的补写应成功，实得 {other:?}").into()),
+    }
+    if rt.ring().len() != 1 || store.entries()?.len() != 1 {
+        return Err("回退后的补写形状不对".into());
+    }
+
+    drop(rt);
+    let mut fresh = Runtime::new(scene()?)?;
+    fresh.attach_story(story()?);
+    guard(&mut fresh)?;
+    fresh.guard_beat(
+        BeatId(1),
+        [WorldReq::InBox {
+            body: SimId(1),
+            min: [-1.0, 0.0, -1.0],
+            max: [1.0, 5.0, 1.0],
+        }],
+    )?;
+    fresh.load_newest(&store)?;
+    if fresh.story().map(|r| r.state().cur()) != Some(BeatId(0)) || !fresh.world_is_sound() {
+        return Err("重启读回的不是回退后的健康帧".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
 /// 世界破了：帧入口先自愈回退，再按回退后的状态写档；重启读回的是回退后的帧。
 #[test]
 fn frame_recovers_a_broken_world_before_saving() -> TestResult {
