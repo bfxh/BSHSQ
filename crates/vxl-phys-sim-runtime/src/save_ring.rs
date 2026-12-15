@@ -143,6 +143,21 @@ struct Done {
     started: Instant,
 }
 
+/// 一帧的自动存档报告：本帧领到了什么、跳过了没有、排上了什么。
+#[derive(Debug)]
+pub struct FrameReport {
+    /// 推进后的世界帧。
+    pub tick: u64,
+    /// 本帧领到的上一份后台结果（`None` = 还没完成）。
+    pub polled: Option<Result<DiskDone, crate::FileError>>,
+    /// 到期了但上一份还在飞，本拍被跳过。
+    pub skipped: bool,
+    /// 本帧排上的后台档（`None` = 未到期/被跳过/出错）。
+    pub queued: Option<u64>,
+    /// 排档失败（盘错/未接叙事等）；帧本身照常推进。
+    pub queue_error: Option<crate::FileError>,
+}
+
 /// 后台存档任务：主线程只等结果，不等编码和磁盘。
 struct Pending {
     done: Done,
@@ -401,6 +416,36 @@ impl Autosave {
     /// 是否有一份后台存档还在飞（此时新的到期拍会被跳过，不排队堆积）。
     pub fn busy(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// **游戏帧入口**：固定顺序 `poll_disk → step_gated → tick_disk_async`。
+    ///
+    /// 调用方不用自己排顺序：先领上一份结果（写环/记账/作废），再推进这一帧，
+    /// 最后按推进后的世界决定要不要排下一份。排档失败只记在报告里，不打断帧。
+    pub fn frame(
+        &mut self,
+        rt: &mut Runtime,
+        dir: &crate::SaveDir,
+    ) -> Result<FrameReport, crate::RuntimeError> {
+        let polled = self.poll_disk(rt);
+        rt.step_gated()?;
+        let tick = rt.world().tick;
+        let skipped = self.busy() && self.due(tick);
+        let mut queue_error = None;
+        let queued = match self.tick_disk_async(rt, dir) {
+            Ok(queued) => queued,
+            Err(err) => {
+                queue_error = Some(err);
+                None
+            }
+        };
+        Ok(FrameReport {
+            tick,
+            polled,
+            skipped,
+            queued,
+            queue_error,
+        })
     }
 
     /// 每帧调一次：领走后台结果。`None` = 还没有结果。

@@ -83,7 +83,25 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
     let mut auto_skipped = 0usize;
     let mut auto_stale = 0usize;
     for tick in 0..ticks {
-        runtime.step_gated().map_err(|e| e.to_string())?;
+        // 统一帧入口：poll 上一份 → step → 按推进后的世界决定是否排下一份。
+        let report = autosave
+            .frame(&mut runtime, &auto_store)
+            .map_err(|e| e.to_string())?;
+        if report.skipped {
+            auto_skipped += 1;
+        }
+        match report.polled {
+            Some(Ok(DiskDone::Saved(_))) => auto_writes += 1,
+            Some(Ok(DiskDone::Stale(_))) => auto_stale += 1,
+            Some(Err(FileError::Store(_))) => auto_disk_errors += 1,
+            Some(Err(err)) => return Err(err.to_string()),
+            None => {}
+        }
+        match report.queue_error {
+            Some(FileError::Store(_)) => auto_disk_errors += 1,
+            Some(err) => return Err(err.to_string()),
+            None => {}
+        }
         match tick {
             // 第一拍：序章 → 见门（无门禁）。
             0 => {
@@ -99,24 +117,6 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
                 runtime.advance_story(1).map_err(|e| e.to_string())?;
             }
             _ => {}
-        }
-        // 后台写档：本帧只冻结状态；编码与落盘在 worker 线程里跑。
-        // 上一份还没写完就又到期：跳过这一拍，不排队堆积（帧循环优先）。
-        if autosave.busy() && autosave.due(runtime.world().tick) {
-            auto_skipped += 1;
-        }
-        match autosave.tick_disk_async(&mut runtime, &auto_store) {
-            Ok(_) => {}
-            Err(FileError::Store(_)) => auto_disk_errors += 1,
-            Err(err) => return Err(err.to_string()),
-        }
-        // 每帧领一次结果；完成才记“写成功”，盘错误只降级不打断。
-        match autosave.poll_disk(&mut runtime) {
-            Some(Ok(DiskDone::Saved(_))) => auto_writes += 1,
-            Some(Ok(DiskDone::Stale(_))) => auto_stale += 1,
-            Some(Err(FileError::Store(_))) => auto_disk_errors += 1,
-            Some(Err(err)) => return Err(err.to_string()),
-            None => {}
         }
         // 模拟真实帧间隔：给后台线程一点时间；真实引擎里这段就是下一帧的 16ms。
         std::thread::sleep(std::time::Duration::from_millis(2));

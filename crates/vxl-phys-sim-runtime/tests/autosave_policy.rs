@@ -597,3 +597,62 @@ fn rollback_purges_every_future_disk_generation() -> TestResult {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// 统一帧入口：先推进再按推进后的 tick 排档；连续跑不留 pending，重启能读回最后一份。
+#[test]
+fn frame_entry_runs_and_leaves_no_pending() -> TestResult {
+    let mut dir = std::env::temp_dir();
+    dir.push(format!("vxlr-auto-frame-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = SaveDir::open(&dir, 3)?;
+
+    let mut rt = Runtime::new(scene()?)?;
+    rt.attach_story(story()?);
+    guard(&mut rt)?;
+    let mut auto = Autosave::new(1);
+
+    let first = auto.frame(&mut rt, &store)?;
+    if first.tick != 1 || first.queued != Some(1) || first.polled.is_some() {
+        return Err(format!("首帧应先推进到 tick 1 再排档，实得 {first:?}").into());
+    }
+
+    let mut last_saved = None;
+    for _ in 0..100 {
+        let report = auto.frame(&mut rt, &store)?;
+        if let Some(Ok(DiskDone::Saved(tick))) = report.polled {
+            last_saved = Some(tick);
+        }
+    }
+    if let Some(result) = auto.flush_disk(&mut rt) {
+        match result {
+            Ok(DiskDone::Saved(tick)) => last_saved = Some(tick),
+            Ok(DiskDone::Stale(_)) => return Err("正常帧不该把档判作废".into()),
+            Err(err) => return Err(format!("flush 失败：{err:?}").into()),
+        }
+    }
+    if auto.busy() {
+        return Err("flush 后仍有 pending 泄漏".into());
+    }
+    if rt.ring().len() == 0 || store.entries()?.len() == 0 {
+        return Err("帧入口跑完环或盘是空的".into());
+    }
+    let expected = match last_saved {
+        Some(tick) => tick,
+        None => return Err("100 帧里一份都没写成功".into()),
+    };
+
+    drop(rt);
+    let mut fresh = Runtime::new(scene()?)?;
+    fresh.attach_story(story()?);
+    guard(&mut fresh)?;
+    fresh.load_newest(&store)?;
+    if fresh.world().tick != expected {
+        return Err(format!(
+            "重启应读回最后一份 tick {expected}，实得 {}",
+            fresh.world().tick
+        )
+        .into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

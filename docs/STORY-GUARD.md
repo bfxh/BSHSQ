@@ -395,7 +395,9 @@ guard  guard_count u32           （v4 起；v2/v3 视为 0）
   字节不进环、返回 `DiskDone::Stale`；同时扫一遍盘上代次，把剧情 epoch 大于当前、
   或同 epoch 但指纹不同的档（回滚点之后的全部“未来”）就地 `quarantine`；下一拍 `last`
   没推进，会立刻补写回滚后的当前状态 —— 否则重启会把玩家退回回滚前。
-  CLI 已改用这条路径（每帧 `poll_disk`，循环后 `flush_disk`）。
+  游戏帧用 `Autosave::frame(&mut rt, &dir)`：顺序钉死为 `poll_disk → step_gated →
+  tick_disk_async`，返回 `FrameReport{tick,polled,skipped,queued,queue_error}`；
+  调用方不可能把 poll 排到 tick 后面，也不会漏 poll。CLI 已改走这个入口，循环后 `flush_disk`。
   环、写档闸、节流三者合起来才是“跑得动、坏帧不写、坏档可退、崩了还在”的闭环；
 - 返回 `LoadReport { slot, skipped }`：上层能据此提示“最近那份坏了，已回到上一格”，
   而不是悄悄换一份档继续跑。
