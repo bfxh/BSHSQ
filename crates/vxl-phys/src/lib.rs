@@ -14,7 +14,6 @@
 //! `PHYSICS-FIDELITY-RULE: NO-SIMPLIFICATION`：不做任何物理简化；优化必须逐位等价，游戏层只能消费本管线结果。
 
 #![forbid(unsafe_code)]
-
 pub use vxl_phys_broad::{Aabb, BroadPhase, BroadPhaseQuery, BvhBroadPhase, GridBroadPhase};
 pub use vxl_phys_core::{
     self as core, BodyId, BodySet, BodyType, FrictionModel, JobSystem, Material, PhaseArena,
@@ -25,7 +24,9 @@ pub use vxl_phys_integrate::Integrator;
 pub use vxl_phys_narrow::heightfield::HeightField;
 pub use vxl_phys_narrow::{CompoundChild, ContactPoint, DefaultNarrowPhase, Manifold, NarrowPhase};
 pub use vxl_phys_replay::{Recorder, StateHash, Xxh3Hash};
-pub use vxl_phys_solver::joints::{Joint, JointKind, JointSet};
+pub use vxl_phys_solver::joints::{
+    joint_break_force, set_joint_broken, Joint, JointKind, JointSet,
+};
 pub use vxl_phys_solver::{ccd, ccd_sweep_stats_take, warm_match_stats_take, ImpulseSolver};
 pub use vxl_phys_terrain::TerrainSet;
 
@@ -49,6 +50,5 @@ pub(crate) use self::props::*;
 pub use self::world_step::{conversion::VoxelConversionExt, destruction::DestructionExt};
 pub use self::{arenas::*, impact::*, providers::*, types::*, world_soft::*, world_struct::*};
 pub use self::{world_aero_wake::AeroWakeExt, world_kinematic::KinematicExt}; // ↑ 子模块顶层条目再导出（impl-only 模块不入 glob，避免 unused）
-
 #[cfg(test)]
 mod tests;

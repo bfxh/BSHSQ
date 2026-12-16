@@ -5,7 +5,10 @@
 
 use crate::game::{body_json, checked_body_id, parse_rotation, parse_vec3_value, vec3_json};
 use crate::json::Json;
-use vxl_phys::{DiagExt, FrictionModel, Joint, JointKind, Material, Vec3, World};
+use vxl_phys::{
+    joint_break_force, set_joint_broken, DiagExt, FrictionModel, Joint, JointKind, Material, Vec3,
+    World,
+};
 
 pub fn tool_material_add(world: &mut World, args: &Json) -> Result<Json, String> {
     let ty = optional_str(args, "type", "coulomb")?;
@@ -89,6 +92,21 @@ fn material_json(id: u32, material: &Material) -> Json {
         }
     }
     Json::object(items)
+}
+
+/// 列出当前世界全部物理材质（含槽 0 默认材质）。
+pub fn tool_material_list(world: &World) -> Json {
+    let items: Vec<Json> = world
+        .bodies
+        .materials
+        .iter()
+        .enumerate()
+        .map(|(i, material)| material_json(i as u32, material))
+        .collect();
+    Json::object(vec![
+        ("material_count", Json::uint(items.len() as u64)),
+        ("materials", Json::array(items)),
+    ])
 }
 
 pub fn tool_body_set_material(world: &mut World, args: &Json) -> Result<Json, String> {
@@ -279,6 +297,10 @@ fn joint_json(world: &World, idx: usize) -> Json {
         ("motor_max_force", Json::num(j.motor_max_force)),
         ("limit_lower", Json::num(j.limit_lower)),
         ("limit_upper", Json::num(j.limit_upper)),
+        (
+            "break_force",
+            Json::num(joint_break_force(&world.joints, idx as u32)),
+        ),
         ("broken", Json::boolean(world.joints.is_broken(idx as u32))),
     ])
 }
@@ -313,6 +335,18 @@ pub fn tool_joint_set_motor(world: &mut World, args: &Json) -> Result<Json, Stri
     let b = world.joints.joints[i].b as usize;
     world.joints.joints[i].motor_target = target;
     world.joints.joints[i].motor_max_force = max_force;
+    world.bodies.wake(a);
+    world.bodies.wake(b);
+    Ok(joint_json(world, i))
+}
+
+/// 手动移除关节：永久标记为断裂并唤醒两端（索引保留，后续求解跳过该关节）。
+pub fn tool_joint_remove(world: &mut World, args: &Json) -> Result<Json, String> {
+    let id = required_u64(args, "id")?;
+    let i = checked_joint_id(world, id)?;
+    let a = world.joints.joints[i].a as usize;
+    let b = world.joints.joints[i].b as usize;
+    set_joint_broken(&mut world.joints, i as u32, true);
     world.bodies.wake(a);
     world.bodies.wake(b);
     Ok(joint_json(world, i))

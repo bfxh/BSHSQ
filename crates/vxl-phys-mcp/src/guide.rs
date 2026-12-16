@@ -22,6 +22,9 @@ pub const GUIDE: &str = "\
    `joint_set_motor` 运行时改马达并唤醒两端。
 8. 接触诊断：`world_contacts` 读取上一 tick 的真实流形（法线、接触点、深度、特征 ID），
    可用 `body_ids` 只过滤关心的体。
+9. 场景编辑闭环：`world_snapshot` 保存快照（体/材质/关节/断裂状态/重力/tick），
+   `world_restore` 原子恢复，`world_snapshot_list` 查看快照；`body_remove` 删除体并返回新旧
+   id 映射（附着关节一并丢弃）；`material_list` 列出材质；`joint_remove` 永久移除关节。
 
 ## 单位与坐标
 - 长度：米；时间：秒；质量由 `density`（kg/m³，默认 1000）和形状体积决定。

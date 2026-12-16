@@ -370,11 +370,48 @@ fn tools_joints_contacts() -> Vec<Json> {
     ]
 }
 
+/// 场景快照/删除与对象清理工具。
+fn tools_scene_edit() -> Vec<Json> {
+    vec![
+        tool_obj(
+            "world_snapshot",
+            "保存当前真实世界快照（体类型/形状/位姿/速度/质量惯量/攒力/睡眠/材质、材质表、关节与断裂状态、重力、tick），返回 snapshot_id。恢复后可继续确定性演算。",
+            obj(vec![], &[]),
+        ),
+        tool_obj(
+            "world_restore",
+            "原子恢复指定快照：完整重建真实 World 并替换当前世界；未知 snapshot_id 或重建失败时保留原世界。返回恢复后的世界摘要。",
+            obj(vec![("snapshot_id", int_prop("world_snapshot 返回的快照 id"))], &["snapshot_id"]),
+        ),
+        tool_obj(
+            "world_snapshot_list",
+            "列出当前会话全部快照的 id、tick、状态哈希与体/材质/关节数量。",
+            obj(vec![], &[]),
+        ),
+        tool_obj(
+            "body_remove",
+            "从场景删除指定体：重建真实世界并保留其余体精确状态/材质/关节；附着于该体的关节一并丢弃，返回体/关节新旧 id 映射与结果摘要。",
+            obj(vec![("id", int_prop("要删除的体 id"))], &["id"]),
+        ),
+        tool_obj(
+            "material_list",
+            "列出当前世界全部物理材质（含 id=0 默认材质）及摩擦模型/恢复系数字段。",
+            obj(vec![], &[]),
+        ),
+        tool_obj(
+            "joint_remove",
+            "手动移除关节：永久标记为断裂并唤醒两端，索引保留，后续求解跳过该关节。",
+            obj(vec![("id", int_prop("要移除的关节 id"))], &["id"]),
+        ),
+    ]
+}
+
 /// 完整工具清单（键名与 `tools.rs` 的分发一一对应）。
 pub fn list_tools() -> Vec<Json> {
     let mut tools = tools_world();
     tools.extend(tools_body_controls());
     tools.extend(tools_materials());
     tools.extend(tools_joints_contacts());
+    tools.extend(tools_scene_edit());
     tools
 }

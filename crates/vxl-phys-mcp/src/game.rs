@@ -4,6 +4,7 @@
 //! “简化模式”，确保 AI 通过工具验证到的行为就是游戏里真实物理。
 
 use crate::json::Json;
+use crate::snapshot::WorldSnapshot;
 use vxl_phys::{
     BodyBuildExt, BodyId, BodyType, DiagExt, KinematicExt, PhysConfig, Quat, Shape, Vec3, World,
 };
@@ -28,7 +29,8 @@ struct ParsedBody {
 
 /// 操控真实 `World` 的会话状态。
 pub struct GameSession {
-    world: World,
+    pub(crate) world: World,
+    pub(crate) snapshots: Vec<WorldSnapshot>,
 }
 
 impl Default for GameSession {
@@ -42,12 +44,16 @@ impl GameSession {
     pub fn new() -> Self {
         Self {
             world: World::new(PhysConfig::default()),
+            snapshots: Vec::new(),
         }
     }
 
     /// 接管一个已存在的真实 `World`（游戏引擎嵌入场景用；不复制、不简化）。
     pub fn from_world(world: World) -> Self {
-        Self { world }
+        Self {
+            world,
+            snapshots: Vec::new(),
+        }
     }
 
     /// 只读访问内部 `World`（嵌入方检查/渲染用）。

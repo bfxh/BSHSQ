@@ -127,13 +127,19 @@ fn protocol_initialize_list_resources_and_errors() {
         "joint_list",
         "joint_set_motor",
         "world_contacts",
+        "world_snapshot",
+        "world_restore",
+        "world_snapshot_list",
+        "body_remove",
+        "material_list",
+        "joint_remove",
     ] {
         assert!(
             names.iter().any(|n| n == expected),
             "missing tool {expected}"
         );
     }
-    assert_eq!(names.len(), 20);
+    assert_eq!(names.len(), 26);
 
     let resources = rpc(&mut server, "resources/list", "{}");
     let list = resources

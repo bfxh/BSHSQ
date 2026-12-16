@@ -12,6 +12,7 @@ pub mod guide;
 pub mod json;
 pub mod protocol;
 pub mod schemas;
+pub mod snapshot;
 pub mod tools;
 pub mod transport;
 

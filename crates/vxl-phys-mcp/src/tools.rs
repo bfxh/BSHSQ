@@ -64,6 +64,12 @@ fn is_known_tool(name: &str) -> bool {
             | "joint_list"
             | "joint_set_motor"
             | "world_contacts"
+            | "world_snapshot"
+            | "world_restore"
+            | "world_snapshot_list"
+            | "body_remove"
+            | "material_list"
+            | "joint_remove"
     )
 }
 
@@ -81,7 +87,30 @@ fn dispatch(session: &mut GameSession, name: &str, args: &Json) -> Result<Json, 
         }
         "material_add" | "body_set_material" | "body_set_pose" | "joint_add" | "joint_list"
         | "joint_set_motor" | "world_contacts" => dispatch_authoring(session, name, args),
+        "world_snapshot"
+        | "world_restore"
+        | "world_snapshot_list"
+        | "body_remove"
+        | "material_list"
+        | "joint_remove" => dispatch_editing(session, name, args),
         _ => dispatch_body(session, name, args),
+    }
+}
+
+fn dispatch_editing(session: &mut GameSession, name: &str, args: &Json) -> Result<Json, String> {
+    match name {
+        "world_snapshot" => session.take_snapshot(),
+        "world_restore" => {
+            let id = required_u64(args, "snapshot_id")?;
+            session.restore_snapshot(id)
+        }
+        "world_snapshot_list" => Ok(session.list_snapshots()),
+        "body_remove" => {
+            let id = required_id(args)?;
+            session.remove_body(id)
+        }
+        "material_list" => Ok(crate::authoring::tool_material_list(session.world())),
+        _ => crate::authoring::tool_joint_remove(session.world_mut(), args),
     }
 }
 
@@ -218,9 +247,13 @@ fn tool_kinematic_velocity(session: &mut GameSession, args: &Json) -> Result<Jso
 }
 
 fn required_id(args: &Json) -> Result<u64, String> {
-    args.get("id")
+    required_u64(args, "id")
+}
+
+fn required_u64(args: &Json, key: &str) -> Result<u64, String> {
+    args.get(key)
         .and_then(Json::as_u64)
-        .ok_or_else(|| "id must be a non-negative integer".to_string())
+        .ok_or_else(|| format!("{key} must be a non-negative integer"))
 }
 
 fn required_vec3(args: &Json, key: &str) -> Result<Vec3, String> {

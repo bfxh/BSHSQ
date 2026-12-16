@@ -32,7 +32,7 @@ cargo build -p vxl-phys-mcp --release
 | `initialize` | 返回 `protocolVersion`、`capabilities`（`tools` + `resources`）、`serverInfo={name:"vxl-phys-mcp",version}`、`instructions` |
 | `notifications/initialized` | 通知，无响应（HTTP 返回 202；stdio/TCP/WS 不回包） |
 | `ping` | 空对象结果 |
-| `tools/list` | 20 个工具及 JSON Schema（`inputSchema`） |
+| `tools/list` | 26 个工具及 JSON Schema（`inputSchema`） |
 | `tools/call` | 分发工具；执行错误走 `result.isError=true`，未知工具/非法 params 走 JSON-RPC 错误 `-32602` |
 | `resources/list` | `vxl://guide`、`vxl://world/state`、`vxl://engine/info` |
 | `resources/read` | 读取上述资源 |
@@ -68,6 +68,12 @@ cargo build -p vxl-phys-mcp --release
 | `joint_list` | — | 返回全部关节参数、马达/限位与 `broken` 状态 |
 | `joint_set_motor` | `id`、`target_velocity`、`max_force`（>=0） | 修改关节马达目标速度与最大力/矩，唤醒两端动态体 |
 | `world_contacts` | `body_ids?[]` | 读取上一 tick 真实窄相/求解流形：`a/b`、法线、接触点/深度/特征 ID；可按体过滤 |
+| `world_snapshot` | — | 保存真实世界快照（体类型/形状/位姿/速度/质量惯量/攒力/睡眠/材质、材质表、关节与断裂状态、重力、tick），返回 `snapshot_id` 与元信息 |
+| `world_restore` | `snapshot_id` | 原子恢复快照：完整重建 `World`；未知 id 或重建失败保留当前世界；返回恢复后的世界摘要 |
+| `world_snapshot_list` | — | 列出会话全部快照的 `snapshot_id/tick/state_hash/body_count/material_count/joint_count` |
+| `body_remove` | `id` | 重建真实世界删除指定体，保留其余体精确状态/材质/关节；附着关节一并丢弃，返回 `body_id_map` / `joint_id_map` / `dropped_joints` |
+| `material_list` | — | 列出当前世界全部材质（含槽 0 默认材质）与摩擦模型/恢复系数 |
+| `joint_remove` | `id` | 永久移除关节（标记断裂并唤醒两端，索引保留，后续求解跳过） |
 
 体规格形状：`box.half=[hx,hy,hz]`；`sphere.radius`；`cylinder`/`capsule`/`cone` 用 `radius` + `half_height`（沿 Y）。
 
@@ -153,3 +159,6 @@ bash scripts/gate_all.sh
 HTTP 会话/CORS/DELETE/状态码、WebSocket 握手/文本帧/ping-pong/close、TCP 跨连接共享会话。
 场景编辑契约 `crates/vxl-phys-mcp/tests/mcp_authoring.rs` 覆盖：材质注册/参数校验/绑定与生成体引用、
 姿态传送与静态拒绝、接触流形读取与过滤、关节创建/马达真实驱动/限位/归一化轴/距离约束/可断裂关节。
+场景闭环契约 `crates/vxl-phys-mcp/tests/mcp_scene_edit.rs` 覆盖：材质列表、关节移除与快照保留断裂状态、
+快照/恢复（含重置世界后再恢复、变体修改后哈希逐位一致、恢复后重复步进哈希一致）、
+删体重建与 id 映射/附着关节丢弃/失败原子性。
