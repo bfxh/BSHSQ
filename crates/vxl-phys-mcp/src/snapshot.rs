@@ -12,37 +12,37 @@ use vxl_phys::{
 };
 
 #[derive(Clone, Copy, Debug)]
-struct BodySnap {
-    kind: BodyType,
-    shape: Shape,
-    position: Vec3,
-    rotation: Quat,
-    linvel: Vec3,
-    angvel: Vec3,
-    inv_mass: f32,
-    local_inv_inertia: Vec3,
-    force: Vec3,
-    torque: Vec3,
-    awake: bool,
-    sleep_timer: f32,
-    material: u32,
+pub(crate) struct BodySnap {
+    pub(crate) kind: BodyType,
+    pub(crate) shape: Shape,
+    pub(crate) position: Vec3,
+    pub(crate) rotation: Quat,
+    pub(crate) linvel: Vec3,
+    pub(crate) angvel: Vec3,
+    pub(crate) inv_mass: f32,
+    pub(crate) local_inv_inertia: Vec3,
+    pub(crate) force: Vec3,
+    pub(crate) torque: Vec3,
+    pub(crate) awake: bool,
+    pub(crate) sleep_timer: f32,
+    pub(crate) material: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct JointSnap {
-    joint: Joint,
-    break_force: f32,
-    broken: bool,
+pub(crate) struct JointSnap {
+    pub(crate) joint: Joint,
+    pub(crate) break_force: f32,
+    pub(crate) broken: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct WorldSnapshot {
-    bodies: Vec<BodySnap>,
-    materials: Vec<Material>,
-    joints: Vec<JointSnap>,
-    gravity: Vec3,
-    tick: u64,
-    state_hash: u128,
+    pub(crate) bodies: Vec<BodySnap>,
+    pub(crate) materials: Vec<Material>,
+    pub(crate) joints: Vec<JointSnap>,
+    pub(crate) gravity: Vec3,
+    pub(crate) tick: u64,
+    pub(crate) state_hash: u128,
 }
 
 struct RemovalMaps {
@@ -58,7 +58,7 @@ struct FilteredJoints {
 }
 
 impl WorldSnapshot {
-    fn capture(world: &mut World) -> Self {
+    pub(crate) fn capture(world: &mut World) -> Self {
         let bodies = capture_bodies(world);
         let joints = capture_joints(world);
         let materials = world.bodies.materials.to_vec();
@@ -72,7 +72,7 @@ impl WorldSnapshot {
         }
     }
 
-    fn meta_json(&self, id: u64) -> Json {
+    pub(crate) fn meta_json(&self, id: u64) -> Json {
         Json::object(vec![
             ("snapshot_id", Json::uint(id)),
             ("tick", Json::uint(self.tick)),
@@ -86,7 +86,7 @@ impl WorldSnapshot {
         ])
     }
 
-    fn rebuild(&self) -> Result<World, String> {
+    pub(crate) fn rebuild(&self) -> Result<World, String> {
         if self.materials.is_empty() {
             return Err("snapshot has no material table".into());
         }

@@ -32,10 +32,11 @@ cargo build -p vxl-phys-mcp --release
 | `initialize` | 返回 `protocolVersion`、`capabilities`（`tools` + `resources`）、`serverInfo={name:"vxl-phys-mcp",version}`、`instructions` |
 | `notifications/initialized` | 通知，无响应（HTTP 返回 202；stdio/TCP/WS 不回包） |
 | `ping` | 空对象结果 |
-| `tools/list` | 28 个工具及 JSON Schema（`inputSchema`） |
+| `tools/list` | 35 个工具及 JSON Schema（`inputSchema` + 返回对象 `outputSchema`） |
 | `tools/call` | 分发工具；执行错误走 `result.isError=true`，未知工具/非法 params 走 JSON-RPC 错误 `-32602` |
 | `resources/list` | `vxl://guide`、`vxl://world/state`、`vxl://engine/info` |
-| `resources/read` | 读取上述资源 |
+| `resources/templates/list` | 资源模板：`vxl://world/body/{id}`、`vxl://world/snapshot/{id}`、`vxl://world/contacts` |
+| `resources/read` | 读取静态资源与资源模板实例（单体状态、完整快照、当前接触流形） |
 
 错误码：解析错误 `-32700`、非法请求 `-32600`、未知方法 `-32601`、非法参数/未知工具 `-32602`、内部错误 `-32603`。
 `tools/call` 成功的 `result` 同时含 `content:[{type:"text",text:<JSON>}]` 与 `structuredContent:<对象>`；
@@ -62,11 +63,14 @@ cargo build -p vxl-phys-mcp --release
 | `body_apply_force` | `id`、`force`、`torque?` | 仅动态体：累加外力/外力矩并唤醒，下一 tick 积分器消费并清零；返回 `pending_force/torque` |
 | `world_settle_initial` | — | 引擎加载期预沉降：仅“已有真实支撑接触且速度近零”的动态体置睡，返回 `slept` 数量 |
 | `material_add` | `type?`（默认 `coulomb`）、`restitution?`（0..=1）；按类型给 `mu` 或 `mu_s/mu_k/v_crit` 或 `mu1/mu2/angle/belt` | 注册引擎原生 `Material`（库仑/静动 Stribeck/各向异性+传送带），返回 `id` 与完整字段 |
+| `material_update` | `id` + 至少一个材质字段（`type`/`restitution`/摩擦参数） | 原地更新已注册材质，未指定字段保留；不指定 `type` 时只接受当前摩擦模型字段；唤醒引用该材质的动态/运动学体并返回 `affected_bodies` |
 | `body_set_material` | `id`、`material` | 把已注册材质绑定到静态/动态/运动学体；未知体/材质拒绝 |
 | `body_set_pose` | `id`、`position?`、`rotation?`（至少给一个） | 传送动态/运动学体并唤醒，速度保持不变；静态体拒绝（静态几何需重建世界） |
 | `joint_add` | `kind`（`spherical`/`revolute`/`fixed`/`prismatic`/`distance`）、`a`、`b`、`anchor_a?`、`anchor_b?`、`axis?`、`rest?`、`limits?`、`motor?`、`break_force?` | 创建引擎原生 `Joint`；锚点/轴是体局部坐标；distance 要求 `rest > 0`；limits/motor 仅 revolute/prismatic；可设断裂力（永久断开） |
 | `joint_list` | — | 返回全部关节参数、马达/限位与 `broken` 状态 |
 | `joint_set_motor` | `id`、`target_velocity`、`max_force`（>=0） | 修改关节马达目标速度与最大力/矩，唤醒两端动态体 |
+| `joint_set_limits` | `id`、`limits`（`[lower, upper]`，`lower < upper`） | 仅 revolute/prismatic：修改角度/行程限位并唤醒两端动态体 |
+| `joint_set_break_force` | `id`、`break_force`（>=0，0 = 不再断裂） | 修改关节断裂力阈值并唤醒两端；已断关节保持永久断裂 |
 | `world_contacts` | `body_ids?[]` | 读取上一 tick 真实窄相/求解流形：`a/b`、法线、接触点/深度/特征 ID；可按体过滤 |
 | `world_snapshot` | — | 保存真实世界快照（体类型/形状/位姿/速度/质量惯量/攒力/睡眠/材质、材质表、关节与断裂状态、重力、tick），返回 `snapshot_id` 与元信息 |
 | `world_restore` | `snapshot_id` | 原子恢复快照：完整重建 `World`；未知 id 或重建失败保留当前世界；返回恢复后的世界摘要 |
@@ -76,6 +80,10 @@ cargo build -p vxl-phys-mcp --release
 | `joint_remove` | `id` | 永久移除关节（标记断裂并唤醒两端，索引保留，后续求解跳过） |
 | `world_query_aabb` | `min`、`max`、`body_ids?[]` | 只读查询与查询 AABB 重叠的体：返回 id 与精确世界 AABB（box/sphere/cylinder/capsule/cone；不支持形状计入 `skipped_unsupported` 并令 `complete=false`） |
 | `world_raycast` | `origin`、`direction`、`max_distance?`、`body_ids?[]` | 只读射线检测：返回最近精确命中体、距离、世界命中点/法线、`inside`；非支持形状显式报告不静默近似 |
+| `scene_batch` | `steps?` 数组（`tool` + `args?`，1..=4096 步） | 原子批量编辑：按顺序执行 spawn/删体/传送/速度/冲量/外力/材质/关节等编辑工具；任一步失败恢复批处理前完整快照并返回步骤错误 |
+| `world_export` | — | 导出可持久化 JSON：format/version、重力、tick、材质表、全部体精确状态与全部关节/断裂状态、state_hash |
+| `world_import` | `data`（导出对象或其 JSON 字符串） | 原子导入：完整校验并重建临时 World，成功后替换；失败保留当前世界；返回导入摘要 |
+| `world_diff` | `snapshot_id` | 只读对比当前世界与快照：哈希一致性、体/关节/材质增删与逐字段变化、重力变化 |
 
 体规格形状：`box.half=[hx,hy,hz]`；`sphere.radius`；`cylinder`/`capsule`/`cone` 用 `radius` + `half_height`（沿 Y）。
 
@@ -167,3 +175,9 @@ HTTP 会话/CORS/DELETE/状态码、WebSocket 握手/文本帧/ping-pong/close�
 空间查询契约 `crates/vxl-phys-mcp/tests/mcp_query.rs` 覆盖：最近射线命中、内部起点、最大距离/体过滤、
 球/盒/圆柱/胶囊/圆锥与旋转体精确求交、AABB 重叠与精确包围盒、非法输入拒绝、只读操作不改变状态哈希、
 不支持形状显式计入 `skipped_unsupported`。
+批量/导出契约 `crates/vxl-phys-mcp/tests/mcp_batch_export.rs` 覆盖：scene_batch 与等价顺序调用哈希一致、
+失败整体回滚与禁止工具拒绝、world_export/world_import 对象与字符串双路径往返哈希逐位一致及后续步进一致、
+非法导入保留原世界、world_diff 增删/字段/关节断裂/材质变化与只读性。
+调参/资源契约 `crates/vxl-phys-mcp/tests/mcp_tuning_resources.rs` 覆盖：material_update 字段保留/切换/校验与受影响体、
+joint_set_limits/joint_set_break_force 校验与永久断裂、resources/templates/list、单体/快照/接触资源读取、
+快照资源可直接导入以及错误 URI 拒绝。

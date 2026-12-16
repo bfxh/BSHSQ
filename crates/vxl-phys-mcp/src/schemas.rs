@@ -110,11 +110,24 @@ pub(crate) fn number_prop(desc: &str) -> Json {
     ])
 }
 
-fn int_prop(desc: &str) -> Json {
+pub(crate) fn int_prop(desc: &str) -> Json {
     Json::object(vec![
         ("type", Json::text("integer")),
         ("minimum", Json::uint(0)),
         ("description", Json::text(desc)),
+    ])
+}
+
+fn output_schema() -> Json {
+    Json::object(vec![
+        ("type", Json::text("object")),
+        (
+            "description",
+            Json::text(
+                "成功时 structuredContent 的 JSON 对象；失败时 isError=true 且无 structuredContent",
+            ),
+        ),
+        ("additionalProperties", Json::boolean(true)),
     ])
 }
 
@@ -123,6 +136,7 @@ pub(crate) fn tool_obj(name: &str, desc: &str, schema: Json) -> Json {
         ("name", Json::text(name)),
         ("description", Json::text(desc)),
         ("inputSchema", schema),
+        ("outputSchema", output_schema()),
     ])
 }
 
@@ -280,6 +294,31 @@ fn tools_materials() -> Vec<Json> {
             ], &[]),
         ),
         tool_obj(
+            "material_update",
+            "运行时修改已注册材质的摩擦模型/参数与恢复系数（至少给一个字段；不改 type 时只改当前模型对应字段），并唤醒引用该材质的动态/运动学体。返回更新后的材质与受影响体数。",
+            obj(vec![
+                ("id", int_prop("已注册材质 id")),
+                ("type", Json::object(vec![
+                    ("type", Json::text("string")),
+                    ("enum", Json::array(vec![
+                        Json::text("coulomb"),
+                        Json::text("static_kinetic"),
+                        Json::text("anisotropic"),
+                    ])),
+                    ("description", Json::text("可选：切换摩擦模型")),
+                ])),
+                ("mu", number_prop("coulomb 摩擦系数，>= 0")),
+                ("mu_s", number_prop("static_kinetic 静摩擦系数，>= 0")),
+                ("mu_k", number_prop("static_kinetic 动摩擦系数，>= 0")),
+                ("v_crit", number_prop("static_kinetic 临界速度，>= 0")),
+                ("mu1", number_prop("anisotropic 主轴 1 摩擦，>= 0")),
+                ("mu2", number_prop("anisotropic 主轴 2 摩擦，>= 0")),
+                ("angle", number_prop("anisotropic 主轴方向角（弧度）")),
+                ("belt", number_prop("anisotropic 传送带带速 m/s")),
+                ("restitution", number_prop("恢复系数 0..=1")),
+            ], &["id"]),
+        ),
+        tool_obj(
             "body_set_material",
             "把已注册材质绑定到指定体（静态/动态/运动学均可）；返回体状态（含 material id）。",
             obj(vec![
@@ -356,6 +395,28 @@ fn tools_joints_contacts() -> Vec<Json> {
             ], &["id", "target_velocity", "max_force"]),
         ),
         tool_obj(
+            "joint_set_limits",
+            "运行时修改转动/棱柱关节的限位 [lower, upper]（要求 lower < upper），并唤醒两端动态体。",
+            obj(vec![
+                ("id", int_prop("关节 id")),
+                ("limits", Json::object(vec![
+                    ("type", Json::text("array")),
+                    ("items", Json::object(vec![("type", Json::text("number"))])),
+                    ("minItems", Json::uint(2)),
+                    ("maxItems", Json::uint(2)),
+                    ("description", Json::text("[lower, upper] 限位（要求 lower < upper）")),
+                ])),
+            ], &["id", "limits"]),
+        ),
+        tool_obj(
+            "joint_set_break_force",
+            "运行时修改关节断裂力阈值（N；有限 >= 0，0 表示不再断裂），并唤醒两端动态体；已断关节保持断裂。",
+            obj(vec![
+                ("id", int_prop("关节 id")),
+                ("break_force", number_prop("断裂力阈值（N，有限 >= 0）")),
+            ], &["id", "break_force"]),
+        ),
+        tool_obj(
             "world_contacts",
             "读取上一 tick 真实窄相/求解阶段产生的全部接触流形（a/b、法线、接触点/深度/特征 ID），可按 body_ids 过滤。",
             obj(vec![
@@ -413,5 +474,7 @@ pub fn list_tools() -> Vec<Json> {
     tools.extend(tools_joints_contacts());
     tools.extend(tools_scene_edit());
     tools.extend(crate::query::tools_query());
+    tools.extend(crate::batch::tools_batch());
+    tools.extend(crate::export::tools_export());
     tools
 }

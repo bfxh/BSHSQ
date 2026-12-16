@@ -20,7 +20,7 @@ pub fn tool_material_add(world: &mut World, args: &Json) -> Result<Json, String>
     Ok(material_json(id, &world.bodies.materials[id as usize]))
 }
 
-fn parse_friction(args: &Json, ty: &str) -> Result<FrictionModel, String> {
+pub(crate) fn parse_friction(args: &Json, ty: &str) -> Result<FrictionModel, String> {
     match ty {
         "coulomb" => parse_coulomb(args),
         "static_kinetic" => parse_static_kinetic(args),
@@ -62,7 +62,7 @@ fn parse_anisotropic(args: &Json) -> Result<FrictionModel, String> {
     })
 }
 
-fn material_json(id: u32, material: &Material) -> Json {
+pub(crate) fn material_json(id: u32, material: &Material) -> Json {
     let mut items = vec![
         ("id", Json::uint(id as u64)),
         ("restitution", Json::num(material.restitution)),
@@ -92,6 +92,153 @@ fn material_json(id: u32, material: &Material) -> Json {
         }
     }
     Json::object(items)
+}
+
+pub fn tool_material_update(world: &mut World, args: &Json) -> Result<Json, String> {
+    let id = required_u64(args, "id")?;
+    if id >= world.bodies.materials.len() as u64 {
+        return Err(format!(
+            "unknown material id {id} (material_count={})",
+            world.bodies.materials.len()
+        ));
+    }
+    if !has_material_field(args) {
+        return Err("material_update requires at least one material field".into());
+    }
+    let idx = id as usize;
+    let old = world.bodies.materials[idx];
+    let friction = updated_friction(old.friction, args)?;
+    let restitution = match optional_number(args, "restitution")? {
+        Some(value) => {
+            require_range(value, 0.0, 1.0, "restitution")?;
+            value
+        }
+        None => old.restitution,
+    };
+    world.bodies.materials[idx] = Material::new(friction, restitution);
+    let affected = wake_material_bodies(world, id as u32);
+    let mut out = material_json(id as u32, &world.bodies.materials[idx]);
+    if let Json::Obj(items) = &mut out {
+        items.push(("affected_bodies".into(), Json::uint(affected)));
+    }
+    Ok(out)
+}
+
+fn has_material_field(args: &Json) -> bool {
+    [
+        "type",
+        "restitution",
+        "mu",
+        "mu_s",
+        "mu_k",
+        "v_crit",
+        "mu1",
+        "mu2",
+        "angle",
+        "belt",
+    ]
+    .iter()
+    .any(|key| matches!(args.get(key), Some(value) if !value.is_null()))
+}
+
+fn wake_material_bodies(world: &mut World, material_id: u32) -> u64 {
+    let mut count = 0u64;
+    for i in 0..world.bodies.len() {
+        if world.bodies.material[i] == material_id && world.bodies.is_dynamic_or_kinematic(i) {
+            world.bodies.wake(i);
+            count += 1;
+        }
+    }
+    count
+}
+
+fn reject_fields(args: &Json, fields: &[&str], model: &str) -> Result<(), String> {
+    for key in fields {
+        if !matches!(args.get(key), Some(Json::Null) | None) {
+            return Err(format!("{key} is not used by the {model} friction model"));
+        }
+    }
+    Ok(())
+}
+
+fn updated_friction(existing: FrictionModel, args: &Json) -> Result<FrictionModel, String> {
+    match args.get("type") {
+        Some(Json::Null) | None => update_same_friction(existing, args),
+        Some(value) => {
+            let ty = value
+                .as_str()
+                .ok_or_else(|| "type must be a string".to_string())?;
+            parse_friction(args, ty)
+        }
+    }
+}
+
+fn update_same_friction(existing: FrictionModel, args: &Json) -> Result<FrictionModel, String> {
+    match existing {
+        FrictionModel::Coulomb { mu } => update_coulomb(mu, args),
+        FrictionModel::StaticKinetic { mu_s, mu_k, v_crit } => {
+            update_static_kinetic(mu_s, mu_k, v_crit, args)
+        }
+        FrictionModel::Anisotropic {
+            mu1,
+            mu2,
+            angle,
+            belt,
+        } => update_anisotropic(mu1, mu2, angle, belt, args),
+    }
+}
+
+fn update_coulomb(mu: f32, args: &Json) -> Result<FrictionModel, String> {
+    reject_fields(
+        args,
+        &["mu_s", "mu_k", "v_crit", "mu1", "mu2", "angle", "belt"],
+        "coulomb",
+    )?;
+    let mu = optional_number(args, "mu")?.unwrap_or(mu);
+    require_non_negative(mu, "mu")?;
+    Ok(FrictionModel::Coulomb { mu })
+}
+
+fn update_static_kinetic(
+    mu_s: f32,
+    mu_k: f32,
+    v_crit: f32,
+    args: &Json,
+) -> Result<FrictionModel, String> {
+    reject_fields(
+        args,
+        &["mu", "mu1", "mu2", "angle", "belt"],
+        "static_kinetic",
+    )?;
+    let mu_s = optional_number(args, "mu_s")?.unwrap_or(mu_s);
+    let mu_k = optional_number(args, "mu_k")?.unwrap_or(mu_k);
+    let v_crit = optional_number(args, "v_crit")?.unwrap_or(v_crit);
+    require_non_negative(mu_s, "mu_s")?;
+    require_non_negative(mu_k, "mu_k")?;
+    require_non_negative(v_crit, "v_crit")?;
+    Ok(FrictionModel::StaticKinetic { mu_s, mu_k, v_crit })
+}
+
+fn update_anisotropic(
+    mu1: f32,
+    mu2: f32,
+    angle: f32,
+    belt: f32,
+    args: &Json,
+) -> Result<FrictionModel, String> {
+    reject_fields(args, &["mu", "mu_s", "mu_k", "v_crit"], "anisotropic")?;
+    let mu1 = optional_number(args, "mu1")?.unwrap_or(mu1);
+    let mu2 = optional_number(args, "mu2")?.unwrap_or(mu2);
+    let angle = optional_number(args, "angle")?.unwrap_or(angle);
+    let belt = optional_number(args, "belt")?.unwrap_or(belt);
+    require_non_negative(mu1, "mu1")?;
+    require_non_negative(mu2, "mu2")?;
+    Ok(FrictionModel::Anisotropic {
+        mu1,
+        mu2,
+        angle,
+        belt,
+    })
 }
 
 /// 列出当前世界全部物理材质（含槽 0 默认材质）。
@@ -182,7 +329,7 @@ pub fn tool_joint_add(world: &mut World, args: &Json) -> Result<Json, String> {
     Ok(joint_json(world, id as usize))
 }
 
-fn parse_joint_kind(args: &Json) -> Result<JointKind, String> {
+pub(crate) fn parse_joint_kind(args: &Json) -> Result<JointKind, String> {
     match args.get("kind").and_then(Json::as_str) {
         Some("spherical") => Ok(JointKind::Spherical),
         Some("revolute") => Ok(JointKind::Revolute),
@@ -281,7 +428,7 @@ fn optional_break_force(args: &Json) -> Result<Option<f32>, String> {
     }
 }
 
-fn joint_json(world: &World, idx: usize) -> Json {
+pub(crate) fn joint_json(world: &World, idx: usize) -> Json {
     let j = &world.joints.joints[idx];
     Json::object(vec![
         ("id", Json::uint(idx as u64)),
@@ -305,7 +452,7 @@ fn joint_json(world: &World, idx: usize) -> Json {
     ])
 }
 
-fn joint_kind_name(kind: JointKind) -> &'static str {
+pub(crate) fn joint_kind_name(kind: JointKind) -> &'static str {
     match kind {
         JointKind::Spherical => "spherical",
         JointKind::Revolute => "revolute",
@@ -338,6 +485,40 @@ pub fn tool_joint_set_motor(world: &mut World, args: &Json) -> Result<Json, Stri
     world.bodies.wake(a);
     world.bodies.wake(b);
     Ok(joint_json(world, i))
+}
+
+/// 修改转动/棱柱关节的行程/角度限位，并唤醒两端动态体。
+pub fn tool_joint_set_limits(world: &mut World, args: &Json) -> Result<Json, String> {
+    let id = required_u64(args, "id")?;
+    let i = checked_joint_id(world, id)?;
+    let kind = world.joints.joints[i].kind;
+    if !matches!(kind, JointKind::Revolute | JointKind::Prismatic) {
+        return Err("limits are only supported for revolute/prismatic joints".into());
+    }
+    let (lower, upper) = parse_limits(args)?
+        .ok_or_else(|| "joint_set_limits requires limits [lower, upper]".to_string())?;
+    world.joints.joints[i].limit_lower = lower;
+    world.joints.joints[i].limit_upper = upper;
+    wake_joint_bodies(world, i);
+    Ok(joint_json(world, i))
+}
+
+/// 修改关节断裂力阈值（N；0 表示不再断裂），并唤醒两端动态体。
+pub fn tool_joint_set_break_force(world: &mut World, args: &Json) -> Result<Json, String> {
+    let id = required_u64(args, "id")?;
+    let break_force = required_number(args, "break_force")?;
+    require_non_negative(break_force, "break_force")?;
+    let i = checked_joint_id(world, id)?;
+    world.joints.set_break(i as u32, break_force);
+    wake_joint_bodies(world, i);
+    Ok(joint_json(world, i))
+}
+
+fn wake_joint_bodies(world: &mut World, idx: usize) {
+    let a = world.joints.joints[idx].a as usize;
+    let b = world.joints.joints[idx].b as usize;
+    world.bodies.wake(a);
+    world.bodies.wake(b);
 }
 
 /// 手动移除关节：永久标记为断裂并唤醒两端（索引保留，后续求解跳过该关节）。

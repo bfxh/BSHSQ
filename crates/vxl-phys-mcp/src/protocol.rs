@@ -127,6 +127,7 @@ impl McpServer {
             "tools/list" => Ok(tools::list_result()),
             "tools/call" => tools::call(&mut self.session, params),
             "resources/list" => Ok(resources_list()),
+            "resources/templates/list" => Ok(resources_templates_list()),
             "resources/read" => self.resources_read(params),
             "notifications/initialized" | "notifications/cancelled" => Ok(Json::obj_empty()),
             other => Err(RpcError::method_not_found(other)),
@@ -180,18 +181,12 @@ impl McpServer {
             .get("uri")
             .and_then(Json::as_str)
             .ok_or_else(|| RpcError::invalid_params("resources/read requires string `uri`"))?;
-        let (mime, text) = match uri {
-            "vxl://guide" => ("text/markdown", GUIDE.to_string()),
-            "vxl://engine/info" => ("application/json", tools::engine_info().stringify()),
-            "vxl://world/state" => {
-                let state = self.session.state(None).map_err(RpcError::internal)?;
-                ("application/json", state.stringify())
-            }
-            other => {
-                return Err(RpcError::invalid_params(format!(
-                    "Unknown resource: {other}"
-                )))
-            }
+        let found = match read_static_resource(&mut self.session, uri)? {
+            Some(value) => Some(value),
+            None => read_template_resource(&self.session, uri)?,
+        };
+        let Some((mime, text)) = found else {
+            return Err(RpcError::invalid_params(format!("Unknown resource: {uri}")));
         };
         Ok(Json::object(vec![(
             "contents",
@@ -202,6 +197,90 @@ impl McpServer {
             ])]),
         )]))
     }
+}
+
+type ResourcePayload = Option<(&'static str, String)>;
+
+fn read_static_resource(session: &mut GameSession, uri: &str) -> Result<ResourcePayload, RpcError> {
+    let payload = if uri == "vxl://guide" {
+        Some(("text/markdown", GUIDE.to_string()))
+    } else if uri == "vxl://engine/info" {
+        Some(("application/json", tools::engine_info().stringify()))
+    } else if uri == "vxl://world/state" {
+        let state = session.state(None).map_err(RpcError::internal)?;
+        Some(("application/json", state.stringify()))
+    } else if uri == "vxl://world/contacts" {
+        let contacts = crate::authoring::tool_contacts(session.world(), &Json::obj_empty())
+            .map_err(RpcError::internal)?;
+        Some(("application/json", contacts.stringify()))
+    } else {
+        None
+    };
+    Ok(payload)
+}
+
+fn read_template_resource(session: &GameSession, uri: &str) -> Result<ResourcePayload, RpcError> {
+    if let Some(rest) = uri.strip_prefix("vxl://world/body/") {
+        let id = parse_uri_id(rest, "body")?;
+        let body = session.body(id).map_err(RpcError::invalid_params)?;
+        return Ok(Some(("application/json", body.stringify())));
+    }
+    if let Some(rest) = uri.strip_prefix("vxl://world/snapshot/") {
+        let id = parse_uri_id(rest, "snapshot")?;
+        let snapshot =
+            crate::export::snapshot_resource_json(session, id).map_err(RpcError::invalid_params)?;
+        return Ok(Some(("application/json", snapshot.stringify())));
+    }
+    Ok(None)
+}
+
+fn parse_uri_id(raw: &str, kind: &str) -> Result<u64, RpcError> {
+    if raw.is_empty() || !raw.chars().all(|c| c.is_ascii_digit()) {
+        return Err(RpcError::invalid_params(format!(
+            "invalid {kind} id in resource URI: {raw}"
+        )));
+    }
+    raw.parse::<u64>()
+        .map_err(|_| RpcError::invalid_params(format!("invalid {kind} id in resource URI: {raw}")))
+}
+
+pub(crate) fn resource_templates() -> Vec<Json> {
+    vec![
+        Json::object(vec![
+            ("uriTemplate", Json::text("vxl://world/body/{id}")),
+            ("name", Json::text("单体实时状态")),
+            (
+                "description",
+                Json::text("按体 id 读取该体的位姿、速度、唤醒与材质状态 JSON"),
+            ),
+            ("mimeType", Json::text("application/json")),
+        ]),
+        Json::object(vec![
+            ("uriTemplate", Json::text("vxl://world/snapshot/{id}")),
+            ("name", Json::text("快照完整内容")),
+            (
+                "description",
+                Json::text("按 snapshot_id 读取完整导出格式快照 JSON，可直接用于 world_import"),
+            ),
+            ("mimeType", Json::text("application/json")),
+        ]),
+        Json::object(vec![
+            ("uriTemplate", Json::text("vxl://world/contacts")),
+            ("name", Json::text("当前接触流形")),
+            (
+                "description",
+                Json::text("读取上一 tick 全部真实接触流形（法线/接触点/深度/特征 ID）"),
+            ),
+            ("mimeType", Json::text("application/json")),
+        ]),
+    ]
+}
+
+fn resources_templates_list() -> Json {
+    Json::object(vec![(
+        "resourceTemplates",
+        Json::array(resource_templates()),
+    )])
 }
 
 fn resources_list() -> Json {

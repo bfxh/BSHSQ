@@ -72,9 +72,16 @@ fn is_known_tool(name: &str) -> bool {
             | "joint_remove"
             | "world_query_aabb"
             | "world_raycast"
+            | "scene_batch"
+            | "world_export"
+            | "world_import"
+            | "world_diff"
+            | "material_update"
+            | "joint_set_limits"
+            | "joint_set_break_force"
     )
 }
-fn dispatch(session: &mut GameSession, name: &str, args: &Json) -> Result<Json, String> {
+pub(crate) fn dispatch(session: &mut GameSession, name: &str, args: &Json) -> Result<Json, String> {
     match name {
         "engine_info" => Ok(engine_info()),
         "world_create" => tool_world_create(session, args),
@@ -86,8 +93,16 @@ fn dispatch(session: &mut GameSession, name: &str, args: &Json) -> Result<Json, 
             let slept = session.settle_initial();
             Ok(Json::object(vec![("slept", Json::uint(slept as u64))]))
         }
-        "material_add" | "body_set_material" | "body_set_pose" | "joint_add" | "joint_list"
-        | "joint_set_motor" | "world_contacts" => dispatch_authoring(session, name, args),
+        "material_add"
+        | "material_update"
+        | "body_set_material"
+        | "body_set_pose"
+        | "joint_add"
+        | "joint_list"
+        | "joint_set_motor"
+        | "joint_set_limits"
+        | "joint_set_break_force"
+        | "world_contacts" => dispatch_authoring(session, name, args),
         "world_snapshot"
         | "world_restore"
         | "world_snapshot_list"
@@ -95,6 +110,10 @@ fn dispatch(session: &mut GameSession, name: &str, args: &Json) -> Result<Json, 
         | "material_list"
         | "joint_remove" => dispatch_editing(session, name, args),
         "world_query_aabb" | "world_raycast" => crate::query::dispatch(session.world(), name, args),
+        "scene_batch" => crate::batch::tool_scene_batch(session, args),
+        "world_export" | "world_import" | "world_diff" => {
+            crate::export::dispatch(session, name, args)
+        }
         _ => dispatch_body(session, name, args),
     }
 }
@@ -119,11 +138,16 @@ fn dispatch_editing(session: &mut GameSession, name: &str, args: &Json) -> Resul
 fn dispatch_authoring(session: &mut GameSession, name: &str, args: &Json) -> Result<Json, String> {
     match name {
         "material_add" => crate::authoring::tool_material_add(session.world_mut(), args),
+        "material_update" => crate::authoring::tool_material_update(session.world_mut(), args),
         "body_set_material" => crate::authoring::tool_body_set_material(session.world_mut(), args),
         "body_set_pose" => crate::authoring::tool_body_set_pose(session.world_mut(), args),
         "joint_add" => crate::authoring::tool_joint_add(session.world_mut(), args),
         "joint_list" => Ok(crate::authoring::tool_joint_list(session.world())),
         "joint_set_motor" => crate::authoring::tool_joint_set_motor(session.world_mut(), args),
+        "joint_set_limits" => crate::authoring::tool_joint_set_limits(session.world_mut(), args),
+        "joint_set_break_force" => {
+            crate::authoring::tool_joint_set_break_force(session.world_mut(), args)
+        }
         _ => crate::authoring::tool_contacts(session.world(), args),
     }
 }
@@ -316,6 +340,15 @@ pub(crate) fn engine_info() -> Json {
                 Json::text("vxl://world/state"),
                 Json::text("vxl://engine/info"),
             ]),
+        ),
+        (
+            "resource_templates",
+            Json::array(
+                crate::protocol::resource_templates()
+                    .iter()
+                    .filter_map(|t| t.get("uriTemplate").and_then(Json::as_str).map(Json::text))
+                    .collect(),
+            ),
         ),
     ])
 }

@@ -6,6 +6,9 @@
 
 #![forbid(unsafe_code)]
 pub mod authoring;
+pub mod batch;
+pub mod diff;
+pub mod export;
 pub mod game;
 pub mod guide;
 pub mod json;

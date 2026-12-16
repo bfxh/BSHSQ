@@ -410,7 +410,7 @@ fn parse_round(value: &Json) -> Result<(f32, f32), String> {
     ))
 }
 
-fn parse_shape(value: &Json) -> Result<Shape, String> {
+pub(crate) fn parse_shape(value: &Json) -> Result<Shape, String> {
     let ty = value
         .get("type")
         .and_then(Json::as_str)

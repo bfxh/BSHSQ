@@ -81,30 +81,7 @@ fn assert_jsonrpc_error(resp: &Json, code: i64) {
     );
 }
 
-#[test]
-fn protocol_initialize_list_resources_and_errors() {
-    let mut server = McpServer::new(GameSession::new());
-    let init = rpc(
-        &mut server,
-        "initialize",
-        "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}",
-    );
-    let result = init.get("result").must("initialize result");
-    assert_eq!(
-        result.get("protocolVersion").and_then(Json::as_str),
-        Some("2025-03-26")
-    );
-    assert_eq!(
-        result
-            .get("serverInfo")
-            .and_then(|s| s.get("name"))
-            .and_then(Json::as_str),
-        Some("vxl-phys-mcp")
-    );
-    let notif = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}";
-    assert!(server.handle_message(notif).is_none());
-
-    let tools = rpc(&mut server, "tools/list", "{}");
+fn assert_tool_catalog(tools: &Json) {
     let names = tool_names(tools.get("result").must("tools/list result"));
     for expected in [
         "engine_info",
@@ -135,13 +112,56 @@ fn protocol_initialize_list_resources_and_errors() {
         "joint_remove",
         "world_query_aabb",
         "world_raycast",
+        "scene_batch",
+        "world_export",
+        "world_import",
+        "world_diff",
+        "material_update",
+        "joint_set_limits",
+        "joint_set_break_force",
     ] {
         assert!(
             names.iter().any(|n| n == expected),
             "missing tool {expected}"
         );
     }
-    assert_eq!(names.len(), 28);
+    assert_eq!(names.len(), 35);
+    let tools_array = tools
+        .get("result")
+        .and_then(|r| r.get("tools"))
+        .and_then(Json::as_array)
+        .must("tools array");
+    for tool in tools_array {
+        let output = tool.get("outputSchema").must("outputSchema");
+        assert_eq!(output.get("type").and_then(Json::as_str), Some("object"));
+    }
+}
+
+#[test]
+fn protocol_initialize_list_resources_and_errors() {
+    let mut server = McpServer::new(GameSession::new());
+    let init = rpc(
+        &mut server,
+        "initialize",
+        "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}",
+    );
+    let result = init.get("result").must("initialize result");
+    assert_eq!(
+        result.get("protocolVersion").and_then(Json::as_str),
+        Some("2025-03-26")
+    );
+    assert_eq!(
+        result
+            .get("serverInfo")
+            .and_then(|s| s.get("name"))
+            .and_then(Json::as_str),
+        Some("vxl-phys-mcp")
+    );
+    let notif = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}";
+    assert!(server.handle_message(notif).is_none());
+
+    let tools = rpc(&mut server, "tools/list", "{}");
+    assert_tool_catalog(&tools);
 
     let resources = rpc(&mut server, "resources/list", "{}");
     let list = resources
