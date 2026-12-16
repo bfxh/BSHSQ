@@ -437,9 +437,12 @@ impl DynamicBvh {
         if self.root == NULL {
             return;
         }
-        let mut stack: Vec<u32> = Vec::with_capacity(64);
-        stack.push(self.root);
-        while let Some(i) = stack.pop() {
+        let mut stack = [0u32; 256];
+        let mut sp = 1usize;
+        stack[0] = self.root;
+        while sp > 0 {
+            sp -= 1;
+            let i = stack[sp];
             let node = &self.nodes[i as usize];
             if !overlaps(&node.aabb, aabb) {
                 continue;
@@ -447,9 +450,11 @@ impl DynamicBvh {
             if node.is_leaf() {
                 out.push(node.body);
             } else {
-                // 先右后左入栈 → 出栈先左后右（确定性遍历序）。
-                stack.push(node.right);
-                stack.push(node.left);
+                // 先右后左入栈 → 出栈先左后右（确定性遍历序）。固定栈免每查询一次
+                // 堆分配；256 深远超重建阈值 3·log2(n)+16（10 万体仅 ~66）。
+                stack[sp] = node.right;
+                stack[sp + 1] = node.left;
+                sp += 2;
             }
         }
         out.sort_unstable();

@@ -231,7 +231,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-broad/src/bvh/bvh_impl.rs": {
-   "file_lines": 487,
+   "file_lines": 492,
    "max_fn_lines": 70,
    "max_type_members": 22
   },
@@ -256,9 +256,9 @@
    "max_type_members": 31
   },
   "crates/vxl-phys-broad/src/bvh_phase.rs": {
-   "file_lines": 741,
-   "max_fn_lines": 96,
-   "max_type_members": 20
+   "file_lines": 771,
+   "max_fn_lines": 99,
+   "max_type_members": 22
   },
   "crates/vxl-phys-broad/src/grid_phase.rs": {
    "file_lines": 201,
@@ -1916,8 +1916,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/constraint.rs": {
-   "file_lines": 356,
-   "max_fn_lines": 105,
+   "file_lines": 355,
+   "max_fn_lines": 104,
    "max_type_members": 6
   },
   "crates/vxl-phys-solver/src/constraint/friction.rs": {
@@ -1936,7 +1936,7 @@
    "max_type_members": 1
   },
   "crates/vxl-phys-solver/src/island.rs": {
-   "file_lines": 444,
+   "file_lines": 443,
    "max_fn_lines": 84,
    "max_type_members": 0
   },
@@ -1996,7 +1996,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/solver_impl.rs": {
-   "file_lines": 824,
+   "file_lines": 817,
    "max_fn_lines": 96,
    "max_type_members": 16
   },
@@ -2016,7 +2016,7 @@
    "max_type_members": 1
   },
   "crates/vxl-phys-solver/src/types.rs": {
-   "file_lines": 253,
+   "file_lines": 252,
    "max_fn_lines": 29,
    "max_type_members": 30
   },
@@ -2026,8 +2026,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/warm_data.rs": {
-   "file_lines": 216,
-   "max_fn_lines": 43,
+   "file_lines": 214,
+   "max_fn_lines": 41,
    "max_type_members": 4
   },
   "crates/vxl-phys-solver/src/warm_match.rs": {
@@ -3526,8 +3526,8 @@
    "methods": 31
   },
   "crates/vxl-phys-broad::BvhBroadPhase": {
-   "fields": 20,
-   "methods": 16
+   "fields": 22,
+   "methods": 17
   },
   "crates/vxl-phys-broad::BvhNode": {
    "fields": 0,

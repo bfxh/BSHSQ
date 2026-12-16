@@ -39,6 +39,10 @@ pub struct BvhBroadPhase {
     /// 每体缓存有效性 = `cache_stamp[i] == cache_epoch`。
     pub(crate) cache_epoch: u32,
     pub(crate) cache_stamp: Vec<u32>,
+    /// 上一次“非空活跃查询”的序号：只有「上一拍没在活跃表里」的体才视为刚醒，
+    /// 单独失效它的候选缓存（替代睡眠版本变化的全局代际失效）。
+    pub(crate) active_seq: u32,
+    pub(crate) active_mark: Vec<u32>,
     pub(crate) cand_off: Vec<u32>,
     pub(crate) cand_len: Vec<u32>,
     pub(crate) cand_arena: Vec<u32>,
@@ -86,6 +90,8 @@ impl BvhBroadPhase {
             cache_fat: Vec::new(),
             cache_epoch: 1,
             cache_stamp: Vec::new(),
+            active_seq: 0,
+            active_mark: Vec::new(),
             cand_off: Vec::new(),
             cand_len: Vec::new(),
             cand_arena: Vec::new(),
@@ -144,11 +150,7 @@ impl BvhBroadPhase {
             Some(v) if v == versions.sleep => false,
             old => {
                 self.sleep_version = Some(versions.sleep);
-                if old.is_some() {
-                    // 代际失效 O(1)：不整表写 10 万条 cache_fat（实测翻转帧 ~0.5ms）。
-                    self.bump_cache_epoch();
-                }
-                true
+                old.is_some()
             }
         }
     }
@@ -639,6 +641,31 @@ impl BroadPhase for BvhBroadPhase {
 }
 
 impl BvhBroadPhase {
+    /// 只失效「这一次刚进入活跃表」的体：上一非空活跃调用里已经在场的体保留候选缓存。
+    fn invalidate_newly_active(&mut self, n: usize, dyns: &[u32]) {
+        let next = self.active_seq.wrapping_add(1);
+        if next == 0 {
+            self.bump_cache_epoch();
+            self.active_seq = 1;
+            self.active_mark.fill(0);
+        } else {
+            self.active_seq = next;
+        }
+        self.active_mark.resize(n, 0);
+        self.cache_fat.resize(n, Aabb::EMPTY);
+        let (seq, prev) = (self.active_seq, self.active_seq.wrapping_sub(1));
+        for &ii in dyns {
+            let iu = ii as usize;
+            if iu >= n {
+                continue;
+            }
+            if self.active_mark[iu] != prev {
+                self.cache_fat[iu] = Aabb::EMPTY;
+            }
+            self.active_mark[iu] = seq;
+        }
+    }
+
     /// 宽相核心：调用方通过 [`BroadPhaseQuery`] 给出精确活跃体有序索引、外部直接
     /// 改过位姿的体号（可含睡眠/静态体）与世界单调版本；增量阶段只碰这些体。
     fn compute_pairs_with_query(&mut self, query: BroadPhaseQuery<'_>) -> &[(u32, u32)] {
@@ -667,6 +694,9 @@ impl BvhBroadPhase {
         let threads = jobs.threads();
         // 0.5) 睡眠集合版本变化 ⇒ 翻转帧全缓存失效。
         let flip_frame = self.sync_sleep_version(query.versions);
+        if !dyns.is_empty() {
+            self.invalidate_newly_active(n, dyns);
+        }
         // 全量 AABB 分支与「是否重建树」**解耦**（T2）：AABB 本就增量维护——
         // 仅首次（叶子未建）/ 体数变化（新体）需要全量重算（否则静态体 /
         // 睡眠体会带着零 AABB 进树）；纯「树链化超限」的重建 tick 复用现有
