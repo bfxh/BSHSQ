@@ -133,13 +133,15 @@ fn protocol_initialize_list_resources_and_errors() {
         "body_remove",
         "material_list",
         "joint_remove",
+        "world_query_aabb",
+        "world_raycast",
     ] {
         assert!(
             names.iter().any(|n| n == expected),
             "missing tool {expected}"
         );
     }
-    assert_eq!(names.len(), 26);
+    assert_eq!(names.len(), 28);
 
     let resources = rpc(&mut server, "resources/list", "{}");
     let list = resources

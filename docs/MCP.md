@@ -32,7 +32,7 @@ cargo build -p vxl-phys-mcp --release
 | `initialize` | 返回 `protocolVersion`、`capabilities`（`tools` + `resources`）、`serverInfo={name:"vxl-phys-mcp",version}`、`instructions` |
 | `notifications/initialized` | 通知，无响应（HTTP 返回 202；stdio/TCP/WS 不回包） |
 | `ping` | 空对象结果 |
-| `tools/list` | 26 个工具及 JSON Schema（`inputSchema`） |
+| `tools/list` | 28 个工具及 JSON Schema（`inputSchema`） |
 | `tools/call` | 分发工具；执行错误走 `result.isError=true`，未知工具/非法 params 走 JSON-RPC 错误 `-32602` |
 | `resources/list` | `vxl://guide`、`vxl://world/state`、`vxl://engine/info` |
 | `resources/read` | 读取上述资源 |
@@ -74,6 +74,8 @@ cargo build -p vxl-phys-mcp --release
 | `body_remove` | `id` | 重建真实世界删除指定体，保留其余体精确状态/材质/关节；附着关节一并丢弃，返回 `body_id_map` / `joint_id_map` / `dropped_joints` |
 | `material_list` | — | 列出当前世界全部材质（含槽 0 默认材质）与摩擦模型/恢复系数 |
 | `joint_remove` | `id` | 永久移除关节（标记断裂并唤醒两端，索引保留，后续求解跳过） |
+| `world_query_aabb` | `min`、`max`、`body_ids?[]` | 只读查询与查询 AABB 重叠的体：返回 id 与精确世界 AABB（box/sphere/cylinder/capsule/cone；不支持形状计入 `skipped_unsupported` 并令 `complete=false`） |
+| `world_raycast` | `origin`、`direction`、`max_distance?`、`body_ids?[]` | 只读射线检测：返回最近精确命中体、距离、世界命中点/法线、`inside`；非支持形状显式报告不静默近似 |
 
 体规格形状：`box.half=[hx,hy,hz]`；`sphere.radius`；`cylinder`/`capsule`/`cone` 用 `radius` + `half_height`（沿 Y）。
 
@@ -162,3 +164,6 @@ HTTP 会话/CORS/DELETE/状态码、WebSocket 握手/文本帧/ping-pong/close�
 场景闭环契约 `crates/vxl-phys-mcp/tests/mcp_scene_edit.rs` 覆盖：材质列表、关节移除与快照保留断裂状态、
 快照/恢复（含重置世界后再恢复、变体修改后哈希逐位一致、恢复后重复步进哈希一致）、
 删体重建与 id 映射/附着关节丢弃/失败原子性。
+空间查询契约 `crates/vxl-phys-mcp/tests/mcp_query.rs` 覆盖：最近射线命中、内部起点、最大距离/体过滤、
+球/盒/圆柱/胶囊/圆锥与旋转体精确求交、AABB 重叠与精确包围盒、非法输入拒绝、只读操作不改变状态哈希、
+不支持形状显式计入 `skipped_unsupported`。

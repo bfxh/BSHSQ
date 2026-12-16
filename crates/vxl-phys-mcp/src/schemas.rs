@@ -1,8 +1,7 @@
 //! MCP `tools/list` 的工具清单与 JSON Schema（供 AI 客户端做参数校验与提示）。
-
 use crate::json::Json;
 
-fn obj(props: Vec<(&str, Json)>, required: &[&str]) -> Json {
+pub(crate) fn obj(props: Vec<(&str, Json)>, required: &[&str]) -> Json {
     Json::object(vec![
         ("type", Json::text("object")),
         ("properties", Json::object(props)),
@@ -14,7 +13,7 @@ fn obj(props: Vec<(&str, Json)>, required: &[&str]) -> Json {
     ])
 }
 
-fn arr3(desc: &str) -> Json {
+pub(crate) fn arr3(desc: &str) -> Json {
     Json::object(vec![
         ("type", Json::text("array")),
         ("description", Json::text(desc)),
@@ -104,7 +103,7 @@ fn body_schema() -> Json {
     ])
 }
 
-fn number_prop(desc: &str) -> Json {
+pub(crate) fn number_prop(desc: &str) -> Json {
     Json::object(vec![
         ("type", Json::text("number")),
         ("description", Json::text(desc)),
@@ -119,7 +118,7 @@ fn int_prop(desc: &str) -> Json {
     ])
 }
 
-fn tool_obj(name: &str, desc: &str, schema: Json) -> Json {
+pub(crate) fn tool_obj(name: &str, desc: &str, schema: Json) -> Json {
     Json::object(vec![
         ("name", Json::text(name)),
         ("description", Json::text(desc)),
@@ -413,5 +412,6 @@ pub fn list_tools() -> Vec<Json> {
     tools.extend(tools_materials());
     tools.extend(tools_joints_contacts());
     tools.extend(tools_scene_edit());
+    tools.extend(crate::query::tools_query());
     tools
 }

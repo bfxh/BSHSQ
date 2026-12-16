@@ -70,9 +70,10 @@ fn is_known_tool(name: &str) -> bool {
             | "body_remove"
             | "material_list"
             | "joint_remove"
+            | "world_query_aabb"
+            | "world_raycast"
     )
 }
-
 fn dispatch(session: &mut GameSession, name: &str, args: &Json) -> Result<Json, String> {
     match name {
         "engine_info" => Ok(engine_info()),
@@ -93,6 +94,7 @@ fn dispatch(session: &mut GameSession, name: &str, args: &Json) -> Result<Json, 
         | "body_remove"
         | "material_list"
         | "joint_remove" => dispatch_editing(session, name, args),
+        "world_query_aabb" | "world_raycast" => crate::query::dispatch(session.world(), name, args),
         _ => dispatch_body(session, name, args),
     }
 }

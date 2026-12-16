@@ -5,12 +5,12 @@
 //! - 传输：`transport::{stdio, tcp, http, ws}`，全部共用同一套协议与工具实现。
 
 #![forbid(unsafe_code)]
-
 pub mod authoring;
 pub mod game;
 pub mod guide;
 pub mod json;
 pub mod protocol;
+pub mod query;
 pub mod schemas;
 pub mod snapshot;
 pub mod tools;
