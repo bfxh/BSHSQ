@@ -343,20 +343,14 @@ impl Runtime {
         self.world.step();
         self.clock.advance();
         // 早退帧（`World::is_idle`）零状态变化 ⇒ 上一份快照仍然有效，别白标脏。
-        if !self.world.is_idle() {
-            // 累计本拍结束时仍清醒的体，以及本拍被 NaN 隔离修过（可能是睡眠体）的体；
-            // 两次 snapshot 调用之间若体完成「醒→动→再睡」，这张表保证下次增量不漏刷。
+        // 其余帧消费 World 的统一精确变更集：覆盖「同一步内醒→动→再睡」的外部热写
+        // 与 NaN 修复体，不再靠活跃/修复两份列表拼补。
+        if !self.world.is_idle() && !self.world.arenas.changed_ids().is_empty() {
             let world_len = self.world.bodies.len();
             if self.snapshot_touched.len() < world_len {
                 self.snapshot_touched.resize(world_len, false);
             }
-            let ids = self
-                .world
-                .arenas
-                .active_ids()
-                .iter()
-                .chain(self.world.arenas.repaired_ids());
-            for &id in ids {
+            for &id in self.world.arenas.changed_ids() {
                 if let Some(slot) = self.snapshot_touched.get_mut(id as usize) {
                     *slot = true;
                 }

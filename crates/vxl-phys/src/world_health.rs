@@ -45,6 +45,7 @@ impl World {
     /// 增量分支会漏掉它们 ⇒ 必须整份重算。正常运行时别调用（代价一次全量重建）。
     pub fn invalidate_broadphase(&mut self) {
         self.broad.invalidate();
+        self.arenas.versions.topology = self.arenas.versions.topology.wrapping_add(1);
     }
 
     /// **清空求解器的 warm-start 接触历史**（回滚 / 读档 / 剧情检查点专用）。

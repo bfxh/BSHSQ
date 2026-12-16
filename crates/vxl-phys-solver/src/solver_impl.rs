@@ -103,9 +103,24 @@ impl ImpulseSolver {
         jobs: &dyn JobSystem,
         active: &[u32],
     ) {
-        debug_assert!(active.windows(2).all(|w| w[0] < w[1]));
+        // 公开入口的释放档防御：契约仍要求升序去重的清醒动态/运动学索引，但外部
+        // 调用方传乱序/重复/过期索引时不能静默错解。快路径 O(k) 校验，不满足才
+        // 归一化（排序去重 + 过滤非清醒/静态/越界）。
+        let n = bodies.len();
+        let valid = |ii: &u32| {
+            let i = *ii as usize;
+            i < n && bodies.is_dynamic_or_kinematic(i) && bodies.awake[i]
+        };
+        let fast = active.windows(2).all(|w| w[0] < w[1]) && active.iter().all(valid);
         self.island_awake.clear();
-        self.island_awake.extend_from_slice(active);
+        if fast {
+            self.island_awake.extend_from_slice(active);
+        } else {
+            self.island_awake
+                .extend(active.iter().copied().filter(valid));
+            self.island_awake.sort_unstable();
+            self.island_awake.dedup();
+        }
         self.active_hint_on = true;
         self.solve_phase(bodies, manifolds, config, dt, jobs, false);
     }

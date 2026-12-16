@@ -26,6 +26,25 @@ pub trait BroadPhase {
         self.compute_pairs(bodies, hf_bounds, provider_bounds, jobs)
     }
 
+    /// 同 [`Self::compute_pairs_active`]，并告知本拍被**外部直接改过位姿**的体号
+    /// （升序去重，可含睡眠/静态体）。默认实现遇非空变更退回全量 `compute_pairs`，
+    /// 保证任何自定义宽相都不会漏掉被搬动的睡眠/静态障碍物；增量实现可只更新这些叶。
+    fn compute_pairs_active_changed(
+        &mut self,
+        bodies: &BodySet,
+        hf_bounds: &[Aabb],
+        provider_bounds: &[Aabb],
+        active: &[u32],
+        changed: &[u32],
+        jobs: &dyn JobSystem,
+    ) -> &[(u32, u32)] {
+        if changed.is_empty() {
+            self.compute_pairs_active(bodies, hf_bounds, provider_bounds, active, jobs)
+        } else {
+            self.compute_pairs(bodies, hf_bounds, provider_bounds, jobs)
+        }
+    }
+
     /// 步长告知（速度自适应边距用；每子步调用一次，dt ≤ 0 表示未知）。
     /// 默认空实现（不需要该信息的宽相可直接忽略）。
     fn set_step(&mut self, _dt: f32) {}

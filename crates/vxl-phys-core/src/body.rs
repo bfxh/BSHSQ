@@ -102,6 +102,28 @@ impl BodySet {
         p | v
     }
 
+    /// 取走本批外部写过的精确体号：`pose` 含位置/旋转写，`vel` 含线/角速度写。
+    /// 返回是否有任意外部写；同时清零内部标记（不改变追踪开关）。
+    pub fn drain_hot_changes(&mut self, pose: &mut Vec<u32>, vel: &mut Vec<u32>) -> bool {
+        let p = self.position.drain_touched(pose);
+        let v = self.linvel.drain_touched(vel);
+        p | v
+    }
+
+    /// 开关外部写追踪：`World::step` 内部积分阶段关闭，收尾再打开。
+    #[inline]
+    pub fn set_hot_tracking(&mut self, on: bool) {
+        self.position.set_tracking(on);
+        self.linvel.set_tracking(on);
+    }
+
+    /// 清掉内部积分留下的全局写标记（不改变追踪开关）。
+    #[inline]
+    pub fn clear_hot_touched(&mut self) {
+        self.position.clear_touched();
+        self.linvel.clear_touched();
+    }
+
     /// 注册材质，返回材质 id。
     pub fn add_material(
         &mut self,

@@ -256,8 +256,8 @@
    "max_type_members": 31
   },
   "crates/vxl-phys-broad/src/bvh_phase.rs": {
-   "file_lines": 639,
-   "max_fn_lines": 90,
+   "file_lines": 747,
+   "max_fn_lines": 98,
    "max_type_members": 20
   },
   "crates/vxl-phys-broad/src/grid_phase.rs": {
@@ -266,8 +266,8 @@
    "max_type_members": 7
   },
   "crates/vxl-phys-broad/src/lib.rs": {
-   "file_lines": 400,
-   "max_fn_lines": 77,
+   "file_lines": 535,
+   "max_fn_lines": 80,
    "max_type_members": 0
   },
   "crates/vxl-phys-broad/src/shape.rs": {
@@ -276,9 +276,9 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-broad/src/trait_phase.rs": {
-   "file_lines": 110,
+   "file_lines": 129,
    "max_fn_lines": 22,
-   "max_type_members": 15
+   "max_type_members": 16
   },
   "crates/vxl-phys-broad/src/wide.rs": {
    "file_lines": 326,
@@ -381,9 +381,9 @@
    "max_type_members": 3
   },
   "crates/vxl-phys-core/src/body.rs": {
-   "file_lines": 289,
+   "file_lines": 311,
    "max_fn_lines": 22,
-   "max_type_members": 25
+   "max_type_members": 28
   },
   "crates/vxl-phys-core/src/config.rs": {
    "file_lines": 385,
@@ -426,9 +426,9 @@
    "max_type_members": 11
   },
   "crates/vxl-phys-core/src/mem.rs": {
-   "file_lines": 502,
+   "file_lines": 647,
    "max_fn_lines": 35,
-   "max_type_members": 9
+   "max_type_members": 12
   },
   "crates/vxl-phys-core/src/narrow_tier.rs": {
    "file_lines": 121,
@@ -1441,7 +1441,7 @@
    "max_type_members": 7
   },
   "crates/vxl-phys-sim-runtime/src/lib.rs": {
-   "file_lines": 668,
+   "file_lines": 662,
    "max_fn_lines": 59,
    "max_type_members": 27
   },
@@ -1499,6 +1499,11 @@
    "file_lines": 229,
    "max_fn_lines": 23,
    "max_type_members": 5
+  },
+  "crates/vxl-phys-sim-runtime/tests/random_differential.rs": {
+   "file_lines": 104,
+   "max_fn_lines": 85,
+   "max_type_members": 0
   },
   "crates/vxl-phys-sim-runtime/tests/replay_determinism.rs": {
    "file_lines": 341,
@@ -1981,7 +1986,7 @@
    "max_type_members": 12
   },
   "crates/vxl-phys-solver/src/lib.rs": {
-   "file_lines": 244,
+   "file_lines": 301,
    "max_fn_lines": 76,
    "max_type_members": 0
   },
@@ -1991,7 +1996,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/solver_impl.rs": {
-   "file_lines": 797,
+   "file_lines": 812,
    "max_fn_lines": 96,
    "max_type_members": 16
   },
@@ -2411,9 +2416,9 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/arenas.rs": {
-   "file_lines": 89,
-   "max_fn_lines": 9,
-   "max_type_members": 7
+   "file_lines": 125,
+   "max_fn_lines": 12,
+   "max_type_members": 8
   },
   "crates/vxl-phys/src/impact.rs": {
    "file_lines": 44,
@@ -2516,7 +2521,7 @@
    "max_type_members": 8
   },
   "crates/vxl-phys/src/world_health.rs": {
-   "file_lines": 103,
+   "file_lines": 104,
    "max_fn_lines": 30,
    "max_type_members": 5
   },
@@ -2541,8 +2546,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_step.rs": {
-   "file_lines": 508,
-   "max_fn_lines": 170,
+   "file_lines": 586,
+   "max_fn_lines": 192,
    "max_type_members": 6
   },
   "crates/vxl-phys/src/world_step/added_mass.rs": {
@@ -2601,8 +2606,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_step/nan_guard.rs": {
-   "file_lines": 142,
-   "max_fn_lines": 26,
+   "file_lines": 157,
+   "max_fn_lines": 25,
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_step/narrow_pass.rs": {
@@ -2768,6 +2773,11 @@
   "crates/vxl-phys/tests/ccd_tunneling.rs": {
    "file_lines": 180,
    "max_fn_lines": 38,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys/tests/changeset_contract.rs": {
+   "file_lines": 72,
+   "max_fn_lines": 66,
    "max_type_members": 0
   },
   "crates/vxl-phys/tests/cloth_on_supported_dynamic_box.rs": {
@@ -3505,7 +3515,7 @@
   },
   "crates/vxl-phys-broad::BroadPhase": {
    "fields": 0,
-   "methods": 15
+   "methods": 16
   },
   "crates/vxl-phys-broad::Bvh8": {
    "fields": 5,
@@ -3513,7 +3523,7 @@
   },
   "crates/vxl-phys-broad::BvhBroadPhase": {
    "fields": 20,
-   "methods": 14
+   "methods": 16
   },
   "crates/vxl-phys-broad::BvhNode": {
    "fields": 0,
@@ -3553,7 +3563,7 @@
   },
   "crates/vxl-phys-core::BodySet": {
    "fields": 12,
-   "methods": 25
+   "methods": 28
   },
   "crates/vxl-phys-core::BridgeState": {
    "fields": 3,
@@ -3570,6 +3580,10 @@
   "crates/vxl-phys-core::ConversionConfig": {
    "fields": 3,
    "methods": 0
+  },
+  "crates/vxl-phys-core::DirtySet": {
+   "fields": 2,
+   "methods": 7
   },
   "crates/vxl-phys-core::FluidStepper": {
    "fields": 0,
@@ -3636,8 +3650,8 @@
    "methods": 0
   },
   "crates/vxl-phys-core::PoseArray": {
-   "fields": 2,
-   "methods": 9
+   "fields": 4,
+   "methods": 12
   },
   "crates/vxl-phys-core::PositionsOnly": {
    "fields": 0,
@@ -3680,8 +3694,8 @@
    "methods": 0
   },
   "crates/vxl-phys-core::VelArray": {
-   "fields": 2,
-   "methods": 8
+   "fields": 4,
+   "methods": 11
   },
   "crates/vxl-phys-destruction::DestructionConfig": {
    "fields": 3,
@@ -4748,8 +4762,8 @@
    "methods": 3
   },
   "crates/vxl-phys::FrameArenas": {
-   "fields": 3,
-   "methods": 3
+   "fields": 8,
+   "methods": 5
   },
   "crates/vxl-phys::Frozen": {
    "fields": 5,
@@ -4898,6 +4912,10 @@
   "crates/vxl-phys::SoftExt": {
    "fields": 0,
    "methods": 6
+  },
+  "crates/vxl-phys::StateVersions": {
+   "fields": 3,
+   "methods": 0
   },
   "crates/vxl-phys::Stats": {
    "fields": 14,

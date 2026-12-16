@@ -25,6 +25,41 @@ impl World {
         // 域（流体 / 软体 / 介质场 / 气动）⇒ 本帧不会改变任何状态（位置、速度、接触、睡眠计时全不变）。
         // 只推进 tick（固定步时钟契约），整段管线跳过。
         self.arenas.repaired.clear();
+        self.arenas.changed.clear();
+        let body_count = self.bodies.len();
+        if body_count != self.arenas.body_count_seen {
+            self.arenas.body_count_seen = body_count;
+            self.arenas.versions.topology = self.arenas.versions.topology.wrapping_add(1);
+        }
+        self.arenas.prev_active.clear();
+        self.arenas
+            .prev_active
+            .extend_from_slice(&self.arenas.active);
+        let mut ext_pose = Vec::new();
+        let mut ext_vel = Vec::new();
+        self.bodies.drain_hot_changes(&mut ext_pose, &mut ext_vel);
+        // 物理内部积分写热组不再逐个打位图；收尾统一重新打开。
+        self.bodies.set_hot_tracking(false);
+        ext_pose.sort_unstable();
+        ext_pose.dedup();
+        ext_pose.retain(|&id| (id as usize) < body_count);
+        for &id in &ext_pose {
+            self.arenas.changed.mark(id as usize);
+        }
+        for &id in &ext_vel {
+            if (id as usize) < body_count {
+                self.arenas.changed.mark(id as usize);
+            }
+        }
+        let external_any = !self.arenas.changed.is_empty();
+        let dense_external = body_count > 0 && self.arenas.changed.len() == body_count;
+        if !ext_pose.is_empty() {
+            // pose_changed 是**待宽相消费**集合：全睡早退帧不跑宽相，不能把外部搬动
+            // 睡眠/静态体的记录清掉；留到下一次真正跑宽相的首子步一起刷新。
+            self.arenas.pose_changed.extend_from_slice(&ext_pose);
+            self.arenas.pose_changed.sort_unstable();
+            self.arenas.pose_changed.dedup();
+        }
         // 实测（Windows 24 线程、10 万体全睡、预沉降后）：段和 1.56 ms → 只剩这次扫描（~0.1 ms）。
         // 恒活跃场景第一个分块即短路，代价可忽略；静态体恒 `awake`，所以判据不能只看 awake。
         // ⚠️ 气动（`aero`）必须排除：**静板受风也会有力**（`tests/aero_face_forces.rs` 抓到的正是这一条），
@@ -40,18 +75,28 @@ impl World {
             && !self.providers.has_pending_conversion(self.tick);
         if idle {
             // 热组被外部改过（含睡眠体）：全睡早退也必须完成 NaN 有限化，不能把脏体留给
-            // “未来某次有醒体的 tick”；guard_one 写热组会重新置位，故收尾再清一次。
-            let touched = self.bodies.take_hot_touched();
-            if touched {
+            // “未来某次有醒体的 tick”。有精确体号时只查被写过的体；整表外部写才走全扫。
+            if dense_external {
                 let mut active = std::mem::take(&mut self.arenas.active);
                 nan_guard::guard_collect(self, &mut active);
                 self.arenas.active = active;
-                self.bodies.take_hot_touched();
+            } else if external_any {
+                let ids = self.arenas.changed.ids().to_vec();
+                nan_guard::guard_ids(self, &ids);
+            }
+            self.arenas.active.clear();
+            self.bodies.clear_hot_touched();
+            self.bodies.set_hot_tracking(true);
+            if external_any {
+                self.arenas.versions.pose = self.arenas.versions.pose.wrapping_add(1);
+            }
+            if self.arenas.prev_active.as_slice() != self.arenas.active.as_slice() {
+                self.arenas.versions.sleep = self.arenas.versions.sleep.wrapping_add(1);
             }
             self.timings = PhaseTimings::default();
             // 外部热写可能已改状态、NaN 修复更会真改状态：只要走过热组收口，就不能再宣称
             // “本帧零状态变化”（否则 runtime 的快照复用会停在修复前/写入前的旧值）。
-            self.idle = !touched;
+            self.idle = !external_any;
             self.tick += 1;
             return;
         }
@@ -64,13 +109,24 @@ impl World {
             reuse = self.substep(dt, k == 0, reuse);
             contact_probe::on_substep(self, k);
         }
+        // 首子步宽相已消费外部位姿变更（睡眠/静态叶刷完），清空待处理集合。
+        self.arenas.pose_changed.clear();
         self.domain_pass();
         // **转换窗口（V2）**：tick 末、各域轮次之后（契约卡的时间戳），下一 tick 宽相之前。
         // 默认关 ⇒ 首行短路（零代际）；开档时本拍提取的影子在**本拍末**才提交切换。
         self.conversion_pass();
-        // 本 tick 所有内部热组写均已结束：清掉写标记，下一 tick 首子步才能走「只查活跃体」
-        // 的快速路径（外部在 tick 间改热组会重新置位并触发全表 NaN 保护）。
-        self.bodies.take_hot_touched();
+        for &ii in &self.arenas.active {
+            self.arenas.changed.mark(ii as usize);
+        }
+        // 本 tick 所有内部热组写均已结束：清掉内部写标记并恢复外部追踪。
+        self.bodies.clear_hot_touched();
+        self.bodies.set_hot_tracking(true);
+        if !self.arenas.changed.is_empty() {
+            self.arenas.versions.pose = self.arenas.versions.pose.wrapping_add(1);
+        }
+        if self.arenas.prev_active.as_slice() != self.arenas.active.as_slice() {
+            self.arenas.versions.sleep = self.arenas.versions.sleep.wrapping_add(1);
+        }
         self.tick += 1;
     }
 
@@ -302,14 +358,20 @@ impl World {
         let mut active = std::mem::take(&mut self.arenas.active);
         if first {
             // 0) 运行期 NaN 隔离（审计 F-08 第 3 点）：每 tick 首子步检查一次。
-            //    - 热组被外部写标记过（直接改 `bodies.position/linvel` 或引擎 API）：全表扫，
-            //      连同睡眠体一起有限化（保持旧语义）；同趟收集起始活跃索引（升序）。
+            //    - 热组被外部写标记过：只查精确写过的体号（含睡眠/静态体），不再全表扫；
+            //      整表体都被外部写过（初次建世界）才走合并全扫。
             //    - 未被写标记：睡眠体不会变脏；只需扫清醒标志并检查活跃体。
-            //    上一步内部写会在 `step` 末尾清标记，所以稳态每 tick 不读 6.4MB 全表。
-            if self.bodies.take_hot_touched() {
+            if !self.bodies.is_empty() && self.arenas.changed.len() == self.bodies.len() {
                 nan_guard::guard_collect(self, &mut active);
             } else {
+                if !self.arenas.changed.is_empty() {
+                    let ids = self.arenas.changed.ids().to_vec();
+                    nan_guard::guard_ids(self, &ids);
+                }
                 nan_guard::collect_active(self, &mut active);
+            }
+            for &ii in &active {
+                self.arenas.changed.mark(ii as usize);
             }
         } else {
             // 非首子步：睡眠/静态体不会在子步之间变脏；只查活跃体并剔除被冻结的。
@@ -357,11 +419,17 @@ impl World {
             // 与 `.to_vec()` 逐项相同（同一份 `compute_pairs` 输出）。
             let mut pairs = std::mem::take(&mut self.pairs);
             pairs.clear();
-            pairs.extend_from_slice(self.broad.compute_pairs_active(
+            let pose_changed: &[u32] = if first {
+                &self.arenas.pose_changed
+            } else {
+                &[]
+            };
+            pairs.extend_from_slice(self.broad.compute_pairs_active_changed(
                 &self.bodies,
                 &self.hf_bounds,
                 &self.provider_bounds,
                 &active,
+                pose_changed,
                 self.jobs.as_ref(),
             ));
             self.timings.broadphase_us += vxl_phys_core::probe::us(t0);
@@ -398,6 +466,9 @@ impl World {
                     active.push(i as u32);
                 }
             }
+            for &ii in &active {
+                self.arenas.changed.mark(ii as usize);
+            }
         }
         self.solver.solve_active(
             &mut self.bodies,
@@ -424,6 +495,7 @@ impl World {
             let mut added = false;
             for &ii in self.solver.woken() {
                 let i = ii as usize;
+                self.arenas.changed.mark(i);
                 if self.bodies.is_dynamic_or_kinematic(i) && self.bodies.awake[i] {
                     active.push(ii);
                     added = true;
@@ -440,6 +512,9 @@ impl World {
                 if self.bodies.is_dynamic_or_kinematic(i) && self.bodies.awake[i] {
                     active.push(i as u32);
                 }
+            }
+            for &ii in self.solver.woken() {
+                self.arenas.changed.mark(ii as usize);
             }
             self.solver.clear_woken();
         }
@@ -459,6 +534,9 @@ impl World {
         self.joints.project_after_ccd(&mut self.bodies, &flagged);
         self.timings.ccd_us += vxl_phys_core::probe::us(t0);
         if !spin_woken.is_empty() {
+            for &ii in &spin_woken {
+                self.arenas.changed.mark(ii as usize);
+            }
             // spin 的推出在子步末唤醒了睡眠体：旧实现在下一子步开头全表重扫会包含它，
             // 增量活跃列表在子步收尾并入（排序保持升序契约），供下一子步消费。
             active.extend_from_slice(&spin_woken);

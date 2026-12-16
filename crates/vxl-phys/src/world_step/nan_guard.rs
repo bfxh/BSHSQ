@@ -90,11 +90,20 @@ pub(crate) fn guard_collect(world: &mut World, active: &mut Vec<u32>) {
     world.arenas.repaired.clear();
     for &i in &bad {
         guard_one(world, i as usize);
-        world.arenas.repaired.push(i);
     }
     // 被冻结的脏体原来可能已在 active 里（本趟先收集再修）：active 只保留清醒者。
     if !bad.is_empty() {
         active.retain(|&ii| world.bodies.awake[ii as usize]);
+    }
+}
+
+/// 只检查本拍外部写过的精确体号（含睡眠/静态体），不再全表扫。
+pub(crate) fn guard_ids(world: &mut World, ids: &[u32]) {
+    let n = world.bodies.len() as u32;
+    for &ii in ids {
+        if ii < n {
+            guard_one(world, ii as usize);
+        }
     }
 }
 
@@ -133,9 +142,15 @@ fn guard_one(world: &mut World, i: usize) {
     }
     let p = world.bodies.position[i];
     let q = world.bodies.rot(i);
+    let was_awake = world.bodies.awake[i];
     world.bodies.position[i] = finitize(p);
     world.bodies.set_rot(i, finitize_quat(q));
     world.bodies.linvel[i] = Vec3::ZERO;
     world.bodies.set_angvel_raw(i, Vec3::ZERO);
     world.bodies.awake[i] = false;
+    world.arenas.changed.mark(i);
+    world.arenas.repaired.push(i as u32);
+    if was_awake {
+        world.arenas.versions.sleep = world.arenas.versions.sleep.wrapping_add(1);
+    }
 }

@@ -240,4 +240,61 @@ mod tests {
         assert_eq!(solver.warm_index.len(), 2);
         assert_eq!(solver.warm_slots.len(), 2);
     }
+
+    #[test]
+    pub(crate) fn solve_active_normalizes_unsorted_duplicate_and_stale_ids() {
+        let cfg = PhysConfig::default();
+        let dt = cfg.dt;
+        let make = || {
+            let mut b = BodySet::new();
+            let d = b.push_dynamic(
+                Shape::Box {
+                    half: Vec3::splat(0.5),
+                },
+                Vec3::new(0.0, 0.99, 0.0),
+                Quat::IDENTITY,
+                1.0,
+            );
+            let g = b.push_static(
+                Shape::Box {
+                    half: Vec3::new(10.0, 0.5, 10.0),
+                },
+                Vec3::ZERO,
+                Quat::IDENTITY,
+            );
+            b.linvel[d as usize] = Vec3::new(0.25, -0.5, 0.0);
+            (b, d, g)
+        };
+        let (mut clean, d, g) = make();
+        let (mut messy, _, _) = make();
+        let mk = |a: u32, b: u32| Manifold {
+            a,
+            b,
+            normal: Vec3::new(0.0, -1.0, 0.0),
+            points: [ContactPoint {
+                point: Vec3::new(0.0, 0.49, 0.0),
+                depth: 0.02,
+                feature: 0,
+            }]
+            .into(),
+        };
+        let m_clean = mk(d, g);
+        let m_messy = mk(d, g);
+        let mut s1 = ImpulseSolver::new(cfg.contact_skin);
+        let mut s2 = ImpulseSolver::new(cfg.contact_skin);
+        s1.solve_active(&mut clean, &[m_clean], &cfg, dt, &SerialJobSystem, &[d]);
+        // 乱序 + 重复 + 静态/越界项：释放档也不能静默错解或 panic。
+        s2.solve_active(
+            &mut messy,
+            &[m_messy],
+            &cfg,
+            dt,
+            &SerialJobSystem,
+            &[g, d, d, 999, d],
+        );
+        let i = d as usize;
+        assert_eq!(clean.linvel[i], messy.linvel[i]);
+        assert_eq!(clean.angvel(i), messy.angvel(i));
+        assert_eq!(clean.awake[i], messy.awake[i]);
+    }
 }

@@ -396,4 +396,139 @@ mod tests {
         let p2 = bp.compute_pairs(&b, &[], &[], &SerialJobSystem).to_vec();
         assert_eq!(p1, p2);
     }
+
+    /// 外部直接搬动睡眠体/静态体：它们自己不查询，但清醒体的旧候选缓存必须
+    /// 失效且树内代理必须移动，否则新重叠永远不会产出碰撞对。
+    #[test]
+    pub(crate) fn external_pose_change_moves_sleeping_and_static_proxies() {
+        let mut b = world();
+        let d = b.push_dynamic(
+            Shape::Box {
+                half: Vec3::splat(0.5),
+            },
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            1.0,
+        );
+        let s = b.push_static(
+            Shape::Box {
+                half: Vec3::splat(0.5),
+            },
+            Vec3::new(10.0, 0.0, 0.0),
+            Quat::IDENTITY,
+        );
+        let sl = b.push_dynamic(
+            Shape::Box {
+                half: Vec3::splat(0.5),
+            },
+            Vec3::new(20.0, 0.0, 0.0),
+            Quat::IDENTITY,
+            1.0,
+        );
+        b.awake[sl as usize] = false;
+        let active = [d];
+        let mut bp = BvhBroadPhase::new(0.01);
+        assert!(bp
+            .compute_pairs_active(&b, &[], &[], &active, &SerialJobSystem)
+            .is_empty());
+        // 静态体与睡眠体都被直接搬进清醒体的范围（绕过 awake/活跃列表）。
+        b.position[s as usize] = Vec3::new(0.5, 0.0, 0.0);
+        b.position[sl as usize] = Vec3::new(-0.5, 0.0, 0.0);
+        let changed = [s, sl];
+        let got = bp
+            .compute_pairs_active_changed(&b, &[], &[], &active, &changed, &SerialJobSystem)
+            .to_vec();
+        let mut want = vec![(d.min(s), d.max(s)), (d.min(sl), d.max(sl))];
+        want.sort_unstable();
+        assert_eq!(got, want);
+        // 无新外部位姿变更也应继续命中这批已移动的代理。
+        let again = bp
+            .compute_pairs_active_changed(&b, &[], &[], &active, &[], &SerialJobSystem)
+            .to_vec();
+        assert_eq!(again, want);
+    }
+
+    /// 固定种子随机差分：随机移动活跃体、切换动态体睡眠、直接搬动睡眠/静态体，
+    /// 增量路径的配对与存储 AABB 必须逐帧等同「从零全量重建」的宽相。
+    #[test]
+    pub(crate) fn randomized_incremental_changed_matches_full_rebuild() {
+        fn next_u32(state: &mut u32) -> u32 {
+            let mut x = *state;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            *state = x;
+            x
+        }
+        let mut rng = 0x5eed_cafeu32;
+        let mut b = world();
+        for k in 0..8 {
+            b.push_static(
+                Shape::Box {
+                    half: Vec3::new(0.5, 0.25, 0.5),
+                },
+                Vec3::new((k % 4) as f32 * 2.0 - 3.0, -0.25, (k / 4) as f32 * 2.0),
+                Quat::IDENTITY,
+            );
+        }
+        for k in 0..48u32 {
+            let r1 = next_u32(&mut rng) as f32 / u32::MAX as f32;
+            let r2 = next_u32(&mut rng) as f32 / u32::MAX as f32;
+            let r3 = next_u32(&mut rng) as f32 / u32::MAX as f32;
+            let pos = Vec3::new(r1 * 8.0 - 4.0, 0.3 + r2 * 2.0, r3 * 8.0 - 4.0);
+            let shape = Shape::Box {
+                half: Vec3::splat(0.3),
+            };
+            if k % 7 == 0 {
+                b.push_kinematic(shape, pos, Quat::IDENTITY);
+            } else {
+                b.push_dynamic(shape, pos, Quat::IDENTITY, 1.0);
+            }
+        }
+        let mut bp = BvhBroadPhase::new(0.01);
+        for frame in 0..80u32 {
+            let n = b.len();
+            let mut changed: Vec<u32> = Vec::new();
+            // 随机切睡眠（仅动态体）。
+            for i in 0..n {
+                if b.is_dynamic(i) && next_u32(&mut rng).is_multiple_of(11) {
+                    b.awake[i] = !b.awake[i];
+                }
+            }
+            // 随机移动若干体（含睡眠/静态/活跃）并记录位置改写体号。
+            for i in 0..n {
+                if !next_u32(&mut rng).is_multiple_of(5) {
+                    continue;
+                }
+                let dx = (next_u32(&mut rng) % 2001) as f32 / 1000.0 - 1.0;
+                let dz = (next_u32(&mut rng) % 2001) as f32 / 1000.0 - 1.0;
+                let dy = (next_u32(&mut rng) % 401) as f32 / 1000.0 - 0.2;
+                b.position[i].x += dx * 0.3;
+                b.position[i].y = (b.position[i].y + dy * 0.2).max(0.05);
+                b.position[i].z += dz * 0.3;
+                changed.push(i as u32);
+            }
+            changed.sort_unstable();
+            changed.dedup();
+            let active: Vec<u32> = (0..n as u32)
+                .filter(|&i| {
+                    let i = i as usize;
+                    b.is_dynamic_or_kinematic(i) && b.awake[i]
+                })
+                .collect();
+            let got = bp
+                .compute_pairs_active_changed(&b, &[], &[], &active, &changed, &SerialJobSystem)
+                .to_vec();
+            let mut full = BvhBroadPhase::new(0.01);
+            let want = full.compute_pairs(&b, &[], &[], &SerialJobSystem).to_vec();
+            assert_eq!(got, want, "pairs diverged at frame {frame}");
+            for i in 0..n {
+                assert_eq!(
+                    bp.stored_aabb(i),
+                    full.stored_aabb(i),
+                    "AABB stale at frame {frame}, body {i}"
+                );
+            }
+        }
+    }
 }

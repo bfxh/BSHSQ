@@ -3,13 +3,34 @@
 //! `HealthReport` = §3 稳定性报告 + **耦合审计**（`PLAN-COUPLING` C0）。
 use super::*;
 
+/// 世界状态单调版本号：各子系统缓存只需比较版本，不再各自记忆私有代际。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StateVersions {
+    /// 位姿/速度或拓扑导致窄宽相可见状态变化时递增。
+    pub pose: u64,
+    /// 动态/运动学体的睡眠状态集合发生变化时递增。
+    pub sleep: u64,
+    /// 体数/静态结构/显式失效等拓扑变化时递增。
+    pub topology: u64,
+}
+
 #[derive(Debug)]
 pub struct FrameArenas {
     pub hash: PhaseArena,
     /// 活跃体索引 scratch（动态/运动学且清醒，升序）：跨子步复用容量。
     pub(crate) active: Vec<u32>,
-    /// 本 tick 被 NaN 隔离就地修复的体号（含睡眠体）：增量快照据此刷新无法由活跃列表覆盖的行。
+    /// 本 tick 被 NaN 隔离就地修复的体号（含睡眠体）：保留给兼容只读查询。
     pub(crate) repaired: Vec<u32>,
+    /// 本 tick 精确变更集（外部热写 + 活跃体 + 修复体 + 本步新唤醒体），去重。
+    pub(crate) changed: vxl_phys_core::DirtySet,
+    /// 本 tick 外部直接改过位姿的体号（有序去重）：宽相据此刷新睡眠/静态叶。
+    pub(crate) pose_changed: Vec<u32>,
+    /// 单调状态版本号。
+    pub versions: StateVersions,
+    /// 上次观测的体数，用于拓扑版本号递增。
+    pub(crate) body_count_seen: usize,
+    /// 上一 tick 末的活跃体索引（睡眠版本号比较用）。
+    pub(crate) prev_active: Vec<u32>,
 }
 
 impl FrameArenas {
@@ -18,6 +39,11 @@ impl FrameArenas {
             hash: PhaseArena::with_capacity(HASH_SCRATCH_BYTES),
             active: Vec::new(),
             repaired: Vec::new(),
+            changed: vxl_phys_core::DirtySet::new(),
+            pose_changed: Vec::new(),
+            versions: StateVersions::default(),
+            body_count_seen: 0,
+            prev_active: Vec::new(),
         }
     }
 
@@ -29,6 +55,16 @@ impl FrameArenas {
     /// 本 tick 被 NaN 隔离修复过的体号（事务级快照刷新用，只读）。
     pub fn repaired_ids(&self) -> &[u32] {
         &self.repaired
+    }
+
+    /// 本 tick 精确变更体号（外部热写、活跃体、修复体、新唤醒体）。只读。
+    pub fn changed_ids(&self) -> &[u32] {
+        self.changed.ids()
+    }
+
+    /// 当前单调状态版本快照。
+    pub fn versions(&self) -> StateVersions {
+        self.versions
     }
 }
 
