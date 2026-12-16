@@ -13,13 +13,23 @@ pub const GUIDE: &str = "\
 3. `world_step`：推进 1 或多个 tick（每次调用返回摘要与状态哈希）。
 4. `world_state`：读取完整状态；可用 `body_ids` 只取关心的体。
 5. 操控：`body_set_velocity` / `body_set_kinematic_velocity` / `body_set_kinematic_target` /
-   `body_apply_impulse`（世界系、可给作用点产生转动）/ `body_apply_force`（下一 tick 积分器消费）。
+   `body_apply_impulse`（世界系、可给作用点产生转动）/ `body_apply_force`（下一 tick 积分器消费）/
+   `body_set_pose`（传送动态或运动学体并唤醒，速度保持不变）。
+6. 材质：`material_add` 注册库仑/静动 Stribeck/各向异性（含传送带 `belt`）材质，
+   `body_set_material` 绑定到体，或 `body_spawn` 时直接给 `material` id。
+7. 关节：`joint_add` 创建 spherical/revolute/fixed/prismatic/distance 关节，支持局部锚点、轴、
+   `limits:[lower,upper]`、`motor:{target_velocity,max_force}` 与 `break_force`；`joint_list` 查看，
+   `joint_set_motor` 运行时改马达并唤醒两端。
+8. 接触诊断：`world_contacts` 读取上一 tick 的真实流形（法线、接触点、深度、特征 ID），
+   可用 `body_ids` 只过滤关心的体。
 
 ## 单位与坐标
 - 长度：米；时间：秒；质量由 `density`（kg/m³，默认 1000）和形状体积决定。
 - 位置 `[x,y,z]`；旋转 `[x,y,z,w]` 四元数（自动归一化）；重力默认沿 -Y。
 - 形状参数：`box.half=[hx,hy,hz]`；`sphere.radius`；`cylinder/capsule/cone` 用 `radius` + `half_height`（沿 Y）。
 - `box.half`、`radius`、`half_height` 必须有限且 > 0；非法物体会被拒绝，绝不静默改成近似体。
+- 关节锚点/轴均为**体局部**坐标；`distance` 必须给 `rest > 0`；`limits`/`motor` 只用于
+  revolute/prismatic；静态体不可传送（请重建世界）。
 
 ## 确定性
 - 同样输入序列得到同样 `state_hash`（xxh3-128），可用于回归对拍。

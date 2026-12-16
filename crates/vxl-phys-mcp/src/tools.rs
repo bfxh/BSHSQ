@@ -57,6 +57,13 @@ fn is_known_tool(name: &str) -> bool {
             | "body_apply_impulse"
             | "body_apply_force"
             | "world_settle_initial"
+            | "material_add"
+            | "body_set_material"
+            | "body_set_pose"
+            | "joint_add"
+            | "joint_list"
+            | "joint_set_motor"
+            | "world_contacts"
     )
 }
 
@@ -72,7 +79,21 @@ fn dispatch(session: &mut GameSession, name: &str, args: &Json) -> Result<Json, 
             let slept = session.settle_initial();
             Ok(Json::object(vec![("slept", Json::uint(slept as u64))]))
         }
+        "material_add" | "body_set_material" | "body_set_pose" | "joint_add" | "joint_list"
+        | "joint_set_motor" | "world_contacts" => dispatch_authoring(session, name, args),
         _ => dispatch_body(session, name, args),
+    }
+}
+
+fn dispatch_authoring(session: &mut GameSession, name: &str, args: &Json) -> Result<Json, String> {
+    match name {
+        "material_add" => crate::authoring::tool_material_add(session.world_mut(), args),
+        "body_set_material" => crate::authoring::tool_body_set_material(session.world_mut(), args),
+        "body_set_pose" => crate::authoring::tool_body_set_pose(session.world_mut(), args),
+        "joint_add" => crate::authoring::tool_joint_add(session.world_mut(), args),
+        "joint_list" => Ok(crate::authoring::tool_joint_list(session.world())),
+        "joint_set_motor" => crate::authoring::tool_joint_set_motor(session.world_mut(), args),
+        _ => crate::authoring::tool_contacts(session.world(), args),
     }
 }
 

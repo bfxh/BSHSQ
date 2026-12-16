@@ -23,6 +23,7 @@ struct ParsedBody {
     density: f32,
     linvel: Vec3,
     angvel: Vec3,
+    material: Option<u64>,
 }
 
 /// 操控真实 `World` 的会话状态。
@@ -297,6 +298,14 @@ fn add_parsed(world: &mut World, body: ParsedBody) -> Result<u64, String> {
     {
         return Err("static body cannot have initial velocity".into());
     }
+    if let Some(mid) = body.material {
+        if mid >= world.bodies.materials.len() as u64 {
+            return Err(format!(
+                "unknown material id {mid} (material_count={})",
+                world.bodies.materials.len()
+            ));
+        }
+    }
     let id = match body.kind {
         Kind::Static => world.add_static(body.shape, body.position, body.rotation),
         Kind::Dynamic => world.add_dynamic(body.shape, body.position, body.rotation, body.density),
@@ -312,10 +321,23 @@ fn add_parsed(world: &mut World, body: ParsedBody) -> Result<u64, String> {
     if body.kind != Kind::Static {
         world.bodies.wake(i);
     }
+    if let Some(mid) = body.material {
+        world.bodies.set_material(i, mid as u32);
+    }
     Ok(id as u64)
 }
 
-fn checked_body_id(world: &World, id: u64) -> Result<usize, String> {
+fn parse_material_id(spec: &Json) -> Result<Option<u64>, String> {
+    match spec.get("material") {
+        None | Some(Json::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| "body.material must be a non-negative material id".to_string()),
+    }
+}
+
+pub(crate) fn checked_body_id(world: &World, id: u64) -> Result<usize, String> {
     if id > usize::MAX as u64 {
         return Err("body id out of range".into());
     }
@@ -371,6 +393,7 @@ fn parse_body_spec(spec: &Json) -> Result<ParsedBody, String> {
         density: parse_density(spec)?,
         linvel: parse_optional_vec3(spec, "linvel", Vec3::ZERO)?,
         angvel: parse_optional_vec3(spec, "angvel", Vec3::ZERO)?,
+        material: parse_material_id(spec)?,
     })
 }
 
@@ -456,7 +479,7 @@ pub(crate) fn parse_vec3_value(v: &Json, name: &str) -> Result<Vec3, String> {
     Ok(Vec3::new(out[0], out[1], out[2]))
 }
 
-fn parse_rotation(v: &Json) -> Result<Quat, String> {
+pub(crate) fn parse_rotation(v: &Json) -> Result<Quat, String> {
     let items = v
         .as_array()
         .ok_or_else(|| "rotation must be [x, y, z, w]".to_string())?;
@@ -492,7 +515,7 @@ fn required_positive(obj: &Json, key: &str) -> Result<f32, String> {
     positive_f32(v, key)
 }
 
-fn body_json(world: &World, i: usize) -> Json {
+pub(crate) fn body_json(world: &World, i: usize) -> Json {
     let kind = match world.bodies.body_type[i] {
         BodyType::Static => "static",
         BodyType::Dynamic => "dynamic",
@@ -512,14 +535,15 @@ fn body_json(world: &World, i: usize) -> Json {
         ("angvel", vec3_json(ang)),
         ("awake", Json::boolean(world.bodies.awake[i])),
         ("inv_mass", Json::num(world.bodies.inv_mass[i])),
+        ("material", Json::uint(world.bodies.material[i] as u64)),
     ])
 }
 
-fn vec3_json(v: Vec3) -> Json {
+pub(crate) fn vec3_json(v: Vec3) -> Json {
     Json::array(vec![Json::num(v.x), Json::num(v.y), Json::num(v.z)])
 }
 
-fn quat_json(q: Quat) -> Json {
+pub(crate) fn quat_json(q: Quat) -> Json {
     Json::array(vec![
         Json::num(q.x),
         Json::num(q.y),

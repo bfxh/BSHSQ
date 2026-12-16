@@ -1,8 +1,8 @@
 # MCP 服务器与多传输协议（`vxl-phys-mcp`）
 
 > 目标：让外部 AI（Claude、Cursor、自研 Agent 等）用 **MCP（Model Context Protocol）+ JSON-RPC 2.0**
-> 直接操控真实的 BSHSQ 物理世界制作场景：建世界、生成刚体、推进仿真、读状态、运动学驱动、
-> 施加冲量/外力。**全部工具都打在同一套真实 `vxl_phys::World` 上，不提供任何“简化物理”模式。**
+> 直接操控真实的 BSHSQ 物理世界制作场景：建世界、生成刚体、材质、关节、推进仿真、读状态、运动学驱动、
+> 施加冲量/外力、传送姿态与接触诊断。**全部工具都打在同一套真实 `vxl_phys::World` 上，不提供任何“简化物理”模式。**
 
 ## 1. 快速启动
 
@@ -32,7 +32,7 @@ cargo build -p vxl-phys-mcp --release
 | `initialize` | 返回 `protocolVersion`、`capabilities`（`tools` + `resources`）、`serverInfo={name:"vxl-phys-mcp",version}`、`instructions` |
 | `notifications/initialized` | 通知，无响应（HTTP 返回 202；stdio/TCP/WS 不回包） |
 | `ping` | 空对象结果 |
-| `tools/list` | 13 个工具及 JSON Schema（`inputSchema`） |
+| `tools/list` | 20 个工具及 JSON Schema（`inputSchema`） |
 | `tools/call` | 分发工具；执行错误走 `result.isError=true`，未知工具/非法 params 走 JSON-RPC 错误 `-32602` |
 | `resources/list` | `vxl://guide`、`vxl://world/state`、`vxl://engine/info` |
 | `resources/read` | 读取上述资源 |
@@ -50,7 +50,7 @@ cargo build -p vxl-phys-mcp --release
 |---|---|---|
 | `engine_info` | — | 引擎版本、物理真实性约定、协议与工具摘要 |
 | `world_create` | `gravity?`（默认 `[0,-9.81,0]`）、`bodies?[]` | **原子**新建/重置世界：先校验并在局部 World 建完所有体，全部合法才替换旧世界；返回摘要 + `created_count` |
-| `body_spawn` | 体规格（`kind` + `shape` + 可选 `position`/`rotation`/`density`/`linvel`/`angvel`） | 追加一具体，返回 `id` 与该体状态 |
+| `body_spawn` | 体规格（`kind` + `shape` + 可选 `position`/`rotation`/`density`/`linvel`/`angvel`/`material`） | 追加一具体，返回 `id` 与该体状态；`material` 引用已注册材质 id |
 | `world_step` | `ticks?`（默认 1，范围 `1..=1000000`） | 推进真实物理管线 `ticks` 个固定步（1 tick = 1/60s），返回摘要 + `stepped_ticks` |
 | `world_state` | `body_ids?[]` | 世界配置、健康度、规范状态哈希、完整或过滤后的体列表 |
 | `world_hash` | — | `0x` + 32 位十六进制 xxh3-128 规范状态哈希（确定性对拍） |
@@ -61,6 +61,13 @@ cargo build -p vxl-phys-mcp --release
 | `body_apply_impulse` | `id`、`impulse`、`point?` | 仅动态体：世界系脉冲；带 `point` 时用世界逆惯量张量产生真实角速度；自动唤醒 |
 | `body_apply_force` | `id`、`force`、`torque?` | 仅动态体：累加外力/外力矩并唤醒，下一 tick 积分器消费并清零；返回 `pending_force/torque` |
 | `world_settle_initial` | — | 引擎加载期预沉降：仅“已有真实支撑接触且速度近零”的动态体置睡，返回 `slept` 数量 |
+| `material_add` | `type?`（默认 `coulomb`）、`restitution?`（0..=1）；按类型给 `mu` 或 `mu_s/mu_k/v_crit` 或 `mu1/mu2/angle/belt` | 注册引擎原生 `Material`（库仑/静动 Stribeck/各向异性+传送带），返回 `id` 与完整字段 |
+| `body_set_material` | `id`、`material` | 把已注册材质绑定到静态/动态/运动学体；未知体/材质拒绝 |
+| `body_set_pose` | `id`、`position?`、`rotation?`（至少给一个） | 传送动态/运动学体并唤醒，速度保持不变；静态体拒绝（静态几何需重建世界） |
+| `joint_add` | `kind`（`spherical`/`revolute`/`fixed`/`prismatic`/`distance`）、`a`、`b`、`anchor_a?`、`anchor_b?`、`axis?`、`rest?`、`limits?`、`motor?`、`break_force?` | 创建引擎原生 `Joint`；锚点/轴是体局部坐标；distance 要求 `rest > 0`；limits/motor 仅 revolute/prismatic；可设断裂力（永久断开） |
+| `joint_list` | — | 返回全部关节参数、马达/限位与 `broken` 状态 |
+| `joint_set_motor` | `id`、`target_velocity`、`max_force`（>=0） | 修改关节马达目标速度与最大力/矩，唤醒两端动态体 |
+| `world_contacts` | `body_ids?[]` | 读取上一 tick 真实窄相/求解流形：`a/b`、法线、接触点/深度/特征 ID；可按体过滤 |
 
 体规格形状：`box.half=[hx,hy,hz]`；`sphere.radius`；`cylinder`/`capsule`/`cone` 用 `radius` + `half_height`（沿 Y）。
 
@@ -144,3 +151,5 @@ bash scripts/gate_all.sh
 契约测试 `crates/vxl-phys-mcp/tests/mcp_contract.rs` 覆盖：JSON-RPC 初始化/版本协商/资源/错误码、
 真实落体与状态哈希变化、非法参数与原子建世界、静态/运动学/冲量/外力语义、stdio 行协议、
 HTTP 会话/CORS/DELETE/状态码、WebSocket 握手/文本帧/ping-pong/close、TCP 跨连接共享会话。
+场景编辑契约 `crates/vxl-phys-mcp/tests/mcp_authoring.rs` 覆盖：材质注册/参数校验/绑定与生成体引用、
+姿态传送与静态拒绝、接触流形读取与过滤、关节创建/马达真实驱动/限位/归一化轴/距离约束/可断裂关节。

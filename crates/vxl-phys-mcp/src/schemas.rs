@@ -90,6 +90,10 @@ fn body_schema() -> Json {
                 ),
                 ("linvel", arr3("初始线速度 [x,y,z]；静态体必须为零")),
                 ("angvel", arr3("初始角速度 [x,y,z]；静态体必须为零")),
+                (
+                    "material",
+                    int_prop("可选：材质 id（0=默认；先用 material_add 创建再追加体）"),
+                ),
             ]),
         ),
         (
@@ -123,8 +127,8 @@ fn tool_obj(name: &str, desc: &str, schema: Json) -> Json {
     ])
 }
 
-/// 完整工具清单（键名与 `tools.rs` 的分发一一对应）。
-pub fn list_tools() -> Vec<Json> {
+/// 世界生命周期与查询工具。
+fn tools_world() -> Vec<Json> {
     vec![
         tool_obj(
             "engine_info",
@@ -171,6 +175,12 @@ pub fn list_tools() -> Vec<Json> {
             "返回当前世界规范状态哈希（xxh3-128），用于确定性对拍。",
             obj(vec![], &[]),
         ),
+    ]
+}
+
+/// 刚体操控工具。
+fn tools_body_controls() -> Vec<Json> {
+    vec![
         tool_obj(
             "body_get",
             "读取单个体的位置、旋转、速度、唤醒状态与逆质量。",
@@ -179,46 +189,61 @@ pub fn list_tools() -> Vec<Json> {
         tool_obj(
             "body_set_velocity",
             "设置动态/运动学体的线速度和/或角速度；静态体拒绝。",
-            obj(vec![
-                ("id", int_prop("体 id")),
-                ("linvel", arr3("线速度 [x,y,z]")),
-                ("angvel", arr3("角速度 [x,y,z]")),
-            ], &["id"]),
+            obj(
+                vec![
+                    ("id", int_prop("体 id")),
+                    ("linvel", arr3("线速度 [x,y,z]")),
+                    ("angvel", arr3("角速度 [x,y,z]")),
+                ],
+                &["id"],
+            ),
         ),
         tool_obj(
             "body_set_kinematic_velocity",
             "运动学体的速度驱动：线/角速度进入求解器，站在其上的载荷会被摩擦带走。",
-            obj(vec![
-                ("id", int_prop("运动学体 id")),
-                ("linvel", arr3("线速度 [x,y,z]")),
-                ("angvel", arr3("角速度 [x,y,z]，默认 0")),
-            ], &["id", "linvel"]),
+            obj(
+                vec![
+                    ("id", int_prop("运动学体 id")),
+                    ("linvel", arr3("线速度 [x,y,z]")),
+                    ("angvel", arr3("角速度 [x,y,z]，默认 0")),
+                ],
+                &["id", "linvel"],
+            ),
         ),
         tool_obj(
             "body_set_kinematic_target",
             "运动学位移驱动：按引擎固定 dt 反算本 tick 速度，使本 tick 末到达 target。",
-            obj(vec![
-                ("id", int_prop("运动学体 id")),
-                ("target", arr3("本 tick 末目标位置 [x,y,z]")),
-            ], &["id", "target"]),
+            obj(
+                vec![
+                    ("id", int_prop("运动学体 id")),
+                    ("target", arr3("本 tick 末目标位置 [x,y,z]")),
+                ],
+                &["id", "target"],
+            ),
         ),
         tool_obj(
             "body_apply_impulse",
             "给动态体施加世界系脉冲；给定 point 时按真实刚体惯量同时产生角速度。",
-            obj(vec![
-                ("id", int_prop("动态体 id")),
-                ("impulse", arr3("脉冲向量 [x,y,z]（N·s）")),
-                ("point", arr3("世界系作用点 [x,y,z]；省略则作用于质心")),
-            ], &["id", "impulse"]),
+            obj(
+                vec![
+                    ("id", int_prop("动态体 id")),
+                    ("impulse", arr3("脉冲向量 [x,y,z]（N·s）")),
+                    ("point", arr3("世界系作用点 [x,y,z]；省略则作用于质心")),
+                ],
+                &["id", "impulse"],
+            ),
         ),
         tool_obj(
             "body_apply_force",
             "给动态体累加外力/外力矩，下一 tick 由真实积分器消费并清零；自动唤醒睡眠体。",
-            obj(vec![
-                ("id", int_prop("动态体 id")),
-                ("force", arr3("外力 [x,y,z]（N）")),
-                ("torque", arr3("外力矩 [x,y,z]（N·m），默认 0")),
-            ], &["id", "force"]),
+            obj(
+                vec![
+                    ("id", int_prop("动态体 id")),
+                    ("force", arr3("外力 [x,y,z]（N）")),
+                    ("torque", arr3("外力矩 [x,y,z]（N·m），默认 0")),
+                ],
+                &["id", "force"],
+            ),
         ),
         tool_obj(
             "world_settle_initial",
@@ -226,4 +251,130 @@ pub fn list_tools() -> Vec<Json> {
             obj(vec![], &[]),
         ),
     ]
+}
+
+/// 材质与姿态编辑工具。
+fn tools_materials() -> Vec<Json> {
+    vec![
+        tool_obj(
+            "material_add",
+            "注册引擎原生物理材质（库仑/静动 Stribeck/各向异性+传送带带速 + 恢复系数）。返回材质 id 与字段；随后用 body_set_material 绑定或 body_spawn 的 material 字段引用。",
+            obj(vec![
+                ("type", Json::object(vec![
+                    ("type", Json::text("string")),
+                    ("enum", Json::array(vec![
+                        Json::text("coulomb"),
+                        Json::text("static_kinetic"),
+                        Json::text("anisotropic"),
+                    ])),
+                    ("description", Json::text("摩擦模型，默认 coulomb")),
+                ])),
+                ("mu", number_prop("coulomb 摩擦系数，有限 >= 0，默认 0.5")),
+                ("mu_s", number_prop("static_kinetic 静摩擦系数，>= 0")),
+                ("mu_k", number_prop("static_kinetic 动摩擦系数，>= 0")),
+                ("v_crit", number_prop("static_kinetic 临界速度，>= 0")),
+                ("mu1", number_prop("anisotropic 主轴 1 摩擦，>= 0")),
+                ("mu2", number_prop("anisotropic 主轴 2 摩擦，>= 0")),
+                ("angle", number_prop("anisotropic 主轴方向角（弧度），默认 0")),
+                ("belt", number_prop("anisotropic 传送带带速 m/s，默认 0")),
+                ("restitution", number_prop("恢复系数 0..=1，默认 0")),
+            ], &[]),
+        ),
+        tool_obj(
+            "body_set_material",
+            "把已注册材质绑定到指定体（静态/动态/运动学均可）；返回体状态（含 material id）。",
+            obj(vec![
+                ("id", int_prop("体 id")),
+                ("material", int_prop("已注册材质 id")),
+            ], &["id", "material"]),
+        ),
+        tool_obj(
+            "body_set_pose",
+            "传送动态/运动学体：设置位置和/或旋转（四元数自动归一化）并唤醒；静态体拒绝（静态几何请重建世界）。速度保持不变。",
+            obj(vec![
+                ("id", int_prop("动态/运动学体 id")),
+                ("position", arr3("新位置 [x,y,z]")),
+                ("rotation", arr4("新旋转四元数 [x,y,z,w]")),
+            ], &["id"]),
+        ),
+    ]
+}
+
+/// 关节与接触诊断工具。
+fn tools_joints_contacts() -> Vec<Json> {
+    vec![
+        tool_obj(
+            "joint_add",
+            "在两个真实刚体之间创建引擎原生关节（球/转动/固定/棱柱/距离），支持局部锚点、轴、限位、马达与断裂力；不修改或简化求解器。",
+            obj(vec![
+                ("kind", Json::object(vec![
+                    ("type", Json::text("string")),
+                    ("enum", Json::array(vec![
+                        Json::text("spherical"),
+                        Json::text("revolute"),
+                        Json::text("fixed"),
+                        Json::text("prismatic"),
+                        Json::text("distance"),
+                    ])),
+                ])),
+                ("a", int_prop("第一个体 id")),
+                ("b", int_prop("第二个体 id（必须与 a 不同）")),
+                ("anchor_a", arr3("a 的体局部锚点，默认 [0,0,0]")),
+                ("anchor_b", arr3("b 的体局部锚点，默认 [0,0,0]")),
+                ("axis", arr3("体局部自由轴（revolute/prismatic 用），默认 [1,0,0]")),
+                ("rest", number_prop("distance 关节静止距离，必须 > 0")),
+                ("limits", Json::object(vec![
+                    ("type", Json::text("array")),
+                    ("items", Json::object(vec![("type", Json::text("number"))])),
+                    ("minItems", Json::uint(2)),
+                    ("maxItems", Json::uint(2)),
+                    ("description", Json::text("[lower, upper] 限位（要求 lower < upper）")),
+                ])),
+                ("motor", Json::object(vec![
+                    ("type", Json::text("object")),
+                    ("properties", Json::object(vec![
+                        ("target_velocity", number_prop("目标速度（rad/s 或 m/s），默认 0")),
+                        ("max_force", number_prop("最大力/矩，有限 >= 0")),
+                    ])),
+                    ("required", Json::array(vec![Json::text("max_force")])),
+                    ("description", Json::text("关节马达")),
+                ])),
+                ("break_force", number_prop("可选：断裂力阈值（N，有限 > 0），超过后永久断开")),
+            ], &["kind", "a", "b"]),
+        ),
+        tool_obj(
+            "joint_list",
+            "列出当前世界全部关节的参数、马达/限位状态与是否已断裂。",
+            obj(vec![], &[]),
+        ),
+        tool_obj(
+            "joint_set_motor",
+            "修改已有关节的马达目标速度与最大力/矩，并唤醒两端动态体。",
+            obj(vec![
+                ("id", int_prop("关节 id")),
+                ("target_velocity", number_prop("目标相对速度（rad/s 或 m/s）")),
+                ("max_force", number_prop("最大力/矩（有限 >= 0）")),
+            ], &["id", "target_velocity", "max_force"]),
+        ),
+        tool_obj(
+            "world_contacts",
+            "读取上一 tick 真实窄相/求解阶段产生的全部接触流形（a/b、法线、接触点/深度/特征 ID），可按 body_ids 过滤。",
+            obj(vec![
+                ("body_ids", Json::object(vec![
+                    ("type", Json::text("array")),
+                    ("items", Json::object(vec![("type", Json::text("integer"))])),
+                    ("description", Json::text("可选：只返回涉及这些体的流形")),
+                ])),
+            ], &[]),
+        ),
+    ]
+}
+
+/// 完整工具清单（键名与 `tools.rs` 的分发一一对应）。
+pub fn list_tools() -> Vec<Json> {
+    let mut tools = tools_world();
+    tools.extend(tools_body_controls());
+    tools.extend(tools_materials());
+    tools.extend(tools_joints_contacts());
+    tools
 }

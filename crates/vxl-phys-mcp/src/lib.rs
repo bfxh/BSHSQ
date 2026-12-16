@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod authoring;
 pub mod game;
 pub mod guide;
 pub mod json;

@@ -120,13 +120,20 @@ fn protocol_initialize_list_resources_and_errors() {
         "body_apply_impulse",
         "body_apply_force",
         "world_settle_initial",
+        "material_add",
+        "body_set_material",
+        "body_set_pose",
+        "joint_add",
+        "joint_list",
+        "joint_set_motor",
+        "world_contacts",
     ] {
         assert!(
             names.iter().any(|n| n == expected),
             "missing tool {expected}"
         );
     }
-    assert_eq!(names.len(), 13);
+    assert_eq!(names.len(), 20);
 
     let resources = rpc(&mut server, "resources/list", "{}");
     let list = resources
