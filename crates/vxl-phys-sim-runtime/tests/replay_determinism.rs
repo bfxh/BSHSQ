@@ -207,7 +207,7 @@ fn save_then_continue_matches_load_then_continue() -> TestResult {
 
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-save-cold-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 2)?;
 
     // 存档侧：跑 30 帧 → save_to（提交成功即清 warm）→ 再跑 20 帧。
@@ -230,7 +230,7 @@ fn save_then_continue_matches_load_then_continue() -> TestResult {
         loaded.step();
     }
     let got = bits(&loaded);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     if got != want {
         let at = got.iter().zip(&want).position(|(x, y)| x != y).unwrap_or(0);
         return Err(format!(

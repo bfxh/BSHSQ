@@ -96,8 +96,8 @@ impl World {
                 self.arenas.versions.sleep = self.arenas.versions.sleep.wrapping_add(1);
             }
             self.timings = PhaseTimings::default();
-            // 外部热写可能已改状态、NaN 修复更会真改状态：只要走过热组收口，就不能再宣称
-            // “本帧零状态变化”（否则 runtime 的快照复用会停在修复前/写入前的旧值）。
+            // 外部热写可能已改状态、NaN 修复更会真改状态：只要走过热组收口，就不能再宣称“本帧零状态变化”（否则 runtime 快照复用会停在修复前/写入前的旧值）。
+            self.impacts.clear(); // 全睡帧无新冲击：别让感官/破坏消费端重放上一 tick 的旧快照
             self.idle = !external_any;
             self.tick += 1;
             return;

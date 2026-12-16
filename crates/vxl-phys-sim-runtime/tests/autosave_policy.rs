@@ -127,7 +127,7 @@ fn defer_first_holds_the_initial_write_until_after_loading() -> TestResult {
 fn light_first_saves_only_the_current_frame() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-light-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -172,7 +172,7 @@ fn light_first_saves_only_the_current_frame() -> TestResult {
     if fresh2.save_points() <= 1 {
         return Err(format!("第二份应带历史，实际 {} 份", fresh2.save_points()).into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -181,7 +181,7 @@ fn light_first_saves_only_the_current_frame() -> TestResult {
 fn light_first_does_not_shrink_an_existing_store() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-light-existing-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -211,7 +211,7 @@ fn light_first_does_not_shrink_an_existing_store() -> TestResult {
     if fresh.save_points() <= 1 {
         return Err(format!("已有档的目录不该写浅档，实际 {} 份", fresh.save_points()).into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -220,7 +220,7 @@ fn light_first_does_not_shrink_an_existing_store() -> TestResult {
 fn light_first_does_not_reopen_after_rewind() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-light-rewind-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -271,7 +271,7 @@ fn light_first_does_not_reopen_after_rewind() -> TestResult {
     if fresh2.save_points() <= 1 {
         return Err(format!("回滚后的补写应带历史，实际 {} 份", fresh2.save_points()).into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -314,7 +314,7 @@ fn broken_world_skips_and_retries_within_the_same_frame() -> TestResult {
 fn disk_and_ring_get_the_same_cadence() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -369,7 +369,7 @@ fn disk_and_ring_get_the_same_cadence() -> TestResult {
     if fresh.world().tick != 4 || fresh.world().bodies.position[1] != good {
         return Err("从盘上读回的不是存档那一帧".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -378,7 +378,7 @@ fn disk_and_ring_get_the_same_cadence() -> TestResult {
 fn disk_failure_keeps_the_frame_in_ring() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-degraded-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -427,7 +427,7 @@ fn disk_failure_keeps_the_frame_in_ring() -> TestResult {
         )
         .into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -463,7 +463,7 @@ fn wait_disk(
 fn async_autosave_encodes_and_writes_off_the_frame() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-async-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -514,7 +514,7 @@ fn async_autosave_encodes_and_writes_off_the_frame() -> TestResult {
     if load.gen != 2 || fresh.world().tick != 1 {
         return Err(format!("后台档读不回第 1 帧：{load:?}").into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -523,7 +523,7 @@ fn async_autosave_encodes_and_writes_off_the_frame() -> TestResult {
 fn async_disk_failure_keeps_the_frame_in_ring() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-async-bad-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -556,7 +556,7 @@ fn async_disk_failure_keeps_the_frame_in_ring() -> TestResult {
     if rt.ring().len() != 2 || store.entries()?.len() != 1 {
         return Err("后台补盘形状不对".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -565,7 +565,7 @@ fn async_disk_failure_keeps_the_frame_in_ring() -> TestResult {
 fn rollback_in_flight_discards_the_save() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-stale-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -602,7 +602,7 @@ fn rollback_in_flight_discards_the_save() -> TestResult {
     if rt.ring().len() != 1 || store.entries()?.len() != 1 {
         return Err("补写形状不对".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -611,7 +611,7 @@ fn rollback_in_flight_discards_the_save() -> TestResult {
 fn replay_to_same_epoch_is_still_stale() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-replay-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -636,7 +636,7 @@ fn replay_to_same_epoch_is_still_stale() -> TestResult {
     if !rt.ring().is_empty() || !store.entries()?.is_empty() {
         return Err("重走后的旧档进了环或留在盘上".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -645,7 +645,7 @@ fn replay_to_same_epoch_is_still_stale() -> TestResult {
 fn rollback_purges_every_future_disk_generation() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-purge-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 4)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -694,7 +694,7 @@ fn rollback_purges_every_future_disk_generation() -> TestResult {
     if fresh.story().map(|r| r.state().epoch()) != Some(0) {
         return Err("读回来的不是回滚后的 epoch".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -703,7 +703,7 @@ fn rollback_purges_every_future_disk_generation() -> TestResult {
 fn frame_entry_runs_and_leaves_no_pending() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-frame-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -753,7 +753,7 @@ fn frame_entry_runs_and_leaves_no_pending() -> TestResult {
         )
         .into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -762,7 +762,7 @@ fn frame_entry_runs_and_leaves_no_pending() -> TestResult {
 fn self_heal_rewind_rejects_the_in_flight_save() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-selfheal-stale-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -837,7 +837,7 @@ fn self_heal_rewind_rejects_the_in_flight_save() -> TestResult {
     if fresh.story().map(|r| r.state().cur()) != Some(BeatId(0)) || !fresh.world_is_sound() {
         return Err("重启读回的不是回退后的健康帧".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -846,7 +846,7 @@ fn self_heal_rewind_rejects_the_in_flight_save() -> TestResult {
 fn rollback_resets_the_autosave_schedule() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-rollback-cadence-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -891,7 +891,7 @@ fn rollback_resets_the_autosave_schedule() -> TestResult {
     if store.entries()?.len() != 2 {
         return Err("回滚前的未来档没有被清掉".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -900,7 +900,7 @@ fn rollback_resets_the_autosave_schedule() -> TestResult {
 fn external_rewind_resets_the_schedule_without_a_pending_save() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-external-rewind-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -955,7 +955,7 @@ fn external_rewind_resets_the_schedule_without_a_pending_save() -> TestResult {
     if fresh.story().map(|r| r.state().cur()) != Some(BeatId(0)) {
         return Err("重启没有读回回滚后的节点".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -965,7 +965,7 @@ fn external_rewind_resets_the_schedule_without_a_pending_save() -> TestResult {
 fn replay_to_the_same_epoch_before_the_next_beat_still_resets_the_schedule() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-replay-cadence-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -1016,7 +1016,7 @@ fn replay_to_the_same_epoch_before_the_next_beat_still_resets_the_schedule() -> 
     if fresh.story().map(|r| r.state().cur()) != Some(BeatId(1)) || fresh.world().tick != tick {
         return Err(format!("重启读回的不对：{load:?} tick={}", fresh.world().tick).into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -1025,7 +1025,7 @@ fn replay_to_the_same_epoch_before_the_next_beat_still_resets_the_schedule() -> 
 fn barrier_failure_aborts_rewind_without_touching_state() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-barrier-fail-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -1047,7 +1047,7 @@ fn barrier_failure_aborts_rewind_without_touching_state() -> TestResult {
     {
         return Err("屏障失败后剧情被动了".into());
     }
-    let _ = std::fs::remove_file(&dir);
+    let _irs = std::fs::remove_file(&dir);
     Ok(())
 }
 
@@ -1056,7 +1056,7 @@ fn barrier_failure_aborts_rewind_without_touching_state() -> TestResult {
 fn corrupt_barrier_is_reported_and_blocks_load() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-barrier-bad-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
     let mut rt = Runtime::new(scene()?)?;
     rt.attach_story(story()?);
@@ -1072,7 +1072,7 @@ fn corrupt_barrier_is_reported_and_blocks_load() -> TestResult {
         Err(FileError::Store(StoreError::BarrierCorrupt)) => {}
         other => return Err(format!("坏屏障应挡住读档，实得 {other:?}").into()),
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -1082,7 +1082,7 @@ fn corrupt_barrier_is_reported_and_blocks_load() -> TestResult {
 fn corrupt_barrier_surfaces_at_bind_and_fails_closed() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-barrier-health-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
     let mut rt = Runtime::new(scene()?)?;
     rt.attach_story(story()?);
@@ -1131,7 +1131,7 @@ fn corrupt_barrier_surfaces_at_bind_and_fails_closed() -> TestResult {
     if store.entries()?.len() != 1 || !rt.ring().is_empty() {
         return Err("坏屏障下写档没有 fail-closed".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -1141,7 +1141,7 @@ fn corrupt_barrier_surfaces_at_bind_and_fails_closed() -> TestResult {
 fn quarantine_barrier_recovers_the_store_and_keeps_evidence() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-barrier-recover-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
     if store.quarantine_barrier()? {
         return Err("没有屏障时不该隔离任何东西".into());
@@ -1199,7 +1199,7 @@ fn quarantine_barrier_recovers_the_store_and_keeps_evidence() -> TestResult {
     if store.rollback_bar()?.is_none() {
         return Err("好屏障不该被挪走".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -1208,7 +1208,7 @@ fn quarantine_barrier_recovers_the_store_and_keeps_evidence() -> TestResult {
 fn crash_after_rewind_does_not_reload_the_future_save() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-barrier-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -1270,7 +1270,7 @@ fn crash_after_rewind_does_not_reload_the_future_save() -> TestResult {
     if load.gen <= 2 || fresh2.story().map(|r| r.state().cur()) != Some(BeatId(1)) {
         return Err(format!("回滚后新推进的档没有被接受：{load:?}").into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -1283,7 +1283,7 @@ fn crash_after_rewind_does_not_reload_the_future_save() -> TestResult {
 fn first_save_after_rewind_and_advance_is_not_mistaken_for_future() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-rewind-advance-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -1316,7 +1316,7 @@ fn first_save_after_rewind_and_advance_is_not_mistaken_for_future() -> TestResul
     if fresh.story().map(|r| r.state().cur()) != Some(BeatId(1)) {
         return Err(format!("回滚后新写的档被当成未来档跳过：{load:?}").into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -1325,7 +1325,7 @@ fn first_save_after_rewind_and_advance_is_not_mistaken_for_future() -> TestResul
 fn frame_recovers_a_broken_world_before_saving() -> TestResult {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-auto-recover-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let store = SaveDir::open(&dir, 3)?;
 
     let mut rt = Runtime::new(scene()?)?;
@@ -1379,6 +1379,6 @@ fn frame_recovers_a_broken_world_before_saving() -> TestResult {
     if fresh.story().map(|r| r.state().cur()) != Some(BeatId(0)) || !fresh.world_is_sound() {
         return Err("重启读回的不是自愈后的健康帧".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }

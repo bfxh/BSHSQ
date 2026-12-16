@@ -50,11 +50,11 @@ fn all_asleep_frame_is_skipped() {
     for _ in 0..50 {
         w.step();
     }
-    assert_eq!(
-        w.timings().total_us(),
-        0,
+    assert!(
+        w.timings().total_us() == 0,
         "全睡帧不应有任何分段耗时（管线整段跳过）"
     );
+    assert!(w.is_idle(), "全睡帧必须走早退路径");
     assert_eq!(w.tick, tick0 + 50, "时钟必须照常推进，早退不能吞 tick");
     assert!(
         (w.bodies.position[ids[0]] - pos0).length() == 0.0,
@@ -100,10 +100,7 @@ fn kinematic_body_keeps_pipeline_alive() {
     w.settle_initial();
     w.reset_timings();
     w.step();
-    assert!(
-        w.timings().total_us() > 0,
-        "有运动学体时不能早退（它的速度是宿主输入）"
-    );
+    assert!(!w.is_idle(), "有运动学体时不能早退（它的速度是宿主输入）");
 }
 
 #[test]
@@ -117,8 +114,5 @@ fn aero_domain_keeps_pipeline_alive() {
     w.settle_initial();
     w.reset_timings();
     w.step();
-    assert!(
-        w.timings().total_us() > 0,
-        "有气动域时不能早退（静板受风也会有力）"
-    );
+    assert!(!w.is_idle(), "有气动域时不能早退（静板受风也会有力）");
 }

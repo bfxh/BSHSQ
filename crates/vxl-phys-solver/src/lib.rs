@@ -41,7 +41,7 @@ mod tests {
     use super::*;
     use vxl_phys_core::{Quat, SerialJobSystem, Shape};
     use vxl_phys_narrow::{ContactPoint, Manifold};
-
+    mod equivalence_tests;
     #[test]
     pub(crate) fn resting_box_velocities_damp_to_zero() {
         // 迷你闭环：每帧按当前位置重建流形（模拟窄相），验证顺序冲量把

@@ -16,7 +16,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn scratch(tag: &str) -> std::path::PathBuf {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-lock-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     dir
 }
 
@@ -72,7 +72,7 @@ fn second_writer_is_refused_until_the_first_lets_go() -> TestResult {
     // 放开之后下一个能立刻拿到：不是“永久锁死”。
     let again = store.lock()?;
     drop(again);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -86,8 +86,8 @@ fn different_directories_do_not_contend() -> TestResult {
     let lb = sb.lock()?;
     drop(la);
     drop(lb);
-    let _ = std::fs::remove_dir_all(&a);
-    let _ = std::fs::remove_dir_all(&b);
+    let _irs = std::fs::remove_dir_all(&a);
+    let _irs = std::fs::remove_dir_all(&b);
     Ok(())
 }
 
@@ -113,6 +113,6 @@ fn holding_the_lock_does_not_block_commit_or_load() -> TestResult {
         return Err("提交之后目录里没有档".into());
     }
     drop(guard);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }

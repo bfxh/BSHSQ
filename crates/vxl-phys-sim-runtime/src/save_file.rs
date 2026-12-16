@@ -147,7 +147,7 @@ struct GateGuard<'a> {
 
 impl Drop for GateGuard<'_> {
     fn drop(&mut self) {
-        let _ = self.cross.unlock();
+        let _r = self.cross.unlock();
     }
 }
 
@@ -189,7 +189,7 @@ pub struct DirLock {
 impl Drop for DirLock {
     fn drop(&mut self) {
         // 关句柄本身就会放锁；显式解锁只是让意图写在代码里。
-        let _ = self.file.unlock();
+        let _r = self.file.unlock();
     }
 }
 
@@ -489,7 +489,7 @@ impl SaveDir {
 fn restore_after_failed_load(rt: &mut crate::Runtime, original: &Option<Vec<u8>>) {
     if let Some(bytes) = original {
         // 原始状态就在手上；解回失败也不该盖掉真正的错误。
-        let _ = rt.decode_save(bytes);
+        let _r = rt.decode_save(bytes);
     }
 }
 

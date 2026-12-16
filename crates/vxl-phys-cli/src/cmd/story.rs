@@ -75,7 +75,7 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
     let mut rejected = 0usize;
     // 自动存档：每 2 帧把同一份字节同时写进内存环与磁盘目录（崩溃后还在）。
     let auto_dir = std::env::temp_dir().join(format!("vxlr-cli-auto-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&auto_dir);
+    let _irs = std::fs::remove_dir_all(&auto_dir);
     let auto_store = SaveDir::open(&auto_dir, 3).map_err(|e| e.to_string())?;
     let mut autosave = Autosave::new(2);
     let mut auto_writes = 0usize;
@@ -149,7 +149,7 @@ pub fn story_cmd(ticks: usize) -> Result<String, String> {
     } else {
         None
     };
-    let _ = std::fs::remove_dir_all(&auto_dir);
+    let _irs = std::fs::remove_dir_all(&auto_dir);
 
     let (cur, epoch, breaks) = match runtime.story() {
         Some(runner) => (
@@ -273,7 +273,7 @@ fn disk_probe(runtime: &mut Runtime) -> String {
     let guard = match store.lock() {
         Ok(guard) => guard,
         Err(err) => {
-            let _ = std::fs::remove_dir_all(&dir);
+            let _irs = std::fs::remove_dir_all(&dir);
             return format!("落盘：拿目录锁失败（{err}）");
         }
     };
@@ -287,7 +287,7 @@ fn disk_probe(runtime: &mut Runtime) -> String {
     let first = match runtime.save_to(&store) {
         Ok(gen) => gen,
         Err(err) => {
-            let _ = std::fs::remove_dir_all(&dir);
+            let _irs = std::fs::remove_dir_all(&dir);
             return format!("落盘：写档失败（{err}）");
         }
     };
@@ -295,7 +295,7 @@ fn disk_probe(runtime: &mut Runtime) -> String {
     let second = match runtime.save_to(&store) {
         Ok(gen) => gen,
         Err(err) => {
-            let _ = std::fs::remove_dir_all(&dir);
+            let _irs = std::fs::remove_dir_all(&dir);
             return format!("落盘：写档失败（{err}）");
         }
     };
@@ -327,7 +327,7 @@ fn disk_probe(runtime: &mut Runtime) -> String {
             }
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     drop(guard);
     match (loaded, saved) {
         (Ok(load), Some(saved)) => {

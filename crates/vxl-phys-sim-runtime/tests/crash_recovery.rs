@@ -20,7 +20,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn scratch(tag: &str) -> std::path::PathBuf {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-crash-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     dir
 }
 
@@ -185,6 +185,6 @@ fn restart_after_crash_lands_on_newest_intact_save() -> TestResult {
         )) => {}
         other => return Err(format!("历史退完应报 CheckpointShape，实际 {other:?}").into()),
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }

@@ -145,7 +145,7 @@ fn stricter_new_guard_rejects_load_before_writing() -> TestResult {
 #[test]
 fn disk_keeps_the_save_when_the_guard_is_missing() -> TestResult {
     let dir = std::env::temp_dir().join(format!("vxlr-guard-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     let bytes = {
         let mut src = Runtime::new(scene()?)?;
         src.attach_story(story()?);

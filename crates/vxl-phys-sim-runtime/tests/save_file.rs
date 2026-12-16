@@ -21,7 +21,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn scratch(tag: &str) -> std::path::PathBuf {
     let mut dir = std::env::temp_dir();
     dir.push(format!("vxlr-store-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     dir
 }
 
@@ -119,7 +119,7 @@ fn commit_then_load_newest_roundtrips() -> TestResult {
     if (y(&rt) - want).abs() > 1e-6 {
         return Err(format!("读回来 y {} ≠ {want}", y(&rt)).into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -154,7 +154,7 @@ fn half_written_tmp_is_never_read() -> TestResult {
     if (y(&rt) - want).abs() > 1e-6 {
         return Err("读回来的不是那份正式档".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -188,7 +188,7 @@ fn prune_keeps_newest_and_drops_older() -> TestResult {
     if loaded.gen != gens[3] || loaded.skipped != 0 {
         return Err(format!("剪枝后读档异常：{loaded:?}").into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -225,7 +225,7 @@ fn corrupt_newest_on_disk_falls_back() -> TestResult {
     if (y(&rt) - older).abs() > 1e-6 {
         return Err(format!("应退到上一份 y {older}，实际 {}", y(&rt)).into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -275,7 +275,7 @@ fn corrupt_slot_is_quarantined_so_it_cannot_crowd_out_good_ones() -> TestResult 
     if again.skipped != 0 {
         return Err(format!("留下的都该能读，却又跳了 {} 份", again.skipped).into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -306,7 +306,7 @@ fn quarantine_files_are_bounded_by_slots() -> TestResult {
     if bad_files(&dir) != 3 {
         return Err(format!("同名隔离应另存一份，实际 {}", bad_files(&dir)).into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -348,7 +348,7 @@ fn damaged_newest_heals_on_load() -> TestResult {
     if rt.world().tick != tick {
         return Err("自愈读档没把帧号对齐".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -362,7 +362,7 @@ fn empty_directory_is_reported() -> TestResult {
         Err(FileError::Empty) => {}
         other => return Err(format!("空目录应报 Empty，实际 {other:?}").into()),
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -425,7 +425,7 @@ fn foreign_scene_save_is_skipped_not_loaded() -> TestResult {
     if rt.world().tick != tick || (y(&rt) - pos).abs() > 0.0 {
         return Err("被拒的跨场景读档动了世界".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -464,7 +464,7 @@ fn older_version_save_is_skipped_but_kept_in_place() -> TestResult {
     if (y(&rt) - want).abs() > 1e-6 {
         return Err("读回来的不是自己那一份".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -500,7 +500,7 @@ fn load_from_reads_the_requested_generation() -> TestResult {
     if (y(&rt) - new_y).abs() > 1e-6 {
         return Err("读最新那份时高度不符".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -538,7 +538,7 @@ fn load_from_quarantines_the_damaged_generation() -> TestResult {
     if !bad_present {
         return Err("坏档没有留现场（.bad）".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -593,7 +593,7 @@ fn load_newest_skips_world_broken_generation() -> TestResult {
     if bad_files(&dir) != 0 {
         return Err("世界歪档被当成坏字节隔离了".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -640,7 +640,7 @@ fn load_from_rejects_world_broken_and_keeps_world() -> TestResult {
     if store.entries()?.len() != 2 || bad_files(&dir) != 0 {
         return Err("世界歪档被挪出了正式槽位".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -669,7 +669,7 @@ fn save_to_refuses_broken_world() -> TestResult {
     if !store.entries()?.is_empty() {
         return Err("拒写仍落了盘".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -702,7 +702,7 @@ fn commit_seq_refuses_a_save_superseded_by_rollback() -> TestResult {
     if after <= pinned {
         return Err(format!("屏障后的新代次应大于 {pinned}，实得 {after}").into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -734,7 +734,7 @@ fn corrupt_barrier_blocks_commit_until_quarantined() -> TestResult {
     if store.commit(&bytes)? != 2 {
         return Err("隔离坏屏障后应恢复可写并拿到 gen2".into());
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -783,6 +783,6 @@ fn independent_openers_commit_distinct_generations() -> TestResult {
             return Err(format!("gen {gen} 的内容被别的写入者覆盖").into());
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let _irs = std::fs::remove_dir_all(&dir);
     Ok(())
 }

@@ -1,14 +1,11 @@
 //! constraint：从 lib.rs 按域拆出（纯搬移，语义未改）。
 use super::*;
-use vxl_phys_narrow::ContactPoint;
-
 use crate::warm_match::match_warm_point;
-
+use vxl_phys_narrow::ContactPoint;
 mod friction;
 #[cfg(test)]
 mod point_bench;
 use friction::{friction_frame, material_of, tangent_setup};
-
 /// 切向目标：漂移回拉 + 传送带带速（K5）；带面在滑不回拉，各向同性 `belt==0` 逐位同旧式。
 fn tangential_target(
     warm_pt: Option<WarmPoint>,
@@ -138,7 +135,7 @@ fn mass_terms(ra: Vec3, f: &InvInertiaFrame, n: Vec3, d: (Vec3, Vec3)) -> ([f32;
     (terms, r1.dot(w2))
 }
 
-fn contact_masses(
+pub(crate) fn contact_masses(
     frames: &[InvInertiaFrame; 2],
     ra: Vec3,
     rb: Vec3,
@@ -158,12 +155,14 @@ fn contact_masses(
     let nmass = if kn > 1e-12 { 1.0 / kn } else { 0.0 };
     let tmass1 = if k1 > 1e-12 { 1.0 / k1 } else { 0.0 };
     let tmass2 = if k2 > 1e-12 { 1.0 / k2 } else { 0.0 };
-    let tcross = base * t1.dot(t2) + cr_a + cr_b;
     let k11 = if tmass1 > 0.0 { 1.0 / tmass1 } else { 0.0 };
     let k22 = if tmass2 > 0.0 { 1.0 / tmass2 } else { 0.0 };
-    let det = k11 * k22 - tcross * tcross;
+    let mut tc = base * t1.dot(t2);
+    tc = if fa.inv_mass > 0.0 { tc + cr_a } else { tc };
+    tc = if fb.inv_mass > 0.0 { tc + cr_b } else { tc };
+    let det = k11 * k22 - tc * tc;
     let inv = if det > 1e-12 { 1.0 / det } else { -1.0 };
-    (nmass, tmass1, tmass2, [k11, k22, tcross, inv])
+    (nmass, tmass1, tmass2, [k11, k22, tc, inv])
 }
 
 /// M1 软接触目标：返回 `(rhs, cfm)`（弹性 + speculative + 去穿透 bias；正则化 cfm）。

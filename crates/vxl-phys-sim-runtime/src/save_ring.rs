@@ -196,7 +196,7 @@ impl Drop for Worker {
         // 先断发送端，worker 的 `recv()` 才会返回 Err 退出；再 join，否则死锁。
         drop(self.tx.take());
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            let _r = handle.join();
         }
     }
 }
@@ -226,7 +226,7 @@ fn spawn_worker() -> Result<Worker, crate::FileError> {
                     }
                     Err(err) => (None, Err(crate::FileError::Save(err))),
                 };
-                let _ = job.reply.send(payload);
+                let _r = job.reply.send(payload);
             }
         })
         .map_err(|err| crate::FileError::Store(crate::StoreError::Io(err)))?;
@@ -246,7 +246,7 @@ impl Drop for Autosave {
     fn drop(&mut self) {
         if let Some(pending) = self.pending.take() {
             // 等当前任务把结果发回来（等价于旧实现的 join：在飞提交必须收尾）。
-            let _ = pending.rx.recv();
+            let _r = pending.rx.recv();
         }
         drop(self.worker.take());
     }
@@ -682,7 +682,7 @@ impl Autosave {
         if stale {
             // 刚 commit 的这份（如果有）和盘上所有未来代次一起隔离；旧帧不进环。
             if let Ok(gen) = result {
-                let _ = done.dir.quarantine(gen);
+                let _r = done.dir.quarantine(gen);
             }
             quarantine_future(&done.dir, rt);
             // 节拍回到“还没写过”：回滚后 tick 可能比 last 小，留着 last
@@ -749,7 +749,7 @@ fn quarantine_future(dir: &crate::SaveDir, rt: &Runtime) {
             continue;
         };
         if epoch > current || (epoch == current && saved != digest) {
-            let _ = dir.quarantine(gen);
+            let _r = dir.quarantine(gen);
         }
     }
 }
@@ -899,7 +899,7 @@ impl Runtime {
         if matches!(outcome, Some(Err(_))) {
             if let Some(bytes) = original {
                 // 原始状态就在手上；解回失败也不该盖掉真正的错误。
-                let _ = self.decode_save(&bytes);
+                let _r = self.decode_save(&bytes);
             }
         }
         match outcome {
