@@ -9,11 +9,7 @@ mod friction;
 mod point_bench;
 use friction::{friction_frame, material_of, tangent_setup};
 
-/// **切向目标速度** = 锚点漂移回拉 + **传送带带速**（K5）。
-///
-/// ⚠️ **带面在滑 ⇒ 不做锚点回拉**：回拉的目标是"材料点回正"，而带面上的分离**就是**真实滑移
-/// （同 `DRIFT_STICK_RATIO` 的判据）——两者对着干，实测稳态只能到 0.37 m/s 而带速是 0.6
-/// （`friction_anisotropy_contracts.rs` A2）。各向同性时 `belt` 恒 0 ⇒ 与旧式逐位相同。
+/// 切向目标：漂移回拉 + 传送带带速（K5）；带面在滑不回拉，各向同性 `belt==0` 逐位同旧式。
 fn tangential_target(
     warm_pt: Option<WarmPoint>,
     belt: f32,
@@ -29,8 +25,7 @@ fn tangential_target(
     }
 }
 
-/// 材质对的有效摩擦/恢复：摩擦按材质对组合（§4.4/§4.5）；静+动档 μ 随预解
-/// 相对切向速度在 [μk, μs] 线化过渡（vt 取首个接触点，确定性）。
+/// 材质对有效摩擦/恢复（§4.4/§4.5）：静+动档按首点预解切向速度在 [μk, μs] 线化。
 fn material_pair(bodies: &BodySet, m: &Manifold, a: usize, b: usize) -> (f32, f32) {
     let mat_a = material_of(bodies, a);
     let mat_b = material_of(bodies, b);
@@ -70,8 +65,7 @@ struct AnchorGeom {
     drift: Vec3,
 }
 
-/// 复用判定 + 有效几何：锚点世界分离 ≤ 回收半径 → 沿用锚点（深度/漂移
-/// 由锚点分离量推进）；否则按本帧裁剪点烘焙新锚点（la/lb 同源 ⇒ 初始分离 0）。
+/// 复用判定 + 有效几何：锚点世界分离 ≤ 回收半径沿用锚点，否则按本帧点烘焙（la/lb 同源）。
 #[allow(clippy::too_many_arguments)]
 fn resolve_anchor(
     cp: &ContactPoint,
@@ -94,8 +88,7 @@ fn resolve_anchor(
             let pb = pos_b + rot_b.mul_vec3(w.lb);
             let sep_v = pa - pb;
             if sep_v.length_squared() <= RECYCLE_DIST * RECYCLE_DIST {
-                // 有效深度 = 烘焙深度 + 当前累计分离沿法向的投影（非增量式
-                // 复合——烘焙深度全程不变，见 WarmPoint::depth0）。
+                // 有效深度 = 烘焙深度 + 当前分离沿法向投影（非增量，见 `WarmPoint::depth0`）。
                 AnchorGeom {
                     pt_world: (pa + pb) * 0.5,
                     depth: w.depth0 + sep_v.dot(normal),
@@ -130,7 +123,21 @@ fn resolve_anchor(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+fn mass_terms(ra: Vec3, f: &InvInertiaFrame, n: Vec3, d: (Vec3, Vec3)) -> ([f32; 3], f32) {
+    if f.inv_mass <= 0.0 {
+        return ([0.0; 3], 0.0);
+    }
+    let (t1, t2) = d;
+    let (r1, r2) = (ra.cross(t1), ra.cross(t2));
+    let (wn, w1, w2) = (f.apply(ra.cross(n)), f.apply(r1), f.apply(r2));
+    let terms = [
+        wn.cross(ra).dot(n),
+        w1.cross(ra).dot(t1),
+        w2.cross(ra).dot(t2),
+    ];
+    (terms, r1.dot(w2))
+}
+
 fn contact_masses(
     frames: &[InvInertiaFrame; 2],
     ra: Vec3,
@@ -139,11 +146,19 @@ fn contact_masses(
     t1: Vec3,
     t2: Vec3,
 ) -> (f32, f32, f32, [f32; 4]) {
-    let nmass = contact_mass(ra, rb, normal, &frames[0], &frames[1]);
-    let tmass1 = contact_mass(ra, rb, t1, &frames[0], &frames[1]);
-    let tmass2 = contact_mass(ra, rb, t2, &frames[0], &frames[1]);
-    // 切向联立解的交叉项（对角逐轴解的残差泵能问题，见 contact_mass_cross）。
-    let tcross = contact_mass_cross(ra, rb, t1, t2, &frames[0], &frames[1]);
+    let (fa, fb) = (&frames[0], &frames[1]);
+    let (ta, cr_a) = mass_terms(ra, fa, normal, (t1, t2));
+    let (tb, cr_b) = mass_terms(rb, fb, normal, (t1, t2));
+    let base = fa.inv_mass + fb.inv_mass;
+    let [kn, k1, k2] = [
+        base + ta[0] + tb[0],
+        base + ta[1] + tb[1],
+        base + ta[2] + tb[2],
+    ];
+    let nmass = if kn > 1e-12 { 1.0 / kn } else { 0.0 };
+    let tmass1 = if k1 > 1e-12 { 1.0 / k1 } else { 0.0 };
+    let tmass2 = if k2 > 1e-12 { 1.0 / k2 } else { 0.0 };
+    let tcross = base * t1.dot(t2) + cr_a + cr_b;
     let k11 = if tmass1 > 0.0 { 1.0 / tmass1 } else { 0.0 };
     let k22 = if tmass2 > 0.0 { 1.0 / tmass2 } else { 0.0 };
     let det = k11 * k22 - tcross * tcross;
@@ -171,8 +186,7 @@ fn soft_contact(
     };
     let pen = (depth - sp.slop).max(0.0);
     let bias = (erp_inv_dt * pen).min(sp.max_corr);
-    // 诊断记账（只计数，不改行为；见 `solve_accounting_take`）：累加到调用方的
-    // 栈上数组，每组解算结束一次性并入全局，热路径零原子/TLS 开销。
+    // 诊断记账（只计数，不改行为）：先累本地，每组结束后并入全局（热路径零原子/TLS）。
     acc.da[0] += 1;
     if depth < 0.0 {
         acc.da[1] += 1;
@@ -180,8 +194,7 @@ fn soft_contact(
     acc.da[2] += (spec.max(0.0) * 1000.0) as u64;
     acc.da[3] += (bias * 1000.0) as u64;
     let rhs = bias + if bounce > 0.0 { bounce } else { bounce - spec };
-    // 正则化：穿透接触 cfm=1（硬投影，支撑刚性）；speculative 接触 cfm<1
-    // （等效柔度 ω/ζ，限制迭代增益，深堆不依赖跨层链收敛——金样定标结论）。
+    // 正则化：穿透接触 cfm=1（硬投影）；speculative 接触 cfm<1（等效柔度，金样定标）。
     let cfm = if depth >= 0.0 {
         1.0
     } else if is_static_pair {
@@ -192,11 +205,7 @@ fn soft_contact(
     (rhs, cfm)
 }
 
-/// 切向锚点漂移回拉（Rapier 切向 rhs 同义）：目标 `v_t = (pa−pb)·t·inv_dt`，
-/// 由摩擦在锥内执行——粘着接触的材料点错位被回正（回收锚点 ⇒ 漂移为真实滑移量）。
-/// **切向回拉只在"非滑动"接触上做**（见 `DRIFT_STICK_RATIO` 注）：滑动接触的锚点
-/// 分离是**真实材料滑移**，回拉等于抹掉真实滑动、并 ∝ μ 地注转矩（角向残差主项）；
-/// 粘着接触的分离才是数值错位。判定用上一子步的暖启动冲量（零额外状态）。
+/// 切向锚点漂移回拉：只在非滑动接触上做（判定用上一子步暖启动冲量，见 `DRIFT_STICK_RATIO`）。
 fn tangential_drift(
     warm_pt: Option<WarmPoint>,
     mu: f32,
@@ -245,9 +254,7 @@ pub(crate) struct BuildCtx<'a> {
     pub(crate) acc: &'a mut crate::stats::SolveAcc,
 }
 
-/// 构建单个流形的接触约束（预计算质量项/bias/warm）。摩擦/恢复按材质对
-/// 组合（§4.4/§4.5）；静+动档 μ 随预解相对切向速度在 [μk, μs] 线化过渡
-/// （vt 取首个接触点，确定性）。切向基提升到流形级（原为每点重算）。
+/// 构建单个流形的接触约束（预计算质量项/bias/warm）；切向基提升到流形级。
 pub(crate) fn build_constraint(
     out: &mut Vec<ContactConstraint>,
     m: &Manifold,
@@ -265,11 +272,7 @@ pub(crate) fn build_constraint(
     let seg = crate::build_seg::sampled(m.a);
     let (mu, e) = crate::seg_time!(seg, 1, material_pair(bodies, m, a, b));
 
-    // 槽位表查找：索引给槽号，数据在稠密槽位里（回写按槽号原位写）。
-    //
-    // **键的第三维 = 特征空间**（`ContactPoints::space()`，**显式通道**）：同一体对会同时有多条
-    // 流形（复合体每个子形状一条），共用 `(a, b)` 键会相互覆盖 ⇒ 该对暖缓存整条失效。
-    // 非复合体恒 0 ⇒ 键退化为 `(a, b, 0)`。
+    // 槽位表：键的第三维是特征空间（复合体多流形共用 (a,b) 会覆盖）；非复合体恒 0。
     let warm_space = m.points.space() as u32;
     let (warm_slot, warmm) = warm.lookup((m.a, m.b, warm_space));
     // K5：各向异性 ⇒ 切向基取主轴投影 + 带速（`None` ⇒ 原路径，逐位不变）。
@@ -277,9 +280,7 @@ pub(crate) fn build_constraint(
     let (t1, t2, mu_stick, belt) = tangent_setup(frame, m.normal, mu);
     let pos_a = bodies.position[a];
     let pos_b = bodies.position[b];
-    // 接触回收（Rapier `contact_recycling` 同族）：锚点存双方体局部坐标，
-    // 帧间还原到世界系并只推进距离——锚点固定在材料点上 ⇒ 力臂/暖启动/
-    // 切向漂移判断跨帧稳定（裁剪点每帧重算的几何噪声被消除）。
+    // 接触回收：锚点存双方体局部坐标，帧间还原到世界系（力臂/暖启动/漂移稳定）。
     let rot_a = vxl_phys_core::Mat3::from_quat(bodies.rot(a));
     let rot_b = vxl_phys_core::Mat3::from_quat(bodies.rot(b));
     let frames = [

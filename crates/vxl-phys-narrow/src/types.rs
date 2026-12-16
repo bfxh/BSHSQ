@@ -175,9 +175,13 @@ pub(crate) const BOX_FACES: [((i8, i8, i8), [BoxSign; 4]); 6] = [
     ),
 ];
 
-/// 盒的体轴：`[R·X, R·Y, R·Z]`（与多面体填充逐位同源——同一 `rotate_vec3`）。
+/// 盒的体轴：`[R·X, R·Y, R·Z]`（同一 `rotate_vec3`）；精确恒等四元数位模式直接返回基向量。
 #[inline]
 pub(crate) fn box_axes(rot: Quat) -> [Vec3; 3] {
+    if (rot.x.to_bits() | rot.y.to_bits() | rot.z.to_bits()) == 0 && rot.w.to_bits() == 0x3f80_0000
+    {
+        return [Vec3::X, Vec3::Y, Vec3::Z];
+    }
     [
         rot.rotate_vec3(Vec3::X),
         rot.rotate_vec3(Vec3::Y),
@@ -185,8 +189,7 @@ pub(crate) fn box_axes(rot: Quat) -> [Vec3; 3] {
     ]
 }
 
-/// 姿态指纹（盒对轴缓存的键）：4×f32 位模式左旋混合——比 3 次四元数旋转廉价得多，
-/// 且键含体号 ⇒ 不同体不会互撞；同体同姿态必然同值 ⇒ **逐位透明**。
+/// 姿态指纹（盒对轴缓存键）：4×f32 位模式左旋混合；键含体号不互撞，同体同姿态同值 ⇒ 逐位透明。
 #[inline]
 pub(crate) fn rot_fp(rot: Quat) -> u64 {
     let mut h = rot.x.to_bits() as u64;
@@ -195,9 +198,7 @@ pub(crate) fn rot_fp(rot: Quat) -> u64 {
     h = h.rotate_left(13) ^ rot.w.to_bits() as u64;
     h
 }
-
-/// 面法线：轴分量带符号（±v 逐位精确，`rotate(-v) == -rotate(v)` 在
-/// 双叉积形式下成立）。
+/// 面法线：轴分量带符号（`rotate(-v) == -rotate(v)` 在双叉积形式下逐位成立）。
 #[inline]
 pub(crate) fn face_normal_of(axes: &[Vec3; 3], n: (i8, i8, i8)) -> Vec3 {
     let s = |a: i8, v: Vec3| if a > 0 { v } else { -v };
@@ -222,7 +223,6 @@ pub(crate) fn face_vertex(pos: Vec3, axes: &[Vec3; 3], half: Vec3, sg: BoxSign) 
     let t2 = axes[2] * (half.z * sg.2 as f32);
     pos + (t0 + t1) + t2
 }
-
 /// 世界空间多面体（局部多面体经刚体变换填充）。
 #[derive(Clone, Debug, Default)]
 pub struct WorldPoly {

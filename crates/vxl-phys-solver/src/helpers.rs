@@ -14,35 +14,9 @@ pub(crate) struct InvInertiaFrame {
 impl InvInertiaFrame {
     /// 与 `BodySet::apply_world_inv_inertia` 完全相同的浮点运算序（仅复用 rot）。
     #[inline]
-    fn apply(&self, l: Vec3) -> Vec3 {
+    pub(crate) fn apply(&self, l: Vec3) -> Vec3 {
         let lt = self.rot.transpose_mul_vec3(l);
         self.rot.mul_vec3(lt.mul_per_elem(self.diag))
-    }
-}
-
-#[allow(clippy::too_many_arguments)] // 接触质量项的规范参数集（M1 TGS-Soft 重构时收敛为结构体）
-pub(crate) fn contact_mass(
-    ra: Vec3,
-    rb: Vec3,
-    dir: Vec3,
-    a: &InvInertiaFrame,
-    b: &InvInertiaFrame,
-) -> f32 {
-    let mut k = a.inv_mass + b.inv_mass;
-    if a.inv_mass > 0.0 {
-        let rn = ra.cross(dir);
-        let w = a.apply(rn);
-        k += w.cross(ra).dot(dir);
-    }
-    if b.inv_mass > 0.0 {
-        let rn = rb.cross(dir);
-        let w = b.apply(rn);
-        k += w.cross(rb).dot(dir);
-    }
-    if k > 1e-12 {
-        1.0 / k
-    } else {
-        0.0
     }
 }
 
@@ -50,6 +24,7 @@ pub(crate) fn contact_mass(
 /// 同源）：k12 = J1ᵀ·M⁻¹·J2 = (im_a+im_b)·(d1·d2) + Σ (r×d1)ᵀ·I⁻¹·(r×d2)。
 /// 各向异性 K 下逐轴（对角）解会留正交残差并旋转能量——摩擦模式在大堆里
 /// 被泵成弹射（金样源码注释原文）；必须联立解。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)] // 与 contact_mass 同参数集（热路径内联）
 pub(crate) fn contact_mass_cross(
     ra: Vec3,
