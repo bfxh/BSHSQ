@@ -256,8 +256,8 @@
    "max_type_members": 31
   },
   "crates/vxl-phys-broad/src/bvh_phase.rs": {
-   "file_lines": 747,
-   "max_fn_lines": 98,
+   "file_lines": 741,
+   "max_fn_lines": 96,
    "max_type_members": 20
   },
   "crates/vxl-phys-broad/src/grid_phase.rs": {
@@ -266,8 +266,8 @@
    "max_type_members": 7
   },
   "crates/vxl-phys-broad/src/lib.rs": {
-   "file_lines": 535,
-   "max_fn_lines": 80,
+   "file_lines": 560,
+   "max_fn_lines": 90,
    "max_type_members": 0
   },
   "crates/vxl-phys-broad/src/shape.rs": {
@@ -276,7 +276,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-broad/src/trait_phase.rs": {
-   "file_lines": 129,
+   "file_lines": 147,
    "max_fn_lines": 22,
    "max_type_members": 16
   },
@@ -426,7 +426,7 @@
    "max_type_members": 11
   },
   "crates/vxl-phys-core/src/mem.rs": {
-   "file_lines": 647,
+   "file_lines": 658,
    "max_fn_lines": 35,
    "max_type_members": 12
   },
@@ -1116,9 +1116,9 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-integrate/src/lib.rs": {
-   "file_lines": 258,
-   "max_fn_lines": 38,
-   "max_type_members": 4
+   "file_lines": 323,
+   "max_fn_lines": 40,
+   "max_type_members": 5
   },
   "crates/vxl-phys-marine/src/lib.rs": {
    "file_lines": 33,
@@ -1441,7 +1441,7 @@
    "max_type_members": 7
   },
   "crates/vxl-phys-sim-runtime/src/lib.rs": {
-   "file_lines": 662,
+   "file_lines": 665,
    "max_fn_lines": 59,
    "max_type_members": 27
   },
@@ -1996,7 +1996,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/solver_impl.rs": {
-   "file_lines": 812,
+   "file_lines": 824,
    "max_fn_lines": 96,
    "max_type_members": 16
   },
@@ -2416,9 +2416,9 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/arenas.rs": {
-   "file_lines": 125,
-   "max_fn_lines": 12,
-   "max_type_members": 8
+   "file_lines": 144,
+   "max_fn_lines": 14,
+   "max_type_members": 10
   },
   "crates/vxl-phys/src/impact.rs": {
    "file_lines": 44,
@@ -2546,8 +2546,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_step.rs": {
-   "file_lines": 586,
-   "max_fn_lines": 192,
+   "file_lines": 614,
+   "max_fn_lines": 217,
    "max_type_members": 6
   },
   "crates/vxl-phys/src/world_step/added_mass.rs": {
@@ -2606,7 +2606,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_step/nan_guard.rs": {
-   "file_lines": 157,
+   "file_lines": 167,
    "max_fn_lines": 25,
    "max_type_members": 0
   },
@@ -3517,6 +3517,10 @@
    "fields": 0,
    "methods": 16
   },
+  "crates/vxl-phys-broad::BroadPhaseQuery": {
+   "fields": 7,
+   "methods": 0
+  },
   "crates/vxl-phys-broad::Bvh8": {
    "fields": 5,
    "methods": 31
@@ -3680,6 +3684,10 @@
   "crates/vxl-phys-core::StateBridge": {
    "fields": 0,
    "methods": 5
+  },
+  "crates/vxl-phys-core::StateVersions": {
+   "fields": 3,
+   "methods": 0
   },
   "crates/vxl-phys-core::SurfaceHit": {
    "fields": 3,
@@ -4107,7 +4115,7 @@
   },
   "crates/vxl-phys-integrate::Integrator": {
    "fields": 0,
-   "methods": 8
+   "methods": 10
   },
   "crates/vxl-phys-marine::MarineConfig": {
    "fields": 6,
@@ -4762,8 +4770,8 @@
    "methods": 3
   },
   "crates/vxl-phys::FrameArenas": {
-   "fields": 8,
-   "methods": 5
+   "fields": 10,
+   "methods": 6
   },
   "crates/vxl-phys::Frozen": {
    "fields": 5,
@@ -4913,13 +4921,13 @@
    "fields": 0,
    "methods": 6
   },
-  "crates/vxl-phys::StateVersions": {
-   "fields": 3,
-   "methods": 0
-  },
   "crates/vxl-phys::Stats": {
    "fields": 14,
    "methods": 2
+  },
+  "crates/vxl-phys::StepDelta": {
+   "fields": 4,
+   "methods": 0
   },
   "crates/vxl-phys::StressEval": {
    "fields": 3,

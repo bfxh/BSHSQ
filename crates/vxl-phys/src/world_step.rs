@@ -31,10 +31,11 @@ impl World {
             self.arenas.body_count_seen = body_count;
             self.arenas.versions.topology = self.arenas.versions.topology.wrapping_add(1);
         }
-        self.arenas.prev_active.clear();
-        self.arenas
-            .prev_active
-            .extend_from_slice(&self.arenas.active);
+        // 上一 tick 活跃表换进 prev_active，原 prev_active 缓冲清空后给本 tick 用：
+        // 避免每 tick 拷贝整个活跃列表；首子步收集后直接与 prev_active 比较版本变化。
+        std::mem::swap(&mut self.arenas.prev_active, &mut self.arenas.active);
+        self.arenas.active.clear();
+        self.arenas.pose_changed.clear();
         let mut ext_pose = Vec::new();
         let mut ext_vel = Vec::new();
         self.bodies.drain_hot_changes(&mut ext_pose, &mut ext_vel);
@@ -54,11 +55,12 @@ impl World {
         let external_any = !self.arenas.changed.is_empty();
         let dense_external = body_count > 0 && self.arenas.changed.len() == body_count;
         if !ext_pose.is_empty() {
-            // pose_changed 是**待宽相消费**集合：全睡早退帧不跑宽相，不能把外部搬动
-            // 睡眠/静态体的记录清掉；留到下一次真正跑宽相的首子步一起刷新。
+            // pending_pose 是**待宽相消费**集合：全睡早退帧不跑宽相，不能清掉；
+            // pose_changed 是本 tick 对外报告的外部改姿体号（StepDelta）。
             self.arenas.pose_changed.extend_from_slice(&ext_pose);
-            self.arenas.pose_changed.sort_unstable();
-            self.arenas.pose_changed.dedup();
+            self.arenas.pending_pose.extend_from_slice(&ext_pose);
+            self.arenas.pending_pose.sort_unstable();
+            self.arenas.pending_pose.dedup();
         }
         // 实测（Windows 24 线程、10 万体全睡、预沉降后）：段和 1.56 ms → 只剩这次扫描（~0.1 ms）。
         // 恒活跃场景第一个分块即短路，代价可忽略；静态体恒 `awake`，所以判据不能只看 awake。
@@ -110,22 +112,16 @@ impl World {
             contact_probe::on_substep(self, k);
         }
         // 首子步宽相已消费外部位姿变更（睡眠/静态叶刷完），清空待处理集合。
-        self.arenas.pose_changed.clear();
+        self.arenas.pending_pose.clear();
         self.domain_pass();
         // **转换窗口（V2）**：tick 末、各域轮次之后（契约卡的时间戳），下一 tick 宽相之前。
         // 默认关 ⇒ 首行短路（零代际）；开档时本拍提取的影子在**本拍末**才提交切换。
         self.conversion_pass();
-        for &ii in &self.arenas.active {
-            self.arenas.changed.mark(ii as usize);
-        }
         // 本 tick 所有内部热组写均已结束：清掉内部写标记并恢复外部追踪。
         self.bodies.clear_hot_touched();
         self.bodies.set_hot_tracking(true);
         if !self.arenas.changed.is_empty() {
             self.arenas.versions.pose = self.arenas.versions.pose.wrapping_add(1);
-        }
-        if self.arenas.prev_active.as_slice() != self.arenas.active.as_slice() {
-            self.arenas.versions.sleep = self.arenas.versions.sleep.wrapping_add(1);
         }
         self.tick += 1;
     }
@@ -373,6 +369,11 @@ impl World {
             for &ii in &active {
                 self.arenas.changed.mark(ii as usize);
             }
+            // 外部直接改 awake 位（或本 tick 首轮收集）导致的睡眠集合变化，要在首子步
+            // 宽相之前推进版本，宽相才能按版本整体失效旧查询缓存。
+            if active.as_slice() != self.arenas.prev_active.as_slice() {
+                self.arenas.versions.sleep = self.arenas.versions.sleep.wrapping_add(1);
+            }
         } else {
             // 非首子步：睡眠/静态体不会在子步之间变脏；只查活跃体并剔除被冻结的。
             nan_guard::guard_active(self, &mut active);
@@ -404,7 +405,7 @@ impl World {
         self.fluid_reaction_pass();
         self.timings.fields_us += vxl_phys_core::probe::us(t0);
         // 2) 速度积分。
-        integrate_velocity_pass(self, dt, &active);
+        integrate_velocity_pass(self, dt, &active, first);
         // 3) 宽相（先注入步长：速度自适应 fat 边距用）。
         //    **检测每步一次**（实验开关 `detect_once_per_tick` + 准静态判据）：
         //    非首子步且准静态时跳过宽相 + 窄相，复用本 tick 首子步的流形表。
@@ -420,18 +421,19 @@ impl World {
             let mut pairs = std::mem::take(&mut self.pairs);
             pairs.clear();
             let pose_changed: &[u32] = if first {
-                &self.arenas.pose_changed
+                &self.arenas.pending_pose
             } else {
                 &[]
             };
-            pairs.extend_from_slice(self.broad.compute_pairs_active_changed(
-                &self.bodies,
-                &self.hf_bounds,
-                &self.provider_bounds,
-                &active,
+            pairs.extend_from_slice(self.broad.compute_pairs_query(BroadPhaseQuery {
+                bodies: &self.bodies,
+                hf_bounds: &self.hf_bounds,
+                provider_bounds: &self.provider_bounds,
+                active: &active,
                 pose_changed,
-                self.jobs.as_ref(),
-            ));
+                versions: self.arenas.versions,
+                jobs: self.jobs.as_ref(),
+            }));
             self.timings.broadphase_us += vxl_phys_core::probe::us(t0);
             // 4) 窄相。
             let t0 = vxl_phys_core::probe::start();
@@ -460,15 +462,21 @@ impl World {
         // 直接交给求解器复用，省掉岛构建里的 N 扫描。有关节时 wake 可能新唤醒体，
         // 重建一次活跃索引保持旧语义。
         if !self.joints.is_empty() {
-            active.clear();
+            let mut rebuilt = std::mem::take(&mut self.arenas.rebuild_active);
+            rebuilt.clear();
             for i in 0..self.bodies.len() {
                 if self.bodies.is_dynamic_or_kinematic(i) && self.bodies.awake[i] {
-                    active.push(i as u32);
+                    rebuilt.push(i as u32);
                 }
             }
-            for &ii in &active {
+            if rebuilt.as_slice() != active.as_slice() {
+                self.arenas.versions.sleep = self.arenas.versions.sleep.wrapping_add(1);
+            }
+            for &ii in &rebuilt {
                 self.arenas.changed.mark(ii as usize);
             }
+            std::mem::swap(&mut active, &mut rebuilt);
+            self.arenas.rebuild_active = rebuilt;
         }
         self.solver.solve_active(
             &mut self.bodies,
@@ -488,10 +496,13 @@ impl World {
         // 并入本次被唤醒的体（`solver.woken()`），不再每子步扫 100k 全表。有关节时
         // `joints.solve` 也可能唤醒体，保守回退一次全表扫描。
         if self.joints.is_empty() {
+            let before = active.len();
             active.retain(|&ii| {
                 let i = ii as usize;
                 self.bodies.is_dynamic_or_kinematic(i) && self.bodies.awake[i]
             });
+            let slept = active.len() != before;
+            let had_woken = !self.solver.woken().is_empty();
             let mut added = false;
             for &ii in self.solver.woken() {
                 let i = ii as usize;
@@ -506,17 +517,26 @@ impl World {
                 active.sort_unstable();
                 active.dedup();
             }
+            if slept || had_woken {
+                self.arenas.versions.sleep = self.arenas.versions.sleep.wrapping_add(1);
+            }
         } else {
-            active.clear();
+            let mut rebuilt = std::mem::take(&mut self.arenas.rebuild_active);
+            rebuilt.clear();
             for i in 0..self.bodies.len() {
                 if self.bodies.is_dynamic_or_kinematic(i) && self.bodies.awake[i] {
-                    active.push(i as u32);
+                    rebuilt.push(i as u32);
                 }
+            }
+            if rebuilt.as_slice() != active.as_slice() {
+                self.arenas.versions.sleep = self.arenas.versions.sleep.wrapping_add(1);
             }
             for &ii in self.solver.woken() {
                 self.arenas.changed.mark(ii as usize);
             }
             self.solver.clear_woken();
+            std::mem::swap(&mut active, &mut rebuilt);
+            self.arenas.rebuild_active = rebuilt;
         }
         // 6.0) CCD 预算收口：**位置积分之前**限速（否则回扫窗口不等于真实位移，见 sweep.rs）。
         crate::world_ccd::sweep::clamp_flagged(self, dt, &active);
@@ -542,6 +562,7 @@ impl World {
             active.extend_from_slice(&spin_woken);
             active.sort_unstable();
             active.dedup();
+            self.arenas.versions.sleep = self.arenas.versions.sleep.wrapping_add(1);
         }
         self.arenas.active = active;
         reuse_manifolds
@@ -562,11 +583,18 @@ fn stabilization_pass(w: &mut World, dt: f32) {
     }
 }
 
-fn integrate_velocity_pass(w: &mut World, dt: f32, active: &[u32]) {
+fn integrate_velocity_pass(w: &mut World, dt: f32, active: &[u32], clear_all: bool) {
     let t0 = vxl_phys_core::probe::start();
     let maxl = w.config.max_linear_velocity;
     let maxa = w.config.max_angular_velocity;
-    Integrator::integrate_velocities_active(&mut w.bodies, active, Vec3::ZERO, dt, maxl, maxa);
+    Integrator::integrate_velocities_active_substep(
+        &mut w.bodies,
+        active,
+        Vec3::ZERO,
+        dt,
+        (maxl, maxa),
+        clear_all,
+    );
     w.timings.integrate_vel_us += vxl_phys_core::probe::us(t0);
 }
 

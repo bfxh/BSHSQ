@@ -3,15 +3,18 @@
 //! `HealthReport` = §3 稳定性报告 + **耦合审计**（`PLAN-COUPLING` C0）。
 use super::*;
 
-/// 世界状态单调版本号：各子系统缓存只需比较版本，不再各自记忆私有代际。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct StateVersions {
-    /// 位姿/速度或拓扑导致窄宽相可见状态变化时递增。
-    pub pose: u64,
-    /// 动态/运动学体的睡眠状态集合发生变化时递增。
-    pub sleep: u64,
-    /// 体数/静态结构/显式失效等拓扑变化时递增。
-    pub topology: u64,
+/// 一次 `World::step` 的统一只读变更视图：外部消费端（Runtime 快照、插值、音效/触觉）
+/// 都从这一份 delta 取数，不再各自拼 active/repaired/私有脏列表。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepDelta<'a> {
+    /// 本 tick 末的活跃体索引（动态/运动学且清醒，升序）。
+    pub active: &'a [u32],
+    /// 本 tick 精确变更体号（外部热写 + 活跃体 + 修复体 + 本步新唤醒体），去重。
+    pub changed: &'a [u32],
+    /// 本 tick 外部直接改过位姿的体号（升序去重；含睡眠/静态体）。
+    pub pose_changed: &'a [u32],
+    /// 本 tick 结束时的单调状态版本。
+    pub versions: StateVersions,
 }
 
 #[derive(Debug)]
@@ -23,14 +26,18 @@ pub struct FrameArenas {
     pub(crate) repaired: Vec<u32>,
     /// 本 tick 精确变更集（外部热写 + 活跃体 + 修复体 + 本步新唤醒体），去重。
     pub(crate) changed: vxl_phys_core::DirtySet,
-    /// 本 tick 外部直接改过位姿的体号（有序去重）：宽相据此刷新睡眠/静态叶。
+    /// 等待宽相消费的外部位姿改写体号（全睡帧跨 tick 保留，首子步后清空）。
+    pub(crate) pending_pose: Vec<u32>,
+    /// 本 tick 外部直接改过位姿的体号（StepDelta 用，升序去重）。
     pub(crate) pose_changed: Vec<u32>,
     /// 单调状态版本号。
     pub versions: StateVersions,
     /// 上次观测的体数，用于拓扑版本号递增。
     pub(crate) body_count_seen: usize,
-    /// 上一 tick 末的活跃体索引（睡眠版本号比较用）。
+    /// 上一 tick 末的活跃体索引（首子步检测外部唤醒/入睡变化；与 active 交换复用缓冲）。
     pub(crate) prev_active: Vec<u32>,
+    /// 关节路径重建活跃列表的 scratch（复用容量，避免子步内分配）。
+    pub(crate) rebuild_active: Vec<u32>,
 }
 
 impl FrameArenas {
@@ -40,10 +47,12 @@ impl FrameArenas {
             active: Vec::new(),
             repaired: Vec::new(),
             changed: vxl_phys_core::DirtySet::new(),
+            pending_pose: Vec::new(),
             pose_changed: Vec::new(),
             versions: StateVersions::default(),
             body_count_seen: 0,
             prev_active: Vec::new(),
+            rebuild_active: Vec::new(),
         }
     }
 
@@ -65,6 +74,16 @@ impl FrameArenas {
     /// 当前单调状态版本快照。
     pub fn versions(&self) -> StateVersions {
         self.versions
+    }
+
+    /// 本 tick 的统一变更视图（零分配借用，在下次 `step` 前有效）。
+    pub fn delta(&self) -> StepDelta<'_> {
+        StepDelta {
+            active: &self.active,
+            changed: self.changed.ids(),
+            pose_changed: &self.pose_changed,
+            versions: self.versions,
+        }
     }
 }
 

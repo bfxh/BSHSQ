@@ -42,9 +42,9 @@ pub struct BvhBroadPhase {
     pub(crate) cand_off: Vec<u32>,
     pub(crate) cand_len: Vec<u32>,
     pub(crate) cand_arena: Vec<u32>,
-    /// 上一帧「参与查询」有序索引（动态/运动学且清醒）——睡眠状态翻转检测用。
-    /// 与 `awake` 布尔位全表扫描等价，但只花 O(活跃体数)。
-    pub(crate) prev_active: Vec<u32>,
+    /// 上一次宽相查询看到的世界睡眠版本（`StateVersions::sleep`）。
+    /// 版本变化即等价于旧 `detect_sleep_flip` 的翻转帧：整体递增查询缓存代际。
+    pub(crate) sleep_version: Option<u64>,
     /// 诊断：上一帧各子阶段耗时（µs）：(AABB, 树更新/重建, 查询, 排序)。
     pub last_breakdown_us: (u64, u64, u64, u64),
     /// 诊断：上一帧候选总数（查询返回的候选条目数之和）——候选粒度/b 因子审计。
@@ -89,7 +89,7 @@ impl BvhBroadPhase {
             cand_off: Vec::new(),
             cand_len: Vec::new(),
             cand_arena: Vec::new(),
-            prev_active: Vec::new(),
+            sleep_version: None,
             last_breakdown_us: (0, 0, 0, 0),
             last_cand_total: 0,
             last_cand_split: (0, 0, 0, 0),
@@ -134,23 +134,23 @@ impl BvhBroadPhase {
 }
 
 impl BvhBroadPhase {
-    /// 0.5) 睡眠状态翻转检测（T2 查询缓存完备性的关键补丁）：任一体的
-    ///      「参与查询」位（动态且清醒）帧间变化 ⇒ 本帧全缓存失效。
-    ///      原因：睡眠侧不查询，其新邻居只能靠清醒侧查询兜底；而清醒侧
-    ///      可能因未逃出自身 fat 盒而复用旧候选表 → 漏对（不变式测试
-    ///      `bvh_pairs_match_brute_force_across_frames` 实测抓出）。
-    ///      完备性再证：两体 fat 盒均冻结且不相交时，精确盒（⊆ fat）不可能
-    ///      新相交——故「翻转帧」是唯一漏洞，翻转帧全体重查即封闭。
-    ///      确定性：只读 awake 位（纯状态），与线程数无关。
-    fn detect_sleep_flip(&mut self, active: &[u32]) -> bool {
-        let flip = self.prev_active.as_slice() != active;
-        if flip {
-            self.prev_active.clear();
-            self.prev_active.extend_from_slice(active);
-            // 代际失效 O(1)：不整表写 10 万条 cache_fat（实测翻转帧 ~0.5ms）。
-            self.bump_cache_epoch();
+    /// 0.5) 睡眠集合版本检查（取代逐帧比较 `prev_active` 列表）：
+    ///      `StateVersions::sleep` 递增表示任一体的「参与查询」位发生了变化。
+    ///      原因：睡眠侧不查询，其新邻居只能靠清醒侧查询兜底；而清醒侧可能因
+    ///      未逃出自身 fat 盒而复用旧候选表 → 漏对。版本变化 ⇒ 整体代际失效。
+    ///      确定性：只读单调版本号，与线程数无关。
+    fn sync_sleep_version(&mut self, versions: StateVersions) -> bool {
+        match self.sleep_version {
+            Some(v) if v == versions.sleep => false,
+            old => {
+                self.sleep_version = Some(versions.sleep);
+                if old.is_some() {
+                    // 代际失效 O(1)：不整表写 10 万条 cache_fat（实测翻转帧 ~0.5ms）。
+                    self.bump_cache_epoch();
+                }
+                true
+            }
         }
-        flip
     }
 
     /// 整体失效所有活跃体的查询缓存（O(1) 代际递增；回绕到 0 时清一次表）。
@@ -529,11 +529,11 @@ impl BroadPhase for BvhBroadPhase {
     /// （AABB 全量重算 + 树重建 + `cache_fat` 失效），正是状态回滚后需要的路径。
     fn invalidate(&mut self) {
         // 树本身也必须清空：否则小世界（n<32 走逐体 insert 分支）会把新叶插进旧树，
-        // 陈旧叶子与重复体号永久累积；同时清 prev_active，下一拍按翻转帧整体失效。
+        // 陈旧叶子与重复体号永久累积；同时清版本记忆，下一拍按翻转帧整体失效。
         self.tree.clear();
         self.leaves.clear();
         self.cache_fat.clear();
-        self.prev_active.clear();
+        self.sleep_version = None;
     }
 
     fn compute_pairs(
@@ -543,13 +543,23 @@ impl BroadPhase for BvhBroadPhase {
         provider_bounds: &[Aabb],
         jobs: &dyn JobSystem,
     ) -> &[(u32, u32)] {
+        // 无世界版本输入的兼容入口：保守清空缓存按完整重算处理，正确性优先。
+        self.invalidate();
         let dyns: Vec<u32> = (0..bodies.len() as u32)
             .filter(|&i| {
                 let i = i as usize;
                 bodies.is_dynamic_or_kinematic(i) && bodies.awake[i]
             })
             .collect();
-        self.compute_pairs_with_active_changed(bodies, hf_bounds, provider_bounds, &dyns, &[], jobs)
+        self.compute_pairs_with_query(BroadPhaseQuery {
+            bodies,
+            hf_bounds,
+            provider_bounds,
+            active: &dyns,
+            pose_changed: &[],
+            versions: StateVersions::default(),
+            jobs,
+        })
     }
 
     fn compute_pairs_active(
@@ -560,33 +570,20 @@ impl BroadPhase for BvhBroadPhase {
         active: &[u32],
         jobs: &dyn JobSystem,
     ) -> &[(u32, u32)] {
-        self.compute_pairs_with_active_changed(
+        self.invalidate();
+        self.compute_pairs_with_query(BroadPhaseQuery {
             bodies,
             hf_bounds,
             provider_bounds,
             active,
-            &[],
+            pose_changed: &[],
+            versions: StateVersions::default(),
             jobs,
-        )
+        })
     }
 
-    fn compute_pairs_active_changed(
-        &mut self,
-        bodies: &BodySet,
-        hf_bounds: &[Aabb],
-        provider_bounds: &[Aabb],
-        active: &[u32],
-        changed: &[u32],
-        jobs: &dyn JobSystem,
-    ) -> &[(u32, u32)] {
-        self.compute_pairs_with_active_changed(
-            bodies,
-            hf_bounds,
-            provider_bounds,
-            active,
-            changed,
-            jobs,
-        )
+    fn compute_pairs_query(&mut self, query: BroadPhaseQuery<'_>) -> &[(u32, u32)] {
+        self.compute_pairs_with_query(query)
     }
 
     fn query_aabb(&mut self, aabb: &Aabb, out: &mut Vec<u32>) {
@@ -642,18 +639,15 @@ impl BroadPhase for BvhBroadPhase {
 }
 
 impl BvhBroadPhase {
-    /// 宽相核心：调用方给出精确的活跃体有序索引（动态/运动学且清醒），以及本拍外部
-    /// 直接改过位姿的体号（可含睡眠/静态体）；增量阶段只碰这些体，其余沿用树内代理。
-    #[allow(clippy::too_many_arguments)]
-    fn compute_pairs_with_active_changed(
-        &mut self,
-        bodies: &BodySet,
-        hf_bounds: &[Aabb],
-        provider_bounds: &[Aabb],
-        dyns: &[u32],
-        changed: &[u32],
-        jobs: &dyn JobSystem,
-    ) -> &[(u32, u32)] {
+    /// 宽相核心：调用方通过 [`BroadPhaseQuery`] 给出精确活跃体有序索引、外部直接
+    /// 改过位姿的体号（可含睡眠/静态体）与世界单调版本；增量阶段只碰这些体。
+    fn compute_pairs_with_query(&mut self, query: BroadPhaseQuery<'_>) -> &[(u32, u32)] {
+        let bodies = query.bodies;
+        let hf_bounds = query.hf_bounds;
+        let provider_bounds = query.provider_bounds;
+        let dyns = query.active;
+        let changed = query.pose_changed;
+        let jobs = query.jobs;
         // 计时走跨目标探针（wasm32 无时钟；原生不变）。
         let t_aabb = vxl_phys_core::probe::start();
         self.pairs.clear();
@@ -671,8 +665,8 @@ impl BvhBroadPhase {
             },
         );
         let threads = jobs.threads();
-        // 0.5) 睡眠状态翻转检测（理由与完备性再证见私有方法的文档）：翻转帧全缓存失效。
-        let flip_frame = self.detect_sleep_flip(dyns);
+        // 0.5) 睡眠集合版本变化 ⇒ 翻转帧全缓存失效。
+        let flip_frame = self.sync_sleep_version(query.versions);
         // 全量 AABB 分支与「是否重建树」**解耦**（T2）：AABB 本就增量维护——
         // 仅首次（叶子未建）/ 体数变化（新体）需要全量重算（否则静态体 /
         // 睡眠体会带着零 AABB 进树）；纯「树链化超限」的重建 tick 复用现有

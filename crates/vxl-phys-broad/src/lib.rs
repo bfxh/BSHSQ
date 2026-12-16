@@ -22,7 +22,7 @@ pub mod wide;
 
 use std::collections::HashMap;
 
-use vxl_phys_core::{BodySet, JobSystem, Quat, Shape, Vec3};
+use vxl_phys_core::{BodySet, JobSystem, Quat, Shape, StateVersions, Vec3};
 
 pub use bvh::DynamicBvh;
 pub use bvh8::Bvh8;
@@ -434,16 +434,31 @@ mod tests {
         // 静态体与睡眠体都被直接搬进清醒体的范围（绕过 awake/活跃列表）。
         b.position[s as usize] = Vec3::new(0.5, 0.0, 0.0);
         b.position[sl as usize] = Vec3::new(-0.5, 0.0, 0.0);
-        let changed = [s, sl];
         let got = bp
-            .compute_pairs_active_changed(&b, &[], &[], &active, &changed, &SerialJobSystem)
+            .compute_pairs_query(BroadPhaseQuery {
+                bodies: &b,
+                hf_bounds: &[],
+                provider_bounds: &[],
+                active: &active,
+                pose_changed: &[s, sl],
+                versions: vxl_phys_core::StateVersions::default(),
+                jobs: &SerialJobSystem,
+            })
             .to_vec();
         let mut want = vec![(d.min(s), d.max(s)), (d.min(sl), d.max(sl))];
         want.sort_unstable();
         assert_eq!(got, want);
         // 无新外部位姿变更也应继续命中这批已移动的代理。
         let again = bp
-            .compute_pairs_active_changed(&b, &[], &[], &active, &[], &SerialJobSystem)
+            .compute_pairs_query(BroadPhaseQuery {
+                bodies: &b,
+                hf_bounds: &[],
+                provider_bounds: &[],
+                active: &active,
+                pose_changed: &[],
+                versions: vxl_phys_core::StateVersions::default(),
+                jobs: &SerialJobSystem,
+            })
             .to_vec();
         assert_eq!(again, want);
     }
@@ -486,13 +501,15 @@ mod tests {
             }
         }
         let mut bp = BvhBroadPhase::new(0.01);
+        let mut versions = vxl_phys_core::StateVersions::default();
         for frame in 0..80u32 {
             let n = b.len();
             let mut changed: Vec<u32> = Vec::new();
-            // 随机切睡眠（仅动态体）。
+            // 随机切睡眠（仅动态体）；睡眠集合变化同步推进世界版本号。
             for i in 0..n {
                 if b.is_dynamic(i) && next_u32(&mut rng).is_multiple_of(11) {
                     b.awake[i] = !b.awake[i];
+                    versions.sleep = versions.sleep.wrapping_add(1);
                 }
             }
             // 随机移动若干体（含睡眠/静态/活跃）并记录位置改写体号。
@@ -517,7 +534,15 @@ mod tests {
                 })
                 .collect();
             let got = bp
-                .compute_pairs_active_changed(&b, &[], &[], &active, &changed, &SerialJobSystem)
+                .compute_pairs_query(BroadPhaseQuery {
+                    bodies: &b,
+                    hf_bounds: &[],
+                    provider_bounds: &[],
+                    active: &active,
+                    pose_changed: &changed,
+                    versions,
+                    jobs: &SerialJobSystem,
+                })
                 .to_vec();
             let mut full = BvhBroadPhase::new(0.01);
             let want = full.compute_pairs(&b, &[], &[], &SerialJobSystem).to_vec();

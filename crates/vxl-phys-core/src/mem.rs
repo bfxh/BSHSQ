@@ -176,6 +176,17 @@ impl Default for Vel32 {
     }
 }
 
+/// 世界状态单调版本号：各子系统缓存只需比较版本，不再各自记忆私有代际。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StateVersions {
+    /// 位姿/速度或拓扑导致窄宽相可见状态变化时递增。
+    pub pose: u64,
+    /// 动态/运动学体的睡眠状态集合发生变化时递增。
+    pub sleep: u64,
+    /// 体数/静态结构/显式失效等拓扑变化时递增。
+    pub topology: u64,
+}
+
 /// 精确按体号记录的变更集（位图去重 + 按首次标脏顺序存 id）。
 ///
 /// 热数组的外部写入口用它在 O(1) 内记下“哪个体被写过”，替代过去只有全局

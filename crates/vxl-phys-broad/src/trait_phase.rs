@@ -1,6 +1,21 @@
 //! trait_phase：从 lib.rs 按域拆出（纯搬移，语义未改）。
 use super::*;
 
+/// 一次宽相查询的全部输入：把体集、边界表、帧变更视图与任务系统收口成一份契约。
+/// `active`/`pose_changed`/`versions` 都来自 `World` 的统一帧变更账，避免散参数漂移。
+pub struct BroadPhaseQuery<'a> {
+    pub bodies: &'a BodySet,
+    pub hf_bounds: &'a [Aabb],
+    pub provider_bounds: &'a [Aabb],
+    /// 本子步活跃体索引（升序、动态/运动学且清醒）。
+    pub active: &'a [u32],
+    /// 本拍被外部直接改过位姿的体号（升序去重，可含睡眠/静态体）。
+    pub pose_changed: &'a [u32],
+    /// 世界单调状态版本（宽相用 `sleep` 判定查询缓存代际）。
+    pub versions: StateVersions,
+    pub jobs: &'a dyn JobSystem,
+}
+
 pub trait BroadPhase {
     /// 输出确定性有序对（a < b，字典序升序，去重）。
     fn compute_pairs(
@@ -26,22 +41,25 @@ pub trait BroadPhase {
         self.compute_pairs(bodies, hf_bounds, provider_bounds, jobs)
     }
 
-    /// 同 [`Self::compute_pairs_active`]，并告知本拍被**外部直接改过位姿**的体号
-    /// （升序去重，可含睡眠/静态体）。默认实现遇非空变更退回全量 `compute_pairs`，
-    /// 保证任何自定义宽相都不会漏掉被搬动的睡眠/静态障碍物；增量实现可只更新这些叶。
-    fn compute_pairs_active_changed(
-        &mut self,
-        bodies: &BodySet,
-        hf_bounds: &[Aabb],
-        provider_bounds: &[Aabb],
-        active: &[u32],
-        changed: &[u32],
-        jobs: &dyn JobSystem,
-    ) -> &[(u32, u32)] {
-        if changed.is_empty() {
-            self.compute_pairs_active(bodies, hf_bounds, provider_bounds, active, jobs)
+    /// 统一版本/变更集查询入口：调用方通过 [`BroadPhaseQuery`] 传入活跃索引、
+    /// 外部位姿改写体号与单调状态版本。默认实现遇非空 `pose_changed` 退回全量
+    /// `compute_pairs`，保证任何自定义宽相都不会漏掉被搬动的睡眠/静态障碍物。
+    fn compute_pairs_query(&mut self, query: BroadPhaseQuery<'_>) -> &[(u32, u32)] {
+        if query.pose_changed.is_empty() {
+            self.compute_pairs_active(
+                query.bodies,
+                query.hf_bounds,
+                query.provider_bounds,
+                query.active,
+                query.jobs,
+            )
         } else {
-            self.compute_pairs(bodies, hf_bounds, provider_bounds, jobs)
+            self.compute_pairs(
+                query.bodies,
+                query.hf_bounds,
+                query.provider_bounds,
+                query.jobs,
+            )
         }
     }
 

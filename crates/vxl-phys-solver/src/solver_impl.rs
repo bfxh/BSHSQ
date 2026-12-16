@@ -104,20 +104,32 @@ impl ImpulseSolver {
         active: &[u32],
     ) {
         // 公开入口的释放档防御：契约仍要求升序去重的清醒动态/运动学索引，但外部
-        // 调用方传乱序/重复/过期索引时不能静默错解。快路径 O(k) 校验，不满足才
-        // 归一化（排序去重 + 过滤非清醒/静态/越界）。
+        // 调用方传乱序/重复/过期索引时不能静默错解。单趟同时校验「严格升序」与
+        // 「在界内 + 动态/运动学 + 清醒」；不满足才归一化（排序去重 + 过滤）。
         let n = bodies.len();
-        let valid = |ii: &u32| {
-            let i = *ii as usize;
-            i < n && bodies.is_dynamic_or_kinematic(i) && bodies.awake[i]
-        };
-        let fast = active.windows(2).all(|w| w[0] < w[1]) && active.iter().all(valid);
         self.island_awake.clear();
-        if fast {
-            self.island_awake.extend_from_slice(active);
-        } else {
+        self.island_awake.extend_from_slice(active);
+        let mut fast = true;
+        let mut prev: Option<u32> = None;
+        for &ii in &self.island_awake {
+            let i = ii as usize;
+            if prev.is_some_and(|p| ii <= p)
+                || i >= n
+                || !bodies.is_dynamic_or_kinematic(i)
+                || !bodies.awake[i]
+            {
+                fast = false;
+                break;
+            }
+            prev = Some(ii);
+        }
+        if !fast {
+            self.island_awake.clear();
             self.island_awake
-                .extend(active.iter().copied().filter(valid));
+                .extend(active.iter().copied().filter(|&ii| {
+                    let i = ii as usize;
+                    i < n && bodies.is_dynamic_or_kinematic(i) && bodies.awake[i]
+                }));
             self.island_awake.sort_unstable();
             self.island_awake.dedup();
         }

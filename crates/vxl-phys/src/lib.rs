@@ -15,10 +15,10 @@
 
 #![forbid(unsafe_code)]
 
-pub use vxl_phys_broad::{Aabb, BroadPhase, BvhBroadPhase, GridBroadPhase};
+pub use vxl_phys_broad::{Aabb, BroadPhase, BroadPhaseQuery, BvhBroadPhase, GridBroadPhase};
 pub use vxl_phys_core::{
     self as core, BodyId, BodySet, BodyType, FrictionModel, JobSystem, Material, PhaseArena,
-    PhysConfig, Preset, Quat, ScopedPool, SerialJobSystem, Shape, Vec3,
+    PhysConfig, Preset, Quat, ScopedPool, SerialJobSystem, Shape, StateVersions, Vec3,
 };
 pub use vxl_phys_field::{FieldRegistry, ForceField, GravityField};
 pub use vxl_phys_integrate::Integrator;

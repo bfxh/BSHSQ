@@ -110,14 +110,24 @@ pub(crate) fn guard_ids(world: &mut World, ids: &[u32]) {
 /// 首子步但热组未被外部改过：只需扫清醒标志收集活跃体，并对活跃体做脏值保护。
 pub(crate) fn collect_active(world: &mut World, active: &mut Vec<u32>) {
     active.clear();
-    for i in 0..world.bodies.len() {
-        if world.bodies.is_dynamic_or_kinematic(i) && world.bodies.awake[i] {
-            guard_one(world, i);
-            if world.bodies.awake[i] {
-                active.push(i as u32);
-            }
+    // 先按 awake 位图整表扫一遍（bitvec 迭代比逐位索引快），只碰醒着体的 body_type；
+    // 再只对候选中真正活跃的体做脏值检查（99% 睡眠体不付 records_finite 的钱）。
+    for (i, &awake) in world.bodies.awake.iter().enumerate() {
+        if awake && world.bodies.is_dynamic_or_kinematic(i) {
+            active.push(i as u32);
         }
     }
+    let mut w = 0usize;
+    for r in 0..active.len() {
+        let ii = active[r];
+        let i = ii as usize;
+        guard_one(world, i);
+        if world.bodies.awake[i] {
+            active[w] = ii;
+            w += 1;
+        }
+    }
+    active.truncate(w);
 }
 
 /// 活跃子集版本（非首子步）：只查活跃体；被冻结的体（awake → false）从列表中原地剔除。

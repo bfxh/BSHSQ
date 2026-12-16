@@ -62,9 +62,36 @@ impl Integrator {
         max_linear: f32,
         max_angular: f32,
     ) {
+        Self::integrate_velocities_active_substep(
+            bodies,
+            active,
+            gravity,
+            dt,
+            (max_linear, max_angular),
+            true,
+        );
+    }
+
+    /// 子步版速度积分：`clear_all` 仅在 tick 首子步为真（丢弃睡眠/静态体上残留的
+    /// 外部受力）；后续子步只有活跃体可能收到场/介质力，只清活跃体，省掉每子步
+    /// 对 10 万级 force/torque 数组的整表 fill（实测占 integrate_vel 大部分）。
+    pub fn integrate_velocities_active_substep(
+        bodies: &mut BodySet,
+        active: &[u32],
+        gravity: Vec3,
+        dt: f32,
+        max_speed: (f32, f32),
+        clear_all: bool,
+    ) {
+        let (max_linear, max_angular) = max_speed;
         for &ii in active {
             let i = ii as usize;
-            if i >= bodies.len() || !bodies.is_dynamic(i) || !bodies.awake[i] {
+            if i >= bodies.len() {
+                continue;
+            }
+            if !bodies.is_dynamic(i) || !bodies.awake[i] {
+                bodies.force[i] = Vec3::ZERO;
+                bodies.torque[i] = Vec3::ZERO;
                 continue;
             }
             let accel = gravity + bodies.force[i] * bodies.inv_mass[i];
@@ -80,9 +107,13 @@ impl Integrator {
             if ws > max_angular {
                 bodies.set_angvel_raw(i, wv * (max_angular / ws));
             }
+            bodies.force[i] = Vec3::ZERO;
+            bodies.torque[i] = Vec3::ZERO;
         }
-        bodies.force.fill(Vec3::ZERO);
-        bodies.torque.fill(Vec3::ZERO);
+        if clear_all {
+            bodies.force.fill(Vec3::ZERO);
+            bodies.torque.fill(Vec3::ZERO);
+        }
     }
 
     /// 位置积分：x += v·dt；q = integrate_angular(q, ω, dt)。
@@ -252,6 +283,40 @@ mod tests {
             assert_eq!(a.angvel(i), b.angvel(i), "angvel[{i}]");
             assert_eq!(a.force[i], b.force[i], "force[{i}]");
             assert_eq!(a.torque[i], b.torque[i], "torque[{i}]");
+        }
+    }
+
+    #[test]
+    fn active_substep_clears_only_active_accumulators() {
+        let mut b = velocity_case();
+        let active: Vec<u32> = (0..b.len())
+            .filter(|&i| b.is_dynamic_or_kinematic(i) && b.awake[i])
+            .map(|i| i as u32)
+            .collect();
+        let dt = 1.0 / 60.0;
+        let g = Vec3::new(0.0, -9.81, 0.0);
+        Integrator::integrate_velocities_active_substep(&mut b, &active, g, dt, (20.0, 30.0), true);
+        let sentinel = Vec3::new(1.5, -2.5, 3.5);
+        for i in 0..b.len() {
+            b.force[i] = sentinel;
+            b.torque[i] = sentinel;
+        }
+        Integrator::integrate_velocities_active_substep(
+            &mut b,
+            &active,
+            g,
+            dt,
+            (20.0, 30.0),
+            false,
+        );
+        for i in 0..b.len() {
+            if active.contains(&(i as u32)) {
+                assert_eq!(b.force[i], Vec3::ZERO, "active force[{i}]");
+                assert_eq!(b.torque[i], Vec3::ZERO, "active torque[{i}]");
+            } else {
+                assert_eq!(b.force[i], sentinel, "inactive force[{i}]");
+                assert_eq!(b.torque[i], sentinel, "inactive torque[{i}]");
+            }
         }
     }
 }
