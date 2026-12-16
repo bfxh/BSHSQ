@@ -42,7 +42,6 @@ pub(crate) struct PointConstraint {
     pub(crate) pt2: f32,
     /// 接触特征 ID（窄相来；warm 缓存回写用）。
     pub(crate) feature: u32,
-    pub(crate) warm: Option<WarmPoint>,
 }
 
 /// 软接触求解参数（每步预计算；由 `PhysConfig` 的 ω/ζ 档导出，Rapier 同构）。

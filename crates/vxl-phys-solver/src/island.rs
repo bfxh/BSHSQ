@@ -171,14 +171,13 @@ fn warm_start_apply(
     for c in cbuf.iter() {
         let (ai, bi) = (c.a as usize, c.b as usize);
         for p in &c.points[..c.npts as usize] {
-            if let Some(w) = p.warm {
-                if w.pn == 0.0 && w.pt1 == 0.0 && w.pt2 == 0.0 {
-                    continue;
-                }
-                let impulse = c.normal * w.pn + p.t1 * w.pt1 + p.t2 * w.pt2;
-                group_apply(lv, av, local_of, iw, im, ai, p.ra, impulse, true);
-                group_apply(lv, av, local_of, iw, im, bi, p.rb, impulse, false);
+            // 原先由 `Option<WarmPoint>` 判有无历史；None 时 pn/pt1/pt2 全 0，与零冲量同样跳过。
+            if p.pn == 0.0 && p.pt1 == 0.0 && p.pt2 == 0.0 {
+                continue;
             }
+            let impulse = c.normal * p.pn + p.t1 * p.pt1 + p.t2 * p.pt2;
+            group_apply(lv, av, local_of, iw, im, ai, p.ra, impulse, true);
+            group_apply(lv, av, local_of, iw, im, bi, p.rb, impulse, false);
         }
     }
 }

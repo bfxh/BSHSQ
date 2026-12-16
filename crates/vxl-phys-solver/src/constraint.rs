@@ -334,7 +334,6 @@ pub(crate) fn build_constraint(
             pt1: warm_pt.map(|w| w.pt1).unwrap_or(0.0),
             pt2: warm_pt.map(|w| w.pt2).unwrap_or(0.0),
             feature: cp.feature,
-            warm: warm_pt,
         };
         npts += 1;
     }

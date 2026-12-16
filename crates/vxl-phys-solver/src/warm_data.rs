@@ -171,18 +171,16 @@ impl WarmAdj {
 /// 稠密剪枝的清醒体版本：等价于「扫全表，删去 `seen != stamp && 双清醒`」，
 /// 但只沿清醒体的 `a` 侧链访问候选槽（双清醒对必然出现在它们的 `a` 体链上）。
 pub(crate) fn prune_warm_awake(
-    bodies: &BodySet,
+    bodies_awake: (&BodySet, &[u32]),
     warm_slots: &mut [(WarmKey, WarmManifold)],
     warm_index: &mut HashMap<WarmKey, u32>,
     warm_free: &mut Vec<u32>,
     warm_adj: &mut WarmAdj,
     stamp: u32,
 ) {
-    let n = bodies.len().min(warm_adj.head_a.len());
-    for x in 0..n {
-        if !bodies.is_dynamic_or_kinematic(x) || !bodies.awake[x] {
-            continue;
-        }
+    let (bodies, awake) = bodies_awake;
+    for &xi in awake {
+        let x = xi as usize;
         let mut cur = warm_adj.head_a[x];
         while cur != u32::MAX {
             let next = warm_adj.next_a[cur as usize];

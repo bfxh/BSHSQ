@@ -218,7 +218,9 @@ impl ImpulseSolver {
         let d_sg = vxl_phys_core::probe::us(t_sg);
         self.scatter_groups(bodies, islands, &gr, &mut bufs);
         let t_wc = vxl_phys_core::probe::start();
-        self.commit_warm_slots(bodies, manifolds, &mut bufs);
+        let awake_list = std::mem::take(&mut self.island_awake);
+        self.commit_warm_slots(bodies, &mut bufs, &awake_list);
+        self.island_awake = awake_list;
         let d_wc = vxl_phys_core::probe::us(t_wc);
         bufs.restore(self);
 
@@ -656,12 +658,7 @@ impl ImpulseSolver {
     /// 起点归零会导致数帧收敛变弱（穿透加深）。以「本调用是否刷新过」的
     /// 印章判定「流形是否仍在」：有流形且≥1 体清醒 ⇒ 必属清醒岛 ⇒ 必被
     /// 求解盖章；双睡的有流形但不被求解，两条规则都因「非双清醒」保留。
-    fn commit_warm_slots(
-        &mut self,
-        bodies: &BodySet,
-        manifolds: &[Manifold],
-        bufs: &mut GroupBufs,
-    ) {
+    fn commit_warm_slots(&mut self, bodies: &BodySet, bufs: &mut GroupBufs, awake: &[u32]) {
         let mut warm_slots = std::mem::take(&mut self.warm_slots);
         let mut warm_free = std::mem::take(&mut self.warm_free);
         let mut warm_index = std::mem::take(&mut self.warm_index);
@@ -688,21 +685,17 @@ impl ImpulseSolver {
                 }
             }
         }
-        if manifolds.is_empty() {
-            warm_slots.clear();
-            warm_index.clear();
-            warm_free.clear();
-            warm_adj.clear();
-        } else {
-            prune_warm_awake(
-                bodies,
-                &mut warm_slots,
-                &mut warm_index,
-                &mut warm_free,
-                &mut warm_adj,
-                stamp,
-            );
-        }
+        // 无流形时也走清醒体剪枝：全睡帧的活跃表为空 ⇒ O(1)；醒着但无接触的体
+        // 仍会被摘掉旧槽。旧「manifolds.is_empty() 就整表 clear」在全睡帧反复清
+        // 10 万级槽表/HashMap，实测偶发 20ms 尖峰，还顺带抹掉睡眠体的暖启动历史。
+        prune_warm_awake(
+            (bodies, awake),
+            &mut warm_slots,
+            &mut warm_index,
+            &mut warm_free,
+            &mut warm_adj,
+            stamp,
+        );
         self.warm_slots = warm_slots;
         self.warm_free = warm_free;
         self.warm_index = warm_index;
