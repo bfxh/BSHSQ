@@ -11,8 +11,8 @@ pub(crate) struct PointConstraint {
     pub(crate) nmass: f32,
     pub(crate) tmass1: f32,
     pub(crate) tmass2: f32,
-    /// 切向 2×2 矩阵交叉项 k12（联立解用；见 `contact_mass_cross`）。
-    pub(crate) tcross: f32,
+    /// 切向 2×2 预解矩阵 `[k11, k22, k12, inv]`（`inv<0` 无效；构建时一次算好，迭代零除法）。
+    pub(crate) tk: [f32; 4],
     /// 切向锚点漂移回拉目标（Rapier 切向 rhs 同义：`v_t → (pa−pb)·t·inv_dt`，
     /// 由摩擦在锥内执行；回收锚点使其为真实材料点错位，非裁剪几何噪声）。
     pub(crate) trhs1: f32,

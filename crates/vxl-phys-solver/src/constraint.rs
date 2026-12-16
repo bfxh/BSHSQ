@@ -138,19 +138,20 @@ fn contact_masses(
     normal: Vec3,
     t1: Vec3,
     t2: Vec3,
-) -> (f32, f32, f32, f32) {
+) -> (f32, f32, f32, [f32; 4]) {
     let nmass = contact_mass(ra, rb, normal, &frames[0], &frames[1]);
     let tmass1 = contact_mass(ra, rb, t1, &frames[0], &frames[1]);
     let tmass2 = contact_mass(ra, rb, t2, &frames[0], &frames[1]);
     // 切向联立解的交叉项（对角逐轴解的残差泵能问题，见 contact_mass_cross）。
     let tcross = contact_mass_cross(ra, rb, t1, t2, &frames[0], &frames[1]);
-    (nmass, tmass1, tmass2, tcross)
+    let k11 = if tmass1 > 0.0 { 1.0 / tmass1 } else { 0.0 };
+    let k22 = if tmass2 > 0.0 { 1.0 / tmass2 } else { 0.0 };
+    let det = k11 * k22 - tcross * tcross;
+    let inv = if det > 1e-12 { 1.0 / det } else { -1.0 };
+    (nmass, tmass1, tmass2, [k11, k22, tcross, inv])
 }
 
-/// —— M1 软接触目标（TGS-Soft 语义，Rapier 0.35 同构；深度为回收后有效值）——
-/// 返回 `(rhs, cfm)`：弹性 + speculative + 去穿透 bias 合成右端项与正则化系数。
-/// 弹性取预解相对法向速度；speculative 让浅缝（depth<0）一个 tick 内闭合剩余间隙
-/// （不再提前悬停）；去穿透用 `erp·(depth−slop)` 并钳 `max_corrective_velocity`。
+/// M1 软接触目标：返回 `(rhs, cfm)`（弹性 + speculative + 去穿透 bias；正则化 cfm）。
 fn soft_contact(
     depth: f32,
     vn: f32,
@@ -192,8 +193,7 @@ fn soft_contact(
 }
 
 /// 切向锚点漂移回拉（Rapier 切向 rhs 同义）：目标 `v_t = (pa−pb)·t·inv_dt`，
-/// 由摩擦在锥内执行——粘着接触的材料点错位被回正（回收锚点 ⇒ 漂移为
-/// 真实滑移量，非裁剪几何噪声；旧 shortcut 无锚点实测变差已回退）。
+/// 由摩擦在锥内执行——粘着接触的材料点错位被回正（回收锚点 ⇒ 漂移为真实滑移量）。
 /// **切向回拉只在"非滑动"接触上做**（见 `DRIFT_STICK_RATIO` 注）：滑动接触的锚点
 /// 分离是**真实材料滑移**，回拉等于抹掉真实滑动、并 ∝ μ 地注转矩（角向残差主项）；
 /// 粘着接触的分离才是数值错位。判定用上一子步的暖启动冲量（零额外状态）。
@@ -304,7 +304,7 @@ pub(crate) fn build_constraint(
         let g = resolve_anchor(cp, warm_pt, pos_a, pos_b, &rot_a, &rot_b, m.normal);
         let ra = g.pt_world - pos_a;
         let rb = g.pt_world - pos_b;
-        let (nmass, tmass1, tmass2, tcross) = contact_masses(&frames, ra, rb, m.normal, t1, t2);
+        let (nmass, tmass1, tmass2, tk) = contact_masses(&frames, ra, rb, m.normal, t1, t2);
         let va = bodies.velocity_at(a, ra);
         let vb = bodies.velocity_at(b, rb);
         let vn = (vb - va).dot(m.normal);
@@ -320,7 +320,7 @@ pub(crate) fn build_constraint(
             nmass,
             tmass1,
             tmass2,
-            tcross,
+            tk,
             trhs1,
             trhs2,
             la: g.la,

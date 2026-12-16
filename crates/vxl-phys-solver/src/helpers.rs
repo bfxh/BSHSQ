@@ -124,11 +124,9 @@ pub(crate) fn union_small_root(parent: &mut [u32], x: u32, y: u32) {
     }
 }
 
-/// 组内速度读取：局部索引 u32::MAX = 静态侧。静止体速度恒为精确 0
-/// （inv_mass=0 的旧路径空写不改变 0 值），读 Vec3::ZERO 与其 bit 级等价。
+/// 组内速度读取：`k` 是已解析的组内局部索引（`u32::MAX` = 静态侧）。
 #[inline]
-pub(crate) fn group_vel(lv: &[Vec3], av: &[Vec3], local_of: &[u32], i: usize, r: Vec3) -> Vec3 {
-    let k = local_of[i];
+pub(crate) fn group_vel(lv: &[Vec3], av: &[Vec3], k: u32, r: Vec3) -> Vec3 {
     if k == u32::MAX {
         Vec3::ZERO
     } else {
@@ -138,21 +136,19 @@ pub(crate) fn group_vel(lv: &[Vec3], av: &[Vec3], local_of: &[u32], i: usize, r:
 }
 
 /// 组内冲量施加：动态侧写 scratch；静态/越组侧跳过（旧路径为 inv_mass=0
-/// 的空写，数值结果相同）。
+/// 的空写，数值结果相同）。`k` 是已解析的组内局部索引。
 #[inline]
 #[allow(clippy::too_many_arguments)] // 组内热路径内联目标：避免引入打包结构体的额外构造成本
 pub(crate) fn group_apply(
     lv: &mut [Vec3],
     av: &mut [Vec3],
-    local_of: &[u32],
     iw: &[Mat3],
     im: &[f32],
-    i: usize,
+    k: u32,
     ra: Vec3,
     imp: Vec3,
     minus: bool,
 ) {
-    let k = local_of[i];
     if k == u32::MAX {
         return;
     }
