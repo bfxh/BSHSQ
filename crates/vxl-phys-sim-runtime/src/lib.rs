@@ -10,7 +10,7 @@
 //!
 //! 性能约束：正常路径每 tick 不分配（`Snapshot` 在构造期按体数预分配），
 //! 快照按场景插入序读取 SoA，顺序固定。
-//!
+//! `PHYSICS-FIDELITY-RULE: NO-SIMPLIFICATION`：本层是游戏/模拟运行时，不复制、不简化、不绕过物理规则；只做精确编排与读回，优化必须逐位等价。
 //! 叙事接入：`attach_story` 把 `vxl_story::StoryRunner` 挂上来之后，
 //! 剧情到终态或状态被判破损时，玩家驱动（`set_kinematic_*`）会被拒绝；
 //! 自由体照常演算。见 [`Runtime::story_allows_motion`]。

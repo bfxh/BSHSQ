@@ -3,8 +3,8 @@
 //! 数学（严格 f32）/ 质量属性 / 配置 / SoA 体数据 / 任务调度抽象。
 //! 规格：`docs/SPEC.md` §1 / §2.1 / §4 / §5。
 //!
-//! 硬性原则（§0）：零外部重依赖；确定性优先（表达式求值顺序固定、无 fast-math、无平台
-//! intrinsic、归约一律按索引有序进行）；`#![forbid(unsafe_code)]`。
+//! 硬性原则（§0）：零重依赖、严格 f32 确定性、无 fast-math/平台 intrinsic、有序归约；`#![forbid(unsafe_code)]`。
+//! `PHYSICS-FIDELITY-RULE: NO-SIMPLIFICATION`：物理规则不得简化；性能优化只能是逐位等价变换。
 
 #![forbid(unsafe_code)]
 
