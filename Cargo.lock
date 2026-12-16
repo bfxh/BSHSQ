@@ -1100,6 +1100,13 @@ name = "vxl-phys-marine"
 version = "0.1.0"
 
 [[package]]
+name = "vxl-phys-mcp"
+version = "0.1.0"
+dependencies = [
+ "vxl-phys",
+]
+
+[[package]]
 name = "vxl-phys-mech"
 version = "0.1.0"
 

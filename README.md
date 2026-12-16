@@ -67,6 +67,7 @@ crates/
 ├─ vxl-phys-field       力场注册表（重力/风/吸引）                    [骨架]
 ├─ vxl-phys-terrain     高度场账本（挖掘/包围盒）+ 稀疏体素 + 三角网
 ├─ vxl-phys-replay      状态哈希（FNV-1a→xxh3 可换）+ 回放记录器
+├─ vxl-phys-mcp         **AI 操控桥**：MCP 服务器（stdio/HTTP/WebSocket/TCP）+ 真实 World 工具 [零外部依赖]
 ├─ vxl-phys-sim         模拟器上层：场景 / 固定步时钟 / 快照（不依赖门面）
 ├─ vxl-phys-sim-runtime 模拟器运行时：Scene -> BSHSQ World，快照缓冲复用
 ├─ vxl-phys             门面 World（默认管线组装 + 体素/网格/喷涂/软体/流体的接入与判据）

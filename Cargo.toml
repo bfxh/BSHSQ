@@ -33,6 +33,8 @@ members = [
     "crates/vxl-phys-sim-runtime",
     # cli 排在 sim 层之后：`story` 子命令要调运行时与叙事层（DAG 要求被依赖者更早）。
     "crates/vxl-phys-cli",
+    # MCP/协议桥：只依赖门面 World，给 AI 与外部工具操控真实仿真场景。
+    "crates/vxl-phys-mcp",
 ]
 
 [workspace.package]
