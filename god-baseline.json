@@ -50,6 +50,11 @@
    "max_fn_lines": 77,
    "max_type_members": 0
   },
+  "crates/vxl-phys-acoustics/src/c0.rs": {
+   "file_lines": 88,
+   "max_fn_lines": 44,
+   "max_type_members": 2
+  },
   "crates/vxl-phys-acoustics/src/diffract.rs": {
    "file_lines": 125,
    "max_fn_lines": 67,
@@ -175,15 +180,35 @@
    "max_fn_lines": 36,
    "max_type_members": 5
   },
+  "crates/vxl-phys-acoustics/tests/c0_impulse.rs": {
+   "file_lines": 97,
+   "max_fn_lines": 41,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-aero/examples/w0_moist_parcel.rs": {
+   "file_lines": 122,
+   "max_fn_lines": 41,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-aero/examples/w12_shear_vortex.rs": {
+   "file_lines": 237,
+   "max_fn_lines": 106,
+   "max_type_members": 6
+  },
   "crates/vxl-phys-aero/examples/w1_gust_cost.rs": {
-   "file_lines": 206,
+   "file_lines": 207,
    "max_fn_lines": 66,
    "max_type_members": 0
   },
   "crates/vxl-phys-aero/examples/w1_gust_envelope.rs": {
-   "file_lines": 160,
+   "file_lines": 161,
    "max_fn_lines": 49,
    "max_type_members": 4
+  },
+  "crates/vxl-phys-aero/examples/w1_weather_dynamics.rs": {
+   "file_lines": 228,
+   "max_fn_lines": 57,
+   "max_type_members": 0
   },
   "crates/vxl-phys-aero/src/face.rs": {
    "file_lines": 79,
@@ -205,20 +230,80 @@
    "max_fn_lines": 15,
    "max_type_members": 0
   },
+  "crates/vxl-phys-aero/src/shear.rs": {
+   "file_lines": 200,
+   "max_fn_lines": 13,
+   "max_type_members": 10
+  },
   "crates/vxl-phys-aero/src/wake.rs": {
    "file_lines": 96,
    "max_fn_lines": 20,
    "max_type_members": 4
   },
+  "crates/vxl-phys-aero/src/weather.rs": {
+   "file_lines": 338,
+   "max_fn_lines": 40,
+   "max_type_members": 11
+  },
+  "crates/vxl-phys-aero/src/weather/atmosphere.rs": {
+   "file_lines": 70,
+   "max_fn_lines": 26,
+   "max_type_members": 5
+  },
+  "crates/vxl-phys-aero/src/weather/dynamics.rs": {
+   "file_lines": 422,
+   "max_fn_lines": 37,
+   "max_type_members": 10
+  },
+  "crates/vxl-phys-aero/src/weather/fallout.rs": {
+   "file_lines": 92,
+   "max_fn_lines": 40,
+   "max_type_members": 6
+  },
+  "crates/vxl-phys-aero/src/weather/rain.rs": {
+   "file_lines": 234,
+   "max_fn_lines": 44,
+   "max_type_members": 4
+  },
+  "crates/vxl-phys-aero/tests/common/mod.rs": {
+   "file_lines": 205,
+   "max_fn_lines": 68,
+   "max_type_members": 0
+  },
   "crates/vxl-phys-aero/tests/gust_envelope.rs": {
-   "file_lines": 246,
+   "file_lines": 247,
    "max_fn_lines": 38,
    "max_type_members": 3
   },
   "crates/vxl-phys-aero/tests/medium_field.rs": {
-   "file_lines": 86,
+   "file_lines": 87,
    "max_fn_lines": 19,
    "max_type_members": 0
+  },
+  "crates/vxl-phys-aero/tests/moist_parcel.rs": {
+   "file_lines": 772,
+   "max_fn_lines": 67,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-aero/tests/shear_wind.rs": {
+   "file_lines": 378,
+   "max_fn_lines": 55,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-aero/tests/warm_rain.rs": {
+   "file_lines": 793,
+   "max_fn_lines": 50,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-aero/tests/weather_dynamics.rs": {
+   "file_lines": 363,
+   "max_fn_lines": 42,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-aero/tests/weather_precipitation.rs": {
+   "file_lines": 451,
+   "max_fn_lines": 75,
+   "max_type_members": 2
   },
   "crates/vxl-phys-broad/src/aabb_util.rs": {
    "file_lines": 71,
@@ -395,6 +480,11 @@
    "max_fn_lines": 17,
    "max_type_members": 0
   },
+  "crates/vxl-phys-core/src/ice.rs": {
+   "file_lines": 130,
+   "max_fn_lines": 11,
+   "max_type_members": 6
+  },
   "crates/vxl-phys-core/src/interop.rs": {
    "file_lines": 367,
    "max_fn_lines": 30,
@@ -536,13 +626,18 @@
    "max_type_members": 6
   },
   "crates/vxl-phys-fluid/src/fluid_access.rs": {
-   "file_lines": 191,
+   "file_lines": 197,
    "max_fn_lines": 23,
    "max_type_members": 20
   },
   "crates/vxl-phys-fluid/src/fluid_access/lattice.rs": {
    "file_lines": 27,
    "max_fn_lines": 15,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-fluid/src/fluid_access/pond_layer.rs": {
+   "file_lines": 109,
+   "max_fn_lines": 26,
    "max_type_members": 0
   },
   "crates/vxl-phys-fluid/src/fluid_access/state.rs": {
@@ -553,6 +648,11 @@
   "crates/vxl-phys-fluid/src/fluid_access/wind.rs": {
    "file_lines": 85,
    "max_fn_lines": 39,
+   "max_type_members": 2
+  },
+  "crates/vxl-phys-fluid/src/fluid_access/wind_pressure.rs": {
+   "file_lines": 122,
+   "max_fn_lines": 42,
    "max_type_members": 2
   },
   "crates/vxl-phys-fluid/src/fluid_boundary.rs": {
@@ -631,9 +731,9 @@
    "max_type_members": 4
   },
   "crates/vxl-phys-fluid/src/system/domains.rs": {
-   "file_lines": 262,
+   "file_lines": 286,
    "max_fn_lines": 20,
-   "max_type_members": 3
+   "max_type_members": 4
   },
   "crates/vxl-phys-fluid/src/system/ext/mod.rs": {
    "file_lines": 20,
@@ -725,6 +825,11 @@
    "max_fn_lines": 83,
    "max_type_members": 7
   },
+  "crates/vxl-phys-fluid/tests/pond_layer.rs": {
+   "file_lines": 187,
+   "max_fn_lines": 23,
+   "max_type_members": 0
+  },
   "crates/vxl-phys-fluid/tests/reaction_sampling_probe.rs": {
    "file_lines": 314,
    "max_fn_lines": 49,
@@ -739,6 +844,11 @@
    "file_lines": 143,
    "max_fn_lines": 67,
    "max_type_members": 0
+  },
+  "crates/vxl-phys-fluid/tests/wind_pressure.rs": {
+   "file_lines": 282,
+   "max_fn_lines": 48,
+   "max_type_members": 4
   },
   "crates/vxl-phys-fluid/tests/wind_surface.rs": {
    "file_lines": 198,
@@ -1125,6 +1235,151 @@
    "max_fn_lines": 10,
    "max_type_members": 6
   },
+  "crates/vxl-phys-marine/src/wave.rs": {
+   "file_lines": 242,
+   "max_fn_lines": 33,
+   "max_type_members": 13
+  },
+  "crates/vxl-phys-marine/tests/hull.rs": {
+   "file_lines": 226,
+   "max_fn_lines": 72,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-marine/tests/wave.rs": {
+   "file_lines": 266,
+   "max_fn_lines": 35,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-mcp/src/authoring.rs": {
+   "file_lines": 661,
+   "max_fn_lines": 33,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-mcp/src/batch.rs": {
+   "file_lines": 177,
+   "max_fn_lines": 50,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-mcp/src/diff.rs": {
+   "file_lines": 331,
+   "max_fn_lines": 85,
+   "max_type_members": 2
+  },
+  "crates/vxl-phys-mcp/src/export.rs": {
+   "file_lines": 506,
+   "max_fn_lines": 37,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-mcp/src/game.rs": {
+   "file_lines": 560,
+   "max_fn_lines": 55,
+   "max_type_members": 19
+  },
+  "crates/vxl-phys-mcp/src/guide.rs": {
+   "file_lines": 68,
+   "max_fn_lines": 0,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-mcp/src/json.rs": {
+   "file_lines": 533,
+   "max_fn_lines": 36,
+   "max_type_members": 12
+  },
+  "crates/vxl-phys-mcp/src/lib.rs": {
+   "file_lines": 23,
+   "max_fn_lines": 0,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-mcp/src/main.rs": {
+   "file_lines": 120,
+   "max_fn_lines": 28,
+   "max_type_members": 3
+  },
+  "crates/vxl-phys-mcp/src/protocol.rs": {
+   "file_lines": 335,
+   "max_fn_lines": 50,
+   "max_type_members": 7
+  },
+  "crates/vxl-phys-mcp/src/query.rs": {
+   "file_lines": 582,
+   "max_fn_lines": 49,
+   "max_type_members": 5
+  },
+  "crates/vxl-phys-mcp/src/schemas.rs": {
+   "file_lines": 481,
+   "max_fn_lines": 90,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-mcp/src/snapshot.rs": {
+   "file_lines": 334,
+   "max_fn_lines": 35,
+   "max_type_members": 6
+  },
+  "crates/vxl-phys-mcp/src/tools.rs": {
+   "file_lines": 383,
+   "max_fn_lines": 58,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-mcp/src/transport/http.rs": {
+   "file_lines": 352,
+   "max_fn_lines": 28,
+   "max_type_members": 6
+  },
+  "crates/vxl-phys-mcp/src/transport/mod.rs": {
+   "file_lines": 167,
+   "max_fn_lines": 34,
+   "max_type_members": 4
+  },
+  "crates/vxl-phys-mcp/src/transport/stdio.rs": {
+   "file_lines": 22,
+   "max_fn_lines": 7,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-mcp/src/transport/tcp.rs": {
+   "file_lines": 61,
+   "max_fn_lines": 23,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-mcp/src/transport/ws.rs": {
+   "file_lines": 355,
+   "max_fn_lines": 36,
+   "max_type_members": 3
+  },
+  "crates/vxl-phys-mcp/src/wire.rs": {
+   "file_lines": 117,
+   "max_fn_lines": 55,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-mcp/tests/mcp_authoring.rs": {
+   "file_lines": 434,
+   "max_fn_lines": 106,
+   "max_type_members": 1
+  },
+  "crates/vxl-phys-mcp/tests/mcp_batch_export.rs": {
+   "file_lines": 529,
+   "max_fn_lines": 118,
+   "max_type_members": 1
+  },
+  "crates/vxl-phys-mcp/tests/mcp_contract.rs": {
+   "file_lines": 757,
+   "max_fn_lines": 119,
+   "max_type_members": 1
+  },
+  "crates/vxl-phys-mcp/tests/mcp_query.rs": {
+   "file_lines": 413,
+   "max_fn_lines": 85,
+   "max_type_members": 1
+  },
+  "crates/vxl-phys-mcp/tests/mcp_scene_edit.rs": {
+   "file_lines": 375,
+   "max_fn_lines": 114,
+   "max_type_members": 1
+  },
+  "crates/vxl-phys-mcp/tests/mcp_tuning_resources.rs": {
+   "file_lines": 374,
+   "max_fn_lines": 113,
+   "max_type_members": 1
+  },
   "crates/vxl-phys-mech/src/lib.rs": {
    "file_lines": 39,
    "max_fn_lines": 8,
@@ -1271,7 +1526,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-narrow/src/sat.rs": {
-   "file_lines": 451,
+   "file_lines": 450,
    "max_fn_lines": 76,
    "max_type_members": 0
   },
@@ -1313,6 +1568,11 @@
   "crates/vxl-phys-narrow/src/tests.rs": {
    "file_lines": 33,
    "max_fn_lines": 20,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-narrow/src/tests/axes_identity.rs": {
+   "file_lines": 23,
+   "max_fn_lines": 16,
    "max_type_members": 0
   },
   "crates/vxl-phys-narrow/src/tests/heightfield.rs": {
@@ -1917,7 +2177,7 @@
   },
   "crates/vxl-phys-solver/src/constraint.rs": {
    "file_lines": 355,
-   "max_fn_lines": 104,
+   "max_fn_lines": 98,
    "max_type_members": 6
   },
   "crates/vxl-phys-solver/src/constraint/friction.rs": {
@@ -1931,13 +2191,13 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/helpers.rs": {
-   "file_lines": 174,
-   "max_fn_lines": 30,
+   "file_lines": 145,
+   "max_fn_lines": 28,
    "max_type_members": 1
   },
   "crates/vxl-phys-solver/src/island.rs": {
-   "file_lines": 443,
-   "max_fn_lines": 84,
+   "file_lines": 440,
+   "max_fn_lines": 83,
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/island/rolling.rs": {
@@ -1946,7 +2206,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/joints.rs": {
-   "file_lines": 500,
+   "file_lines": 499,
    "max_fn_lines": 49,
    "max_type_members": 0
   },
@@ -1974,6 +2234,11 @@
    "file_lines": 102,
    "max_fn_lines": 21,
    "max_type_members": 3
+  },
+  "crates/vxl-phys-solver/src/joints/snapshot_api.rs": {
+   "file_lines": 15,
+   "max_fn_lines": 5,
+   "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/joints/solve.rs": {
    "file_lines": 355,
@@ -2014,6 +2279,11 @@
    "file_lines": 245,
    "max_fn_lines": 20,
    "max_type_members": 1
+  },
+  "crates/vxl-phys-solver/src/tests/equivalence_tests.rs": {
+   "file_lines": 122,
+   "max_fn_lines": 57,
+   "max_type_members": 0
   },
   "crates/vxl-phys-solver/src/types.rs": {
    "file_lines": 252,
@@ -2105,6 +2375,26 @@
    "max_fn_lines": 24,
    "max_type_members": 0
   },
+  "crates/vxl-phys-terrain/examples/w22_wetness.rs": {
+   "file_lines": 228,
+   "max_fn_lines": 64,
+   "max_type_members": 15
+  },
+  "crates/vxl-phys-terrain/examples/w22_wetness_cost.rs": {
+   "file_lines": 90,
+   "max_fn_lines": 24,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-terrain/examples/w31_snow_cost.rs": {
+   "file_lines": 79,
+   "max_fn_lines": 22,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-terrain/examples/w31_snow_pile.rs": {
+   "file_lines": 105,
+   "max_fn_lines": 57,
+   "max_type_members": 4
+  },
   "crates/vxl-phys-terrain/src/lib.rs": {
    "file_lines": 112,
    "max_fn_lines": 13,
@@ -2129,6 +2419,16 @@
    "file_lines": 369,
    "max_fn_lines": 58,
    "max_type_members": 7
+  },
+  "crates/vxl-phys-terrain/src/pond.rs": {
+   "file_lines": 94,
+   "max_fn_lines": 27,
+   "max_type_members": 5
+  },
+  "crates/vxl-phys-terrain/src/snow.rs": {
+   "file_lines": 302,
+   "max_fn_lines": 25,
+   "max_type_members": 21
   },
   "crates/vxl-phys-terrain/src/voxel.rs": {
    "file_lines": 224,
@@ -2165,9 +2465,29 @@
    "max_fn_lines": 55,
    "max_type_members": 6
   },
+  "crates/vxl-phys-terrain/src/wetness.rs": {
+   "file_lines": 240,
+   "max_fn_lines": 14,
+   "max_type_members": 15
+  },
+  "crates/vxl-phys-terrain/tests/pond.rs": {
+   "file_lines": 304,
+   "max_fn_lines": 28,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-terrain/tests/snow.rs": {
+   "file_lines": 300,
+   "max_fn_lines": 49,
+   "max_type_members": 0
+  },
   "crates/vxl-phys-terrain/tests/voronoi_parity.rs": {
    "file_lines": 105,
    "max_fn_lines": 30,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys-terrain/tests/wetness.rs": {
+   "file_lines": 392,
+   "max_fn_lines": 38,
    "max_type_members": 0
   },
   "crates/vxl-phys-wheeled/src/lib.rs": {
@@ -2415,6 +2735,61 @@
    "max_fn_lines": 102,
    "max_type_members": 0
   },
+  "crates/vxl-phys/examples/w13_pressure_cost.rs": {
+   "file_lines": 94,
+   "max_fn_lines": 37,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys/examples/w13_wind_setup.rs": {
+   "file_lines": 284,
+   "max_fn_lines": 67,
+   "max_type_members": 3
+  },
+  "crates/vxl-phys/examples/w21_rain_cloth.rs": {
+   "file_lines": 235,
+   "max_fn_lines": 36,
+   "max_type_members": 4
+  },
+  "crates/vxl-phys/examples/w21_rain_cost.rs": {
+   "file_lines": 107,
+   "max_fn_lines": 29,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys/examples/w23_pond_cost.rs": {
+   "file_lines": 247,
+   "max_fn_lines": 60,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys/examples/w23_pond_layer.rs": {
+   "file_lines": 362,
+   "max_fn_lines": 95,
+   "max_type_members": 17
+  },
+  "crates/vxl-phys/examples/w33_ice_friction.rs": {
+   "file_lines": 256,
+   "max_fn_lines": 83,
+   "max_type_members": 5
+  },
+  "crates/vxl-phys/examples/w33_ice_probe.rs": {
+   "file_lines": 199,
+   "max_fn_lines": 45,
+   "max_type_members": 5
+  },
+  "crates/vxl-phys/examples/w41_tornado.rs": {
+   "file_lines": 520,
+   "max_fn_lines": 47,
+   "max_type_members": 13
+  },
+  "crates/vxl-phys/examples/w42_wave_roll.rs": {
+   "file_lines": 228,
+   "max_fn_lines": 58,
+   "max_type_members": 5
+  },
+  "crates/vxl-phys/examples/w43_hail.rs": {
+   "file_lines": 396,
+   "max_fn_lines": 42,
+   "max_type_members": 7
+  },
   "crates/vxl-phys/src/arenas.rs": {
    "file_lines": 144,
    "max_fn_lines": 14,
@@ -2426,7 +2801,7 @@
    "max_type_members": 5
   },
   "crates/vxl-phys/src/lib.rs": {
-   "file_lines": 55,
+   "file_lines": 56,
    "max_fn_lines": 0,
    "max_type_members": 0
   },
@@ -2546,7 +2921,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_step.rs": {
-   "file_lines": 614,
+   "file_lines": 617,
    "max_fn_lines": 217,
    "max_type_members": 6
   },
@@ -2595,6 +2970,11 @@
    "max_fn_lines": 14,
    "max_type_members": 2
   },
+  "crates/vxl-phys/src/world_step/hail.rs": {
+   "file_lines": 235,
+   "max_fn_lines": 61,
+   "max_type_members": 8
+  },
   "crates/vxl-phys/src/world_step/medium.rs": {
    "file_lines": 297,
    "max_fn_lines": 45,
@@ -2620,10 +3000,20 @@
    "max_fn_lines": 80,
    "max_type_members": 12
   },
+  "crates/vxl-phys/src/world_step/rain.rs": {
+   "file_lines": 528,
+   "max_fn_lines": 37,
+   "max_type_members": 23
+  },
   "crates/vxl-phys/src/world_step/splat_dynamics.rs": {
    "file_lines": 58,
    "max_fn_lines": 16,
    "max_type_members": 0
+  },
+  "crates/vxl-phys/src/world_step/tornado.rs": {
+   "file_lines": 301,
+   "max_fn_lines": 30,
+   "max_type_members": 16
   },
   "crates/vxl-phys/src/world_step/viscous.rs": {
    "file_lines": 270,
@@ -2631,8 +3021,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_step/wind.rs": {
-   "file_lines": 57,
-   "max_fn_lines": 17,
+   "file_lines": 71,
+   "max_fn_lines": 24,
    "max_type_members": 0
   },
   "crates/vxl-phys/src/world_struct.rs": {
@@ -2676,9 +3066,9 @@
    "max_type_members": 9
   },
   "crates/vxl-phys/src/world_struct/ext/impact.rs": {
-   "file_lines": 28,
-   "max_fn_lines": 4,
-   "max_type_members": 1
+   "file_lines": 179,
+   "max_fn_lines": 25,
+   "max_type_members": 10
   },
   "crates/vxl-phys/src/world_struct/ext/mesh.rs": {
    "file_lines": 97,
@@ -2686,7 +3076,7 @@
    "max_type_members": 6
   },
   "crates/vxl-phys/src/world_struct/ext/mod.rs": {
-   "file_lines": 49,
+   "file_lines": 51,
    "max_fn_lines": 0,
    "max_type_members": 0
   },
@@ -2726,7 +3116,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/tests/aero_wake.rs": {
-   "file_lines": 208,
+   "file_lines": 209,
    "max_fn_lines": 29,
    "max_type_members": 0
   },
@@ -2935,9 +3325,19 @@
    "max_fn_lines": 40,
    "max_type_members": 0
   },
+  "crates/vxl-phys/tests/hail_impact.rs": {
+   "file_lines": 333,
+   "max_fn_lines": 41,
+   "max_type_members": 3
+  },
   "crates/vxl-phys/tests/idle_early_exit.rs": {
-   "file_lines": 125,
+   "file_lines": 119,
    "max_fn_lines": 24,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys/tests/impact_journal_s1.rs": {
+   "file_lines": 288,
+   "max_fn_lines": 56,
    "max_type_members": 0
   },
   "crates/vxl-phys/tests/joint_break.rs": {
@@ -2946,8 +3346,8 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/tests/kinematic_contracts.rs": {
-   "file_lines": 350,
-   "max_fn_lines": 54,
+   "file_lines": 348,
+   "max_fn_lines": 52,
    "max_type_members": 0
   },
   "crates/vxl-phys/tests/kinematic_load_contracts.rs": {
@@ -3050,6 +3450,31 @@
    "max_fn_lines": 40,
    "max_type_members": 0
   },
+  "crates/vxl-phys/tests/w13_pressure_wiring.rs": {
+   "file_lines": 108,
+   "max_fn_lines": 29,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys/tests/w21_rain.rs": {
+   "file_lines": 510,
+   "max_fn_lines": 59,
+   "max_type_members": 0
+  },
+  "crates/vxl-phys/tests/w23_pond_layer.rs": {
+   "file_lines": 329,
+   "max_fn_lines": 76,
+   "max_type_members": 11
+  },
+  "crates/vxl-phys/tests/w33_ice_contracts.rs": {
+   "file_lines": 421,
+   "max_fn_lines": 44,
+   "max_type_members": 5
+  },
+  "crates/vxl-phys/tests/w41_tornado.rs": {
+   "file_lines": 754,
+   "max_fn_lines": 47,
+   "max_type_members": 2
+  },
   "crates/vxl-phys/tests/warm_counter_probe.rs": {
    "file_lines": 82,
    "max_fn_lines": 58,
@@ -3066,7 +3491,7 @@
    "max_type_members": 0
   },
   "crates/vxl-phys/tests/wind_liquid.rs": {
-   "file_lines": 91,
+   "file_lines": 92,
    "max_fn_lines": 34,
    "max_type_members": 0
   },
@@ -3220,6 +3645,11 @@
    "max_fn_lines": 16,
    "max_type_members": 0
   },
+  "scripts/fidelity_gate.py": {
+   "file_lines": 68,
+   "max_fn_lines": 27,
+   "max_type_members": 0
+  },
   "scripts/gate_probe.py": {
    "file_lines": 161,
    "max_fn_lines": 25,
@@ -3290,6 +3720,11 @@
    "max_fn_lines": 15,
    "max_type_members": 0
   },
+  "scripts/render_c0.py": {
+   "file_lines": 192,
+   "max_fn_lines": 56,
+   "max_type_members": 0
+  },
   "scripts/render_compare.py": {
    "file_lines": 190,
    "max_fn_lines": 35,
@@ -3334,6 +3769,11 @@
    "file_lines": 163,
    "max_fn_lines": 47,
    "max_type_members": 0
+  },
+  "scripts/validate_c0.py": {
+   "file_lines": 310,
+   "max_fn_lines": 54,
+   "max_type_members": 1
   }
  },
  "types": {
@@ -3352,6 +3792,10 @@
   "(root)::Preds": {
    "fields": 6,
    "methods": 4
+  },
+  "(root)::Reject": {
+   "fields": 0,
+   "methods": 1
   },
   "(root)::Row": {
    "fields": 4,
@@ -3396,6 +3840,10 @@
   "crates/vxl-phys-acoustics::Box6": {
    "fields": 3,
    "methods": 2
+  },
+  "crates/vxl-phys-acoustics::C0Impulse": {
+   "fields": 2,
+   "methods": 0
   },
   "crates/vxl-phys-acoustics::Clip": {
    "fields": 2,
@@ -3486,12 +3934,20 @@
    "methods": 2
   },
   "crates/vxl-phys-aero::AeroConfig": {
-   "fields": 5,
+   "fields": 6,
    "methods": 0
   },
   "crates/vxl-phys-aero::AeroState": {
    "fields": 7,
    "methods": 8
+  },
+  "crates/vxl-phys-aero::Atmosphere": {
+   "fields": 5,
+   "methods": 3
+  },
+  "crates/vxl-phys-aero::CloudParcel": {
+   "fields": 5,
+   "methods": 10
   },
   "crates/vxl-phys-aero::Env": {
    "fields": 3,
@@ -3502,12 +3958,68 @@
    "methods": 0
   },
   "crates/vxl-phys-aero::Frozen": {
-   "fields": 4,
+   "fields": 6,
    "methods": 0
+  },
+  "crates/vxl-phys-aero::LateBadWind": {
+   "fields": 2,
+   "methods": 0
+  },
+  "crates/vxl-phys-aero::MoistParcel": {
+   "fields": 3,
+   "methods": 11
+  },
+  "crates/vxl-phys-aero::Orbit": {
+   "fields": 5,
+   "methods": 0
+  },
+  "crates/vxl-phys-aero::PendingStep": {
+   "fields": 4,
+   "methods": 1
+  },
+  "crates/vxl-phys-aero::RainChange": {
+   "fields": 2,
+   "methods": 0
+  },
+  "crates/vxl-phys-aero::RainPacket": {
+   "fields": 5,
+   "methods": 6
+  },
+  "crates/vxl-phys-aero::RankineVortex": {
+   "fields": 3,
+   "methods": 7
+  },
+  "crates/vxl-phys-aero::ShearWind": {
+   "fields": 4,
+   "methods": 10
   },
   "crates/vxl-phys-aero::WakeSource": {
    "fields": 4,
    "methods": 1
+  },
+  "crates/vxl-phys-aero::WarmRain": {
+   "fields": 4,
+   "methods": 3
+  },
+  "crates/vxl-phys-aero::WaterMixing": {
+   "fields": 4,
+   "methods": 1
+  },
+  "crates/vxl-phys-aero::WeatherBudget": {
+   "fields": 3,
+   "methods": 0
+  },
+  "crates/vxl-phys-aero::WeatherDomain": {
+   "fields": 8,
+   "methods": 9
+  },
+  "crates/vxl-phys-aero::WeatherLedger": {
+   "fields": 9,
+   "methods": 2
+  },
+  "crates/vxl-phys-aero::WeatherSample": {
+   "fields": 8,
+   "methods": 0
   },
   "crates/vxl-phys-aero::WindGust": {
    "fields": 7,
@@ -3596,6 +4108,10 @@
   "crates/vxl-phys-core::FrictionModel": {
    "fields": 0,
    "methods": 1
+  },
+  "crates/vxl-phys-core::IceTier": {
+   "fields": 4,
+   "methods": 2
   },
   "crates/vxl-phys-core::InteropContact": {
    "fields": 4,
@@ -3787,7 +4303,7 @@
   },
   "crates/vxl-phys-fluid::ParticleState": {
    "fields": 0,
-   "methods": 3
+   "methods": 4
   },
   "crates/vxl-phys-fluid::Reading": {
    "fields": 7,
@@ -3802,6 +4318,10 @@
    "methods": 0
   },
   "crates/vxl-phys-fluid::SurfaceLattice": {
+   "fields": 2,
+   "methods": 0
+  },
+  "crates/vxl-phys-fluid::SurfacePressure": {
    "fields": 2,
    "methods": 0
   },
@@ -4119,6 +4639,86 @@
   },
   "crates/vxl-phys-marine::MarineConfig": {
    "fields": 6,
+   "methods": 0
+  },
+  "crates/vxl-phys-marine::StokesWave": {
+   "fields": 5,
+   "methods": 13
+  },
+  "crates/vxl-phys-mcp::BestHit": {
+   "fields": 5,
+   "methods": 0
+  },
+  "crates/vxl-phys-mcp::Cli": {
+   "fields": 3,
+   "methods": 2
+  },
+  "crates/vxl-phys-mcp::DiffPart": {
+   "fields": 2,
+   "methods": 0
+  },
+  "crates/vxl-phys-mcp::FilteredJoints": {
+   "fields": 3,
+   "methods": 0
+  },
+  "crates/vxl-phys-mcp::GameSession": {
+   "fields": 2,
+   "methods": 23
+  },
+  "crates/vxl-phys-mcp::HttpRequest": {
+   "fields": 4,
+   "methods": 0
+  },
+  "crates/vxl-phys-mcp::HttpResponse": {
+   "fields": 3,
+   "methods": 6
+  },
+  "crates/vxl-phys-mcp::Json": {
+   "fields": 0,
+   "methods": 19
+  },
+  "crates/vxl-phys-mcp::JsonError": {
+   "fields": 2,
+   "methods": 0
+  },
+  "crates/vxl-phys-mcp::McpServer": {
+   "fields": 1,
+   "methods": 7
+  },
+  "crates/vxl-phys-mcp::Must": {
+   "fields": 0,
+   "methods": 6
+  },
+  "crates/vxl-phys-mcp::ParsedBody": {
+   "fields": 8,
+   "methods": 0
+  },
+  "crates/vxl-phys-mcp::Parser": {
+   "fields": 3,
+   "methods": 0
+  },
+  "crates/vxl-phys-mcp::RayHit": {
+   "fields": 3,
+   "methods": 0
+  },
+  "crates/vxl-phys-mcp::RemovalMaps": {
+   "fields": 3,
+   "methods": 0
+  },
+  "crates/vxl-phys-mcp::RpcError": {
+   "fields": 2,
+   "methods": 6
+  },
+  "crates/vxl-phys-mcp::SessionHandle": {
+   "fields": 1,
+   "methods": 4
+  },
+  "crates/vxl-phys-mcp::WorldSnapshot": {
+   "fields": 6,
+   "methods": 4
+  },
+  "crates/vxl-phys-mcp::WsFrame": {
+   "fields": 3,
    "methods": 0
   },
   "crates/vxl-phys-mech::JointParams": {
@@ -4657,13 +5257,25 @@
    "fields": 3,
    "methods": 0
   },
+  "crates/vxl-phys-terrain::EdgeStats": {
+   "fields": 4,
+   "methods": 0
+  },
   "crates/vxl-phys-terrain::Field": {
    "fields": 6,
    "methods": 2
   },
+  "crates/vxl-phys-terrain::Frozen": {
+   "fields": 12,
+   "methods": 0
+  },
   "crates/vxl-phys-terrain::HalfSpaceSet": {
    "fields": 2,
    "methods": 7
+  },
+  "crates/vxl-phys-terrain::Ledger": {
+   "fields": 3,
+   "methods": 0
   },
   "crates/vxl-phys-terrain::MeshGrid": {
    "fields": 4,
@@ -4673,9 +5285,25 @@
    "fields": 3,
    "methods": 1
   },
+  "crates/vxl-phys-terrain::PondConfig": {
+   "fields": 2,
+   "methods": 0
+  },
+  "crates/vxl-phys-terrain::PondSpawner": {
+   "fields": 5,
+   "methods": 5
+  },
+  "crates/vxl-phys-terrain::Readings": {
+   "fields": 15,
+   "methods": 0
+  },
   "crates/vxl-phys-terrain::SeedGrid": {
    "fields": 6,
    "methods": 6
+  },
+  "crates/vxl-phys-terrain::SnowLayer": {
+   "fields": 11,
+   "methods": 21
   },
   "crates/vxl-phys-terrain::SurfaceMesh": {
    "fields": 2,
@@ -4696,6 +5324,14 @@
   "crates/vxl-phys-terrain::VoxelVolume": {
    "fields": 10,
    "methods": 24
+  },
+  "crates/vxl-phys-terrain::WetnessConfig": {
+   "fields": 3,
+   "methods": 0
+  },
+  "crates/vxl-phys-terrain::WetnessGrid": {
+   "fields": 9,
+   "methods": 15
   },
   "crates/vxl-phys-wheeled::BrushTire": {
    "fields": 5,
@@ -4774,11 +5410,23 @@
    "methods": 6
   },
   "crates/vxl-phys::Frozen": {
-   "fields": 5,
+   "fields": 12,
    "methods": 0
   },
   "crates/vxl-phys::GateEval": {
    "fields": 10,
+   "methods": 1
+  },
+  "crates/vxl-phys::HailConfig": {
+   "fields": 4,
+   "methods": 0
+  },
+  "crates/vxl-phys::HailCrater": {
+   "fields": 8,
+   "methods": 0
+  },
+  "crates/vxl-phys::HailExt": {
+   "fields": 0,
    "methods": 1
   },
   "crates/vxl-phys::HealthReport": {
@@ -4795,11 +5443,15 @@
   },
   "crates/vxl-phys::ImpactExt": {
    "fields": 0,
-   "methods": 1
+   "methods": 7
   },
   "crates/vxl-phys::ImpactRecord": {
    "fields": 5,
    "methods": 0
+  },
+  "crates/vxl-phys::ImpactStream": {
+   "fields": 0,
+   "methods": 10
   },
   "crates/vxl-phys::Jitter": {
    "fields": 7,
@@ -4808,6 +5460,10 @@
   "crates/vxl-phys::KinematicExt": {
    "fields": 0,
    "methods": 3
+  },
+  "crates/vxl-phys::Knob": {
+   "fields": 5,
+   "methods": 0
   },
   "crates/vxl-phys::Knobs": {
    "fields": 7,
@@ -4833,6 +5489,10 @@
    "fields": 12,
    "methods": 0
   },
+  "crates/vxl-phys::Outcome": {
+   "fields": 11,
+   "methods": 0
+  },
   "crates/vxl-phys::Perf": {
    "fields": 7,
    "methods": 0
@@ -4844,6 +5504,10 @@
   "crates/vxl-phys::PhaseTimings": {
    "fields": 7,
    "methods": 1
+  },
+  "crates/vxl-phys::Pinned": {
+   "fields": 2,
+   "methods": 0
   },
   "crates/vxl-phys::Point": {
    "fields": 2,
@@ -4861,6 +5525,10 @@
    "fields": 2,
    "methods": 17
   },
+  "crates/vxl-phys::RainSystem": {
+   "fields": 23,
+   "methods": 12
+  },
   "crates/vxl-phys::Reaction": {
    "fields": 0,
    "methods": 3
@@ -4870,11 +5538,11 @@
    "methods": 0
   },
   "crates/vxl-phys::Reading": {
-   "fields": 4,
+   "fields": 13,
    "methods": 0
   },
   "crates/vxl-phys::Readings": {
-   "fields": 5,
+   "fields": 17,
    "methods": 0
   },
   "crates/vxl-phys::ReconSummary": {
@@ -4913,6 +5581,14 @@
    "fields": 7,
    "methods": 0
   },
+  "crates/vxl-phys::Scratch": {
+   "fields": 3,
+   "methods": 0
+  },
+  "crates/vxl-phys::Shot": {
+   "fields": 3,
+   "methods": 0
+  },
   "crates/vxl-phys::SoftDomain": {
    "fields": 3,
    "methods": 0
@@ -4944,6 +5620,14 @@
   "crates/vxl-phys::TickFirst": {
    "fields": 2,
    "methods": 0
+  },
+  "crates/vxl-phys::Tornado": {
+   "fields": 6,
+   "methods": 16
+  },
+  "crates/vxl-phys::TriGrid": {
+   "fields": 9,
+   "methods": 3
   },
   "crates/vxl-phys::VoxelConversionExt": {
    "fields": 0,

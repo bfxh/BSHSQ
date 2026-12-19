@@ -43,7 +43,7 @@ impl World {
             pairs: Vec::new(),
             manifolds: Vec::new(),
             ccd_manifolds: Vec::new(),
-            impacts: Vec::new(),
+            impacts: ext::ImpactStream::default(),
             hf_bounds: Vec::new(),
             providers: Providers::default(),
             provider_bounds: Vec::new(),

@@ -37,6 +37,6 @@ impl World {
         }
         // 受体腿（布 × 风 / 液 × 风）在 `wind.rs`（本文件受 god 门棘轮）。
         wind::config_cloths(&mut self.soft.cloths, cfg, delta);
-        wind::drive_liquids(&mut self.fluids, st, cfg.drag_coefficient, dt);
+        wind::drive_liquids(&mut self.fluids, st, cfg, dt);
     }
 }

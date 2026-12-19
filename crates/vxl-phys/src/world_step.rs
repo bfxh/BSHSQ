@@ -17,6 +17,9 @@ mod splat_dynamics;
 mod viscous;
 
 pub mod contact_probe;
+pub mod hail; // W4.3 冰雹冲击（调用方驱动；门面不调用 ⇒ 默认档零影响）
+pub mod rain; // W2.1 雨滴粒子（调用方驱动；门面不调用 ⇒ 默认档零影响）
+pub mod tornado; // W4.1 龙卷风场（调用方驱动；门面不调用 ⇒ 默认档零影响）
 
 impl World {
     /// 推进一个固定 60Hz tick（内部按 config.substeps 细分，§4.2）。
@@ -97,7 +100,7 @@ impl World {
             }
             self.timings = PhaseTimings::default();
             // 外部热写可能已改状态、NaN 修复更会真改状态：只要走过热组收口，就不能再宣称“本帧零状态变化”（否则 runtime 快照复用会停在修复前/写入前的旧值）。
-            self.impacts.clear(); // 全睡帧无新冲击：别让感官/破坏消费端重放上一 tick 的旧快照
+            self.impacts.begin_tick(self.tick); // 全睡帧无新冲击：并入日志并清掉本 tick 缓冲，别让消费端重放旧快照
             self.idle = !external_any;
             self.tick += 1;
             return;

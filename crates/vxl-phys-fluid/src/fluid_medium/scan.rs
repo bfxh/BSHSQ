@@ -10,12 +10,12 @@ use crate::grid::UniformGrid;
 use crate::system::FluidSystem;
 use vxl_phys_core::Vec3;
 
-/// 遍历 `x` 所在格的 3×3×3 邻域，对每个**格内**流体粒子回调 `f(索引, W(r))`。
-/// 格与格内顺序 = 均匀网格的既定次序（确定性；与 `sample` 逐位同序）。
+/// 遍历 `x` 所在格的 3×3×3 邻域，对每个**格内**粒子回调 `f(索引, W(r))`；格与格内顺序 = 均匀网格的既定次序（确定性；与 `sample` 逐位同序）。
+/// `n_fluid` = 只采流体粒子（`sample`/`deposit` 口径）；传 `usize::MAX` 则**含边界粒子**（`wind_pressure` 算表面法线用：靠壁粒子要把壁面那一侧的"固体质量"算进梯度，才不会被误判成自由表面）。
 // 单行签名 + `#[rustfmt::skip]`：args-gate 按"逗号数+1"计形参，**竖排 + 尾逗号会多算一个**
 // （7 个形参被读成 8 ⇒ 撞 soft 阈值）。本仓既有同款先例。
 #[rustfmt::skip]
-pub(super) fn for_each_neighbor(grid: &UniformGrid, pos: &[Vec3], x: Vec3, h2: f32, k6: f32, n_fluid: usize, mut f: impl FnMut(usize, f32)) {
+pub(crate) fn for_each_neighbor(grid: &UniformGrid, pos: &[Vec3], x: Vec3, h2: f32, k6: f32, n_fluid: usize, mut f: impl FnMut(usize, f32)) {
     if grid.nz == 0 {
         return;
     }

@@ -12,7 +12,6 @@
 //!
 //! **开关语义**：门面 `World::set_aero` 显式开启 ⇒ `Option` 槽默认 `None` ⇒ **默认档逐位不变**
 //! （零成本短路，与 `angular_reaction` / 卡上窄相同款先例）。
-
 #![forbid(unsafe_code)]
 
 use vxl_phys_core::Vec3;
@@ -29,12 +28,13 @@ pub struct AeroConfig {
     /// **动量槽的等效空气质量**（kg）：**0 = 运动学背景**（吸收动量不改风速，现行默认）；
     /// 有限值 ⇒ 风速按 `v = wind + absorbed/air_mass` 变化（"大气那一半"参与动量交换）。
     pub air_mass: f32,
+    pub pressure_coefficient: f32, // W1.3 液面法向风压系数（Jeffreys 遮蔽）；0 = 关（默认档）
 }
 
 // 紧凑写法（god 门 file_lines / max_fn 棘轮）：`#[rustfmt::skip]` 保持单行 impl，本仓既有先例。
 #[rustfmt::skip]
 impl Default for AeroConfig {
-    fn default() -> Self { Self { air_density: 1.225, drag_coefficient: 1.0, lift_slope: 5.0, wind: [0.0; 3], air_mass: 0.0 } }
+    fn default() -> Self { Self { air_density: 1.225, drag_coefficient: 1.0, lift_slope: 5.0, wind: [0.0; 3], air_mass: 0.0, pressure_coefficient: 0.0 } }
 }
 
 mod face;
@@ -42,9 +42,9 @@ mod face;
 mod gust;
 /// **空气作为 `MediumField`**（`medium.rs`）：气动域既能对面元施力，也能被介质消费者采样。
 mod medium;
-/// **空间尾流**（`wake.rs`）：障碍物下游的速度亏损区；`wakes` 为空 ⇒ 逐位等同均匀风场。
+pub mod shear;
 mod wake;
-
+pub mod weather;
 pub use face::{face_force, face_force_tri, face_force_with_lift};
 pub use gust::WindGust;
 pub use wake::WakeSource;

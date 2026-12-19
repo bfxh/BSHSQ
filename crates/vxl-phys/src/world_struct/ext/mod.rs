@@ -33,6 +33,8 @@ pub use field::FieldExt;
 pub use fluid::FluidExt;
 pub use hull::HullExt;
 pub use impact::ImpactExt;
+// 字段类型只到 crate 内：`World.impacts` 是 `pub(crate)`，把它做成 `pub` 等于把内部表示漏给调用方。
+pub(crate) use impact::ImpactStream;
 pub use mesh::MeshExt;
 pub use narrowtier::NarrowTierExt;
 pub use provider::ProviderExt;

@@ -31,6 +31,7 @@ fn scene(wind: [f32; 3]) -> World {
         lift_slope: 5.0,
         wind,
         air_mass: 0.0, // 运动学背景（本文件测单向那一半；双向账见 fluid 的 wind_surface.rs）
+        pressure_coefficient: 0.0, // W1.3 法向风压：关（本文件只测切向那一腿）
     });
     w
 }

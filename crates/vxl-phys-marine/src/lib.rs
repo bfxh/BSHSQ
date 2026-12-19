@@ -1,8 +1,8 @@
 //! # vxl-phys-marine
-//!
-//! 船只（§1 vxl-phys-marine）：浮力采样/波浪耦合 —— ⚠️ **参数骨架**：只有 `MarineConfig`，**无消费方**（2026-10-05 更正：原写 "M2+ 落地"，与实情不符）。
+//! 船只（§1 vxl-phys-marine）：浮力采样/波浪耦合 —— ⚠️ **参数骨架**：`MarineConfig` 无消费方（2026-10-05 更正：原写 "M2+ 落地"，与实情不符）；W4.2 起 `wave` 有实体（Stokes 二阶波列 + Bernoulli 压强）。
 
 #![forbid(unsafe_code)]
+pub mod wave;
 
 #[derive(Clone, Copy, Debug)]
 pub struct MarineConfig {

@@ -56,6 +56,7 @@ fn air() -> AeroState {
         lift_slope: 5.0,
         wind: [8.0, 0.0, 2.0],
         air_mass: 0.0,
+        pressure_coefficient: 0.0, // W1.3 法向风压：关
     })
 }
 

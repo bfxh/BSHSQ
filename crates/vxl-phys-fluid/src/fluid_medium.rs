@@ -2,7 +2,7 @@
 use super::*;
 use scan::{for_each_neighbor, poly6_scan};
 
-mod scan;
+pub(crate) mod scan; // 邻域扫描的单一真源：`wind_pressure`（表面法线）也要复用。
 
 /// **介质场：`MediumField` 的第一个真实现**（ADR 0008/0009 的交互通道；`ROUTE.md` §4
 /// 「刚体↔液体」格的第一刀 2a）。

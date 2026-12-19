@@ -56,6 +56,7 @@ vxl-phys-fluid = { version = "0.1.0", path = "crates/vxl-phys-fluid" }
 vxl-phys-aero = { version = "0.1.0", path = "crates/vxl-phys-aero" }
 vxl-phys-soft = { version = "0.1.0", path = "crates/vxl-phys-soft" }
 vxl-phys-terrain = { version = "0.1.0", path = "crates/vxl-phys-terrain" }
+vxl-phys-marine = { version = "0.1.0", path = "crates/vxl-phys-marine" }
 # GPU 档（§8/M4）：统一入口 wgpu（Vulkan/Metal/DX12/WebGPU 由它自选 ⇒ **不绑厂商**）。
 # 钉版本 + 基线登记理由见 scripts/deps-baseline.json。
 wgpu = "30"
