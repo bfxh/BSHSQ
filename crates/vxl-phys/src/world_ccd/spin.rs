@@ -29,7 +29,21 @@ pub(crate) struct SpinSave {
 
 /// **积分前**挑出"每子步角位移 > skin"的运动学体并暂时清零其角速度（位置积分不转它们）。
 /// 返回的计划交给 [`spin_advance`] 在积分后按 N 份补上。
+#[cfg(test)]
 pub(crate) fn spin_prepass(world: &mut World, dt: f32) -> (Vec<SpinSave>, Vec<Vec3>) {
+    let active: Vec<u32> = (0..world.bodies.len())
+        .filter(|&i| world.bodies.is_dynamic_or_kinematic(i) && world.bodies.awake[i])
+        .map(|i| i as u32)
+        .collect();
+    spin_prepass_active(world, dt, &active)
+}
+
+/// 同 [`spin_prepass`]，但只扫调用方给的活跃体索引（升序）；不再全表扫 `body_type`。
+pub(crate) fn spin_prepass_active(
+    world: &mut World,
+    dt: f32,
+    active: &[u32],
+) -> (Vec<SpinSave>, Vec<Vec3>) {
     if !s2_enabled(&world.config) || !dt.is_finite() || dt <= 0.0 {
         return (Vec::new(), Vec::new());
     }
@@ -41,8 +55,9 @@ pub(crate) fn spin_prepass(world: &mut World, dt: f32) -> (Vec<SpinSave>, Vec<Ve
     //    一上来就快照全体位置 = 10 万体场景每子步拷 10 万个位置（1.2 MB）—— 那才是真代价。
     //    没有快转体 ⇒ 直接返回（**零分配**）；快转体存在时才付 ② 的快照钱。
     let mut out = Vec::new();
-    for (i, ty) in world.bodies.body_type.iter().enumerate() {
-        if *ty != vxl_phys_core::BodyType::Kinematic {
+    for &ii in active {
+        let i = ii as usize;
+        if world.bodies.body_type[i] != vxl_phys_core::BodyType::Kinematic {
             continue;
         }
         let omega = world.bodies.angvel(i);
@@ -76,7 +91,14 @@ pub(crate) fn spin_prepass(world: &mut World, dt: f32) -> (Vec<SpinSave>, Vec<Ve
 }
 
 /// **积分后**把停下不转的运动学体按 `N` 份补转，每份后做一趟窄相 + 位置级推出。
-pub(crate) fn spin_advance(world: &mut World, dt: f32, spins: &[SpinSave], pre: &[Vec3]) {
+/// 被推出并唤醒的体追加到 `woken`（供 World 的跨子步增量活跃列表并入）。
+pub(crate) fn spin_advance(
+    world: &mut World,
+    dt: f32,
+    spins: &[SpinSave],
+    pre: &[Vec3],
+    woken: &mut Vec<u32>,
+) {
     if spins.is_empty() {
         return;
     }
@@ -91,7 +113,7 @@ pub(crate) fn spin_advance(world: &mut World, dt: f32, spins: &[SpinSave], pre: 
             world
                 .bodies
                 .set_rot(s.id, s.q0.integrate_angular(s.omega, t));
-            resolve_spin(world, s.id, &pairs[k], pre);
+            resolve_spin(world, s.id, &pairs[k], pre, woken);
         }
     }
 }
@@ -133,7 +155,13 @@ fn spin_candidates(world: &World, spins: &[SpinSave]) -> Vec<Vec<(u32, u32)>> {
 ///
 /// 目的不是"求一个正确的冲量"，而是**不让重叠留到下一个子步**：本函数只在子步化档里被调用，
 /// 次数 = ΣN，且只对邻近动体做（中心距预筛）。关节/传导约束不在这里处理（P17 的投影另有入口）。
-fn resolve_spin(world: &mut World, i: usize, pairs: &[(u32, u32)], pre: &[Vec3]) {
+fn resolve_spin(
+    world: &mut World,
+    i: usize,
+    pairs: &[(u32, u32)],
+    pre: &[Vec3],
+    woken: &mut Vec<u32>,
+) {
     if pairs.is_empty() {
         return;
     }
@@ -147,12 +175,12 @@ fn resolve_spin(world: &mut World, i: usize, pairs: &[(u32, u32)], pre: &[Vec3])
             &mut world.ccd_manifolds,
             world.jobs.as_ref(),
         );
-        push_out(world, i, pre);
+        push_out(world, i, pre, woken);
     }
 }
 
 /// 把 `ccd_manifolds` 里与 `i` 重叠的动体推出去（[`resolve_spin`] 的单趟）。
-fn push_out(world: &mut World, i: usize, pre: &[Vec3]) {
+fn push_out(world: &mut World, i: usize, pre: &[Vec3], woken: &mut Vec<u32>) {
     for m in world.ccd_manifolds.iter() {
         let other = if m.a == i as u32 { m.b } else { m.a } as usize;
         let depth = m.points.iter().map(|p| p.depth).fold(f32::MIN, f32::max);
@@ -172,8 +200,12 @@ fn push_out(world: &mut World, i: usize, pre: &[Vec3]) {
         } else {
             n * depth
         };
+        let was_awake = world.bodies.awake[other];
         world.bodies.position[other] += push;
         world.bodies.wake(other);
+        if !was_awake && world.bodies.awake[other] {
+            woken.push(other as u32);
+        }
     }
 }
 
@@ -195,7 +227,7 @@ mod tests {
     //! 恰好重叠，不会变成"空断言"。
 
     use super::{spin_prepass, PhysConfig, Quat, Vec3, World};
-    use crate::{KinematicExt, Shape};
+    use crate::{BodyBuildExt, KinematicExt, Shape};
 
     /// 造一个「快转旋翼 + 子弹」的世界（`tip = ω·r·dt = 20·0.6/60 = 0.2 m > skin 0.02` ⇒ 会触发）。
     fn spinner_world(cfg: PhysConfig) -> (World, usize) {
@@ -255,5 +287,57 @@ mod tests {
         let (spins, _pre) = spin_prepass(&mut w, 1.0 / 60.0);
         assert!(spins.is_empty(), "CCD 关档 ⇒ S2 不得排计划");
         assert_ne!(w.bodies.angvel(id), Vec3::ZERO, "CCD 关档 ⇒ 预通道不得动 ω");
+    }
+
+    /// **spin 推出唤醒的睡眠体必须进入下一子步的活跃列表**：`push_out` 发生在求解后、
+    /// 子步末（旧实现靠下一子步开头全表重扫发现新醒体）；跨子步增量活跃列表若漏并，
+    /// 该体在本 tick 剩余子步的 fields/积分/CCD 全被跳过。
+    #[test]
+    fn spin_woken_body_enters_active_for_next_substep() {
+        let cfg = PhysConfig {
+            substeps: 2,
+            ..PhysConfig::default()
+        };
+        let mut w = World::new(cfg);
+        let blade = w.add_kinematic(
+            Shape::Box {
+                half: Vec3::new(0.6, 0.4, 0.02),
+            },
+            Vec3::ZERO,
+            Quat::IDENTITY,
+        );
+        let blade = blade as usize;
+        w.bodies.set_angvel(blade, Vec3::new(0.0, 20.0, 0.0));
+        // 初始不接触（在刃扫掠路径外），随旋翼扫过被 push_out 推出并唤醒。
+        let bullets: Vec<usize> = [-0.10_f32, 0.10]
+            .into_iter()
+            .map(|z| {
+                let b = w.add_dynamic(
+                    Shape::Sphere { radius: 0.05 },
+                    Vec3::new(0.5, 0.0, z),
+                    Quat::IDENTITY,
+                    1000.0,
+                ) as usize;
+                w.bodies.awake[b] = false;
+                b
+            })
+            .collect();
+        w.step();
+        let woke: Vec<usize> = bullets
+            .iter()
+            .copied()
+            .filter(|&b| w.bodies.awake[b])
+            .collect();
+        assert!(
+            !woke.is_empty(),
+            "场景前提：旋翼扫掠必须至少唤醒一枚睡眠子弹"
+        );
+        for b in woke {
+            assert!(
+                w.arenas.active.contains(&(b as u32)),
+                "旋翼唤醒的体必须立即进入活跃列表，供本 tick 下一子步积分（active={:?}）",
+                w.arenas.active
+            );
+        }
     }
 }

@@ -23,6 +23,7 @@ jobs:
     permissions:
       contents: read
       security-events: write        # cargo-audit SARIF 上传
+      checks: write                 # audit-check 创建 check run
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

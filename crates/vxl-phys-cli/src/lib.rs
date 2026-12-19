@@ -36,6 +36,8 @@ mod record;
 mod replay;
 #[path = "cmd/scene.rs"]
 mod scene;
+#[path = "cmd/story.rs"]
+mod story;
 
 /// 命令行入口（见模块头注）。
 pub fn run(args: &[String]) -> Result<String, String> {
@@ -83,6 +85,10 @@ pub fn run(args: &[String]) -> Result<String, String> {
                 inside,
             },
         ),
+        // **叙事 + 物理的最小帧循环**：`step_gated` 每帧审计叙事，破损就不推进世界；
+        // 存档走 `vxl_story::encode/decode` 往返，读回来必须过审计。
+        // 这个子命令没有场景名，所以 tick 数落在第 2 个位置参数上。
+        "story" => story::story_cmd(pos.get(1).and_then(|s| s.parse().ok()).unwrap_or(ticks)),
         "help" => Ok(USAGE.to_string()),
         other => Err(format!("未知子命令 `{other}`\n{USAGE}")),
     }
@@ -100,6 +106,7 @@ vxl-phys —— vxl_phys 的命令行入口
   vxl-phys audio    <voxel> [ticks] <出.wav> [干信号.wav]  声学路径渲染成 WAV（A6；默认激励 = 确定性的闷响）
   vxl-phys record <scene> [ticks] [基线.jsonl]      录观测点序列（JSONL；省略文件则打到 stdout）
   vxl-phys replay <scene> [ticks] <基线.jsonl>      与基线逐行对拍（跨机器/跨版本复现检查）
+  vxl-phys story [ticks]                            叙事 + 物理最小帧循环（step_gated，存档字节往返）
   vxl-phys help                                    本说明
 任意子命令都可加 `--json`：输出机器可读 JSON（cue 本来就是 JSONL）。
 `acoustic` 可加 `--realtime`：走实时档（候选与产出都收紧，确定性、不看时钟）。

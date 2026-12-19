@@ -28,7 +28,13 @@ members = [
     "crates/vxl-phys-ffi",
     "crates/vxl-phys-acoustics",
     "crates/vxl-phys-sense",
+    "crates/vxl-phys-sim",
+    "crates/vxl-story",
+    "crates/vxl-phys-sim-runtime",
+    # cli 排在 sim 层之后：`story` 子命令要调运行时与叙事层（DAG 要求被依赖者更早）。
     "crates/vxl-phys-cli",
+    # MCP/协议桥：只依赖门面 World，给 AI 与外部工具操控真实仿真场景。
+    "crates/vxl-phys-mcp",
 ]
 
 [workspace.package]
@@ -65,6 +71,12 @@ vxl-phys-sense = { version = "0.1.0", path = "crates/vxl-phys-sense" }
 vxl-phys-cli = { version = "0.1.0", path = "crates/vxl-phys-cli" }
 # 声学传播域（射线追踪音频，`docs/SURVEY-ACOUSTIC-RAYTRACING.md`）：只读消费者，依赖门面。
 vxl-phys-acoustics = { version = "0.1.0", path = "crates/vxl-phys-acoustics" }
+# 模拟器上层：场景/时钟/快照与 BSHSQ 运行时适配（不复制求解器）。
+vxl-phys-sim = { version = "0.1.0", path = "crates/vxl-phys-sim" }
+# 叙事不变量层（零依赖）：运行时用它把「剧情是否放行」挂到玩家驱动上。
+vxl-story = { version = "0.1.0", path = "crates/vxl-story" }
+# 模拟器运行时层：CLI 的 `story` 子命令用它做"帧循环 + 叙事闸"的集成样板。
+vxl-phys-sim-runtime = { version = "0.1.0", path = "crates/vxl-phys-sim-runtime" }
 
 [profile.release]
 lto = "thin"

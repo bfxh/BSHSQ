@@ -112,6 +112,52 @@ pub(crate) static DA_PTS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 pub(crate) static DA_SEP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub(crate) static DA_SPEC: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub(crate) static DA_BIAS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static MS_DEPTH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static MS_DIST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static MS_JUMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 一组解算的本地统计累加器：热路径只写栈上计数，每组结束一次性并入全局。
+/// 覆盖解算记账（4 项）与 warm 匹配/回退/未匹配归因（12 项），避免每点原子竞争。
+#[derive(Default)]
+pub(crate) struct SolveAcc {
+    pub da: [u64; 4],
+    pub warm_exact: u64,
+    pub warm_fallback: u64,
+    pub warm_miss: u64,
+    pub wn_flip: u64,
+    pub wn_same: u64,
+    pub wb_side: u64,
+    pub wb_clip: u64,
+    pub wb_hash: u64,
+    pub wb_same: u64,
+    pub ms_depth: u64,
+    pub ms_dist: u64,
+    pub ms_jump: u64,
+}
+
+impl SolveAcc {
+    /// 把本组累加器并入全局（每组一次；16 次 relaxed 原子加）。
+    pub(crate) fn flush(self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let a = self;
+        DA_PTS.fetch_add(a.da[0], Relaxed);
+        DA_SEP.fetch_add(a.da[1], Relaxed);
+        DA_SPEC.fetch_add(a.da[2], Relaxed);
+        DA_BIAS.fetch_add(a.da[3], Relaxed);
+        WARM_EXACT.fetch_add(a.warm_exact, Relaxed);
+        WARM_FALLBACK.fetch_add(a.warm_fallback, Relaxed);
+        WARM_MISS.fetch_add(a.warm_miss, Relaxed);
+        WN_FLIP.fetch_add(a.wn_flip, Relaxed);
+        WN_SAME.fetch_add(a.wn_same, Relaxed);
+        WB_SIDE.fetch_add(a.wb_side, Relaxed);
+        WB_CLIP.fetch_add(a.wb_clip, Relaxed);
+        WB_HASH.fetch_add(a.wb_hash, Relaxed);
+        WB_SAME.fetch_add(a.wb_same, Relaxed);
+        MS_DEPTH.fetch_add(a.ms_depth, Relaxed);
+        MS_DIST.fetch_add(a.ms_dist, Relaxed);
+        MS_JUMP.fetch_add(a.ms_jump, Relaxed);
+    }
+}
 
 /// 读取并清零解算记账：`(点总数, 分离点数, spec 和 ×1000, bias 和 ×1000)`。
 pub fn solve_accounting_take() -> (u64, u64, u64, u64) {

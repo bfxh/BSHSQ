@@ -1039,8 +1039,11 @@ dependencies = [
  "vxl-phys-acoustics",
  "vxl-phys-replay",
  "vxl-phys-sense",
+ "vxl-phys-sim",
+ "vxl-phys-sim-runtime",
  "vxl-phys-soft",
  "vxl-phys-terrain",
+ "vxl-story",
 ]
 
 [[package]]
@@ -1101,6 +1104,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vxl-phys-mcp"
+version = "0.1.0"
+dependencies = [
+ "vxl-phys",
+]
+
+[[package]]
 name = "vxl-phys-mech"
 version = "0.1.0"
 
@@ -1129,6 +1139,23 @@ version = "0.1.0"
 dependencies = [
  "vxl-phys",
  "vxl-phys-terrain",
+]
+
+[[package]]
+name = "vxl-phys-sim"
+version = "0.1.0"
+dependencies = [
+ "vxl-phys-core",
+]
+
+[[package]]
+name = "vxl-phys-sim-runtime"
+version = "0.1.0"
+dependencies = [
+ "vxl-phys",
+ "vxl-phys-sim",
+ "vxl-story",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -1166,6 +1193,10 @@ dependencies = [
 
 [[package]]
 name = "vxl-phys-wheeled"
+version = "0.1.0"
+
+[[package]]
+name = "vxl-story"
 version = "0.1.0"
 
 [[package]]

@@ -1,32 +1,22 @@
 //! helpers：从 lib.rs 按域拆出（纯搬移，语义未改）。
 use super::*;
 
-#[allow(clippy::too_many_arguments)] // 接触质量项的规范参数集（M1 TGS-Soft 重构时收敛为结构体）
-pub(crate) fn contact_mass(
-    im_a: f32,
-    im_b: f32,
-    ra: Vec3,
-    rb: Vec3,
-    dir: Vec3,
-    bodies: &BodySet,
-    a: usize,
-    b: usize,
-) -> f32 {
-    let mut k = im_a + im_b;
-    if im_a > 0.0 {
-        let rn = ra.cross(dir);
-        let w = bodies.apply_world_inv_inertia(a, rn);
-        k += w.cross(ra).dot(dir);
-    }
-    if im_b > 0.0 {
-        let rn = rb.cross(dir);
-        let w = bodies.apply_world_inv_inertia(b, rn);
-        k += w.cross(rb).dot(dir);
-    }
-    if k > 1e-12 {
-        1.0 / k
-    } else {
-        0.0
+/// 建约束时复用的一套逆惯量/质量数据：旋转矩阵按体预算一次（与
+/// [`BodySet::apply_world_inv_inertia`] 同序运算 ⇒ 逐位不变），避免每点每方向
+/// 重做 `Mat3::from_quat`。
+#[derive(Clone, Copy)]
+pub(crate) struct InvInertiaFrame {
+    pub inv_mass: f32,
+    pub rot: Mat3,
+    pub diag: Vec3,
+}
+
+impl InvInertiaFrame {
+    /// 与 `BodySet::apply_world_inv_inertia` 完全相同的浮点运算序（仅复用 rot）。
+    #[inline]
+    pub(crate) fn apply(&self, l: Vec3) -> Vec3 {
+        let lt = self.rot.transpose_mul_vec3(l);
+        self.rot.mul_vec3(lt.mul_per_elem(self.diag))
     }
 }
 
@@ -34,25 +24,23 @@ pub(crate) fn contact_mass(
 /// 同源）：k12 = J1ᵀ·M⁻¹·J2 = (im_a+im_b)·(d1·d2) + Σ (r×d1)ᵀ·I⁻¹·(r×d2)。
 /// 各向异性 K 下逐轴（对角）解会留正交残差并旋转能量——摩擦模式在大堆里
 /// 被泵成弹射（金样源码注释原文）；必须联立解。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)] // 与 contact_mass 同参数集（热路径内联）
 pub(crate) fn contact_mass_cross(
-    im_a: f32,
-    im_b: f32,
     ra: Vec3,
     rb: Vec3,
     d1: Vec3,
     d2: Vec3,
-    bodies: &BodySet,
-    a: usize,
-    b: usize,
+    a: &InvInertiaFrame,
+    b: &InvInertiaFrame,
 ) -> f32 {
-    let mut k = (im_a + im_b) * d1.dot(d2);
-    if im_a > 0.0 {
-        let w = bodies.apply_world_inv_inertia(a, ra.cross(d2));
+    let mut k = (a.inv_mass + b.inv_mass) * d1.dot(d2);
+    if a.inv_mass > 0.0 {
+        let w = a.apply(ra.cross(d2));
         k += ra.cross(d1).dot(w);
     }
-    if im_b > 0.0 {
-        let w = bodies.apply_world_inv_inertia(b, rb.cross(d2));
+    if b.inv_mass > 0.0 {
+        let w = b.apply(rb.cross(d2));
         k += rb.cross(d1).dot(w);
     }
     k
@@ -111,11 +99,9 @@ pub(crate) fn union_small_root(parent: &mut [u32], x: u32, y: u32) {
     }
 }
 
-/// 组内速度读取：局部索引 u32::MAX = 静态侧。静止体速度恒为精确 0
-/// （inv_mass=0 的旧路径空写不改变 0 值），读 Vec3::ZERO 与其 bit 级等价。
+/// 组内速度读取：`k` 是已解析的组内局部索引（`u32::MAX` = 静态侧）。
 #[inline]
-pub(crate) fn group_vel(lv: &[Vec3], av: &[Vec3], local_of: &[u32], i: usize, r: Vec3) -> Vec3 {
-    let k = local_of[i];
+pub(crate) fn group_vel(lv: &[Vec3], av: &[Vec3], k: u32, r: Vec3) -> Vec3 {
     if k == u32::MAX {
         Vec3::ZERO
     } else {
@@ -125,21 +111,19 @@ pub(crate) fn group_vel(lv: &[Vec3], av: &[Vec3], local_of: &[u32], i: usize, r:
 }
 
 /// 组内冲量施加：动态侧写 scratch；静态/越组侧跳过（旧路径为 inv_mass=0
-/// 的空写，数值结果相同）。
+/// 的空写，数值结果相同）。`k` 是已解析的组内局部索引。
 #[inline]
 #[allow(clippy::too_many_arguments)] // 组内热路径内联目标：避免引入打包结构体的额外构造成本
 pub(crate) fn group_apply(
     lv: &mut [Vec3],
     av: &mut [Vec3],
-    local_of: &[u32],
     iw: &[Mat3],
     im: &[f32],
-    i: usize,
+    k: u32,
     ra: Vec3,
     imp: Vec3,
     minus: bool,
 ) {
-    let k = local_of[i];
     if k == u32::MAX {
         return;
     }

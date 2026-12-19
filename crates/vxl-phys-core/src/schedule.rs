@@ -153,6 +153,13 @@ where
 /// 按 `threads` 分段并行遍历 `&mut [U]`（AABB 计算/接触输出等按槽位写）。
 /// **spawn 数被钳制在 threads−1**（每次 spawn ≈ 100µs 固定开销，禁止按
 /// chunk 数爆炸式开线程）；`len < min_parallel` 时主线程串行（开销 > 收益）。
+///
+/// **块下限 = `min_parallel`**（2026-12-14）：原来 `chunk = n.div_ceil(threads)`，
+/// 10 万体配 24 线程就是 24 块、23 次 `spawn` —— 每 tick 现建 23 个 OS 线程（`thread::scope`，
+/// 不是线程池）。Windows 上偶发把整段 AABB 拉到 **130 ms**（宽相整段 136 ms 里 aabb 占 135 ms，
+/// 而 iterator 本身只有 3 ms 的量），是实测到的最大单点抖动源。
+/// 一个 spawn 至少该摊到 `min_parallel` 个元素才划算（≈1 ms 工作量）⇒ 块数随工作量增长，
+/// 不再与线程数挂钩：10 万体 4 块、100 万体 31 块。
 pub fn for_each_chunk_mut<U, F>(items: &mut [U], threads: usize, min_parallel: usize, f: F)
 where
     U: Send,
@@ -166,7 +173,7 @@ where
         f(0, n, items);
         return;
     }
-    let chunk = n.div_ceil(threads);
+    let chunk = n.div_ceil(threads).max(min_parallel);
     let f = &f;
     std::thread::scope(|s| {
         let n_chunks = items.len().div_ceil(chunk);

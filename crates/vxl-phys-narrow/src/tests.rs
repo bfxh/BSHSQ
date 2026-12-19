@@ -2,7 +2,6 @@
 //!
 //! 2026-10-05 拆：本文件原 836 行（全仓仅剩的两个 >800 行文件之一）⇒ 20 个用例按域分到
 //! `tests/` 三个子模块（`shapes` / `heightfield` / `sat`），共享夹具 `manifolds_for` 留在本文件。
-
 use super::*;
 use vxl_phys_core::{BodySet, SerialJobSystem};
 
@@ -27,6 +26,7 @@ pub(crate) fn manifolds_for(b: &BodySet, hf: &[HeightField]) -> Vec<Manifold> {
     out
 }
 
+mod axes_identity;
 mod heightfield;
 mod sat;
 mod shapes;
