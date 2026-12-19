@@ -1,16 +1,16 @@
 //! # vxl-phys-terrain
-//!
-//! 可破坏地形（§4.9）：高度场体素账本 + 柱状支撑图。
-//! M0：高度场集合管理 + 挖掘（dig）+ 包围盒输出；断裂/Voronoi 在 vxl-phys-destruction。
-//! 体素域（ROUTE §3）：`voxel::VoxelVolume`（占据位图 + 局域 SDF）实现 `CollisionProvider`，是「兼容」轴上第一个新域 provider。
-//! 网格域（ROUTE §3）：`mesh::TriMesh`（三角网 + 均匀网格加速）——静态关卡几何的提供者（薄壳接触语义）。
-//! 凸体域：`plane_set::HalfSpaceSet`（外向半空间之交）——「点/球/盒 vs 任意凸体」的解析最小面接触（T3-②）。
+//! 可破坏地形（§4.9）：高度场体素账本 + 柱状支撑图；M0：高度场集合管理 + 挖掘（dig）+ 包围盒输出；断裂/Voronoi 在 vxl-phys-destruction；积雪域：`snow::SnowLayer`（每列雪厚守恒 + 休止角松弛）；湿度域：`wetness::WetnessGrid`（每格水深整数量子 + 干/湿/积水三态，2 bit/格）。
+//! 体素域（ROUTE §3）：`voxel::VoxelVolume`（占据位图 + 局域 SDF）实现 `CollisionProvider`，是「兼容」轴上第一个新域 provider；网格域（ROUTE §3）：`mesh::TriMesh`（三角网 + 均匀网格加速）——静态关卡几何的提供者（薄壳接触语义）。
+//! 凸体域：`plane_set::HalfSpaceSet`（外向半空间之交）——「点/球/盒 vs 任意凸体」的解析最小面接触（T3-②）；积水域：`pond::PondSpawner`（阈值以上的水按整数量子抽成粒子 + 亚粒子债务结转）。
 
 #![forbid(unsafe_code)]
 
 pub mod mesh;
 pub mod plane_set;
+pub mod pond;
+pub mod snow;
 pub mod voxel;
+pub mod wetness;
 
 use vxl_phys_broad::Aabb;
 use vxl_phys_core::{Quat, Shape, Vec3};

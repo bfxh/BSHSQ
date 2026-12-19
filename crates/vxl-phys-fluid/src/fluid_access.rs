@@ -12,6 +12,12 @@ mod state;
 // **液面表面驱动**（风/水流 → 自由表面粒子；`ROUTE §4` 的「风 × 液」那一格）。
 #[path = "fluid_access/wind.rs"]
 pub mod wind;
+// **液面法向风压**（Jeffreys 遮蔽；`wind.rs` 的切向腿给不了的那一半能量输入）。
+#[path = "fluid_access/wind_pressure.rs"]
+pub mod wind_pressure;
+// **积水 → 流体粒子**（W2.3：把地形侧算好位置的粒子插进流体前缀）。
+#[path = "fluid_access/pond_layer.rs"]
+pub mod pond_layer;
 use crate::system::domains::{Domains, FluidBoundary, KernelParams, ParticleState};
 use lattice::lattice_positions;
 

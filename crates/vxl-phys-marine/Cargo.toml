@@ -6,3 +6,4 @@ license.workspace = true
 description = "vxl_phys 专项模块（骨架，见 docs/SPEC.md）"
 
 [dependencies]
+vxl-phys-core = { workspace = true }

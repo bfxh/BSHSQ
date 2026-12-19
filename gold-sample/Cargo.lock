@@ -768,6 +768,7 @@ dependencies = [
  "vxl-phys-field",
  "vxl-phys-fluid",
  "vxl-phys-integrate",
+ "vxl-phys-marine",
  "vxl-phys-narrow",
  "vxl-phys-replay",
  "vxl-phys-soft",
@@ -817,6 +818,13 @@ dependencies = [
 
 [[package]]
 name = "vxl-phys-integrate"
+version = "0.1.0"
+dependencies = [
+ "vxl-phys-core",
+]
+
+[[package]]
+name = "vxl-phys-marine"
 version = "0.1.0"
 dependencies = [
  "vxl-phys-core",

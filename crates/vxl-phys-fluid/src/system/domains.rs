@@ -218,6 +218,30 @@ impl ParticleState {
         self.pmass = pick(&self.pmass, keep, n);
     }
 
+    /// **在索引 `at`（= `n_fluid`，流体前缀末尾）处插入 `pos` 这批流体粒子**（W2.3 积水→流体用）。
+    ///
+    /// 8 条平行数组必须**同序** ⇒ 一次改完，不给「只改了 5 条」留机会（同 `keep_prefix` 的口径）。
+    /// 新粒子：速度 / 加速度 / XSPH / 边界力归零、密度 / 压力归零、质量 = 流体单粒质量。
+    pub(crate) fn insert_fluid(&mut self, at: usize, pos: &[Vec3], mass: f32) {
+        fn splice_into<T: Copy>(v: &mut Vec<T>, at: usize, items: &[T]) {
+            let tail: Vec<T> = v.split_off(at);
+            v.extend_from_slice(items);
+            v.extend_from_slice(&tail);
+        }
+        let k = pos.len();
+        let zeros = vec![Vec3::ZERO; k];
+        let fzeros = vec![0.0f32; k];
+        let masses = vec![mass; k];
+        splice_into(&mut self.pos, at, pos);
+        splice_into(&mut self.vel, at, &zeros);
+        splice_into(&mut self.acc, at, &zeros);
+        splice_into(&mut self.xsph, at, &zeros);
+        splice_into(&mut self.bforce, at, &zeros);
+        splice_into(&mut self.dens, at, &fzeros);
+        splice_into(&mut self.press, at, &fzeros);
+        splice_into(&mut self.pmass, at, &masses);
+    }
+
     pub(crate) fn append_boundary(
         &mut self,
         rest_density: f32,
