@@ -352,7 +352,7 @@ ipos 0.46 / ccd 0.31`；`islands = manifolds = 100000`（每个盒子只和自�
 ## 4. Lean 模型
 
 
-目录：`crates/vxl-phys-sim/lean/`。本地 Lean 4.36，零外部库，直接：
+目录：`crates/vxl-phys-sim/lean/`。本地 Lean 4.37.1，零外部库，直接：
 
 ```bash
 export PATH="$HOME/.elan/bin:$PATH"
