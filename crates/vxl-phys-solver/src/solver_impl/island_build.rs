@@ -6,7 +6,6 @@
 //! 且**子模块能直接看见父模块私有项**；两个方法写成 `pub(crate)`（父模块看不见子模块私有项）。
 use crate::{find_small_root, union_small_root};
 use crate::{ImpulseSolver, Island};
-use std::collections::HashMap;
 use vxl_phys_core::BodySet;
 use vxl_phys_narrow::Manifold;
 
@@ -16,15 +15,26 @@ impl ImpulseSolver {
     ///    代价已实测并被接受：一部平台会把它托着的所有塔并成**一个**岛
     ///    （探针⑦：静态支撑 7 个岛 → 动态/运动学支撑 1 个岛），而本仓并行是岛级。
     ///    缓冲跨帧复用（`self.parent`），避免每帧 20 万级 alloc/fill。
-    pub(crate) fn build_union_find(
-        &mut self,
-        bodies: &BodySet,
-        manifolds: &[Manifold],
-    ) -> Vec<u32> {
+    pub(crate) fn build_union_find(&mut self, bodies: &BodySet, manifolds: &[Manifold]) -> Vec<u32> {
         let n = bodies.len();
         let mut parent = std::mem::take(&mut self.parent);
-        parent.clear();
-        parent.extend(0..n as u32);
+        if parent.len() < n {
+            parent.resize(n, 0);
+        }
+        if self.active_hint_on {
+            // 稀疏路径：只有活跃体与流形两端会被 find 访问；逐一对位即可，不再每子步
+            // 写满 `parent[0..n]`（10 万体 = 400 KB/子步）。
+            for &bi in &self.island_awake {
+                parent[bi as usize] = bi;
+            }
+            for m in manifolds {
+                parent[m.a as usize] = m.a;
+                parent[m.b as usize] = m.b;
+            }
+        } else {
+            parent.clear();
+            parent.extend(0..n as u32);
+        }
         for m in manifolds {
             let (a, b) = (m.a as usize, m.b as usize);
             if bodies.is_dynamic_or_kinematic(a) && bodies.is_dynamic_or_kinematic(b) {
@@ -34,100 +44,108 @@ impl ImpulseSolver {
         parent
     }
 
-    /// 2) 岛桶（拆成三遍，见下面三个自由函数；`cyc` 门 soft=15 的上限正卡在这条链的分支数上）。
+    /// 2) 岛桶。体按索引升序；岛内流形按全局流形序（§4.14 确定性模式）。
     ///    只有「与清醒体连通」的体参与建岛：
     ///    - 第一遍：清醒动体建岛（睡眠体不建岛 → 全睡眠帧岛构建 ≈ O(查是否为空)）；
     ///    - 第二遍：睡眠动体若其连通分量已被激活（root 已在槽位表）则并入——
     ///      保证「被撞唤醒」的接触对里有沉睡侧的体（求解冲量要施加到它并唤醒）。
     ///
     ///    岛池跨帧复用（Vec 容量保留），全清醒场景（10 万岛）不再逐帧分配。
-    ///    ⚠️ 三遍的**遍历序与判定序逐条保持**（§4.14 确定性模式）：拆的是函数，不是算法。
     pub(crate) fn fill_island_buckets(
         &mut self,
         bodies: &BodySet,
         manifolds: &[Manifold],
         parent: &mut [u32],
     ) -> (Vec<Island>, usize) {
-        let mut root_slot: HashMap<u32, usize> = HashMap::new();
+        let n = bodies.len();
+        let mut awake_list = std::mem::take(&mut self.island_awake);
+        if self.active_hint_on {
+            // 调用方（World）已按同样条件、升序预填活跃列表 ⇒ 跳过 N 扫描。
+            self.active_hint_on = false;
+        } else {
+            awake_list.clear();
+            for i in 0..n {
+                if bodies.is_dynamic_or_kinematic(i) && bodies.awake[i] {
+                    awake_list.push(i as u32);
+                }
+            }
+        }
+        let mut roots = std::mem::take(&mut self.island_roots);
+        let mut root_stamp = std::mem::take(&mut self.island_root_stamp);
+        let mut gen = self.island_root_gen.wrapping_add(1);
+        if gen == 0 {
+            root_stamp.fill(0);
+            gen = 1;
+        }
+        self.island_root_gen = gen;
+        if roots.len() < n {
+            roots.resize(n, 0);
+            root_stamp.resize(n, 0);
+        }
         let mut pool = std::mem::take(&mut self.island_pool);
         let mut islands_used = 0usize;
-        bucket_awake(bodies, parent, &mut pool, &mut root_slot, &mut islands_used);
-        if !root_slot.is_empty() {
-            absorb_sleeping(bodies, parent, &mut pool, &root_slot);
-            assign_manifolds(bodies, manifolds, parent, &mut pool, &root_slot);
+        for &bi in &awake_list {
+            let r = find_small_root(parent, bi) as usize;
+            let slot = if root_stamp[r] == gen {
+                roots[r] as usize
+            } else {
+                if islands_used == pool.len() {
+                    pool.push(Island {
+                        bodies: Vec::new(),
+                        manifs: Vec::new(),
+                    });
+                }
+                let s = islands_used;
+                pool[s].bodies.clear();
+                pool[s].manifs.clear();
+                islands_used += 1;
+                root_stamp[r] = gen;
+                roots[r] = s as u32;
+                s
+            };
+            pool[slot].bodies.push(bi);
         }
+        if islands_used != 0 {
+            // 睡眠侧并入：只有出现在流形端点的动态睡眠体才可能与清醒岛连通；
+            // 收集后升序去重，保持与旧「扫全表升序」相同的岛内体序。
+            let mut sleep = std::mem::take(&mut self.island_sleep);
+            sleep.clear();
+            for m in manifolds {
+                for bi in [m.a, m.b] {
+                    let i = bi as usize;
+                    if bodies.is_dynamic(i) && !bodies.awake[i] {
+                        sleep.push(bi);
+                    }
+                }
+            }
+            sleep.sort_unstable();
+            sleep.dedup();
+            for &bi in &sleep {
+                let r = find_small_root(parent, bi) as usize;
+                if root_stamp[r] == gen {
+                    pool[roots[r] as usize].bodies.push(bi);
+                }
+            }
+            self.island_sleep = sleep;
+            for (mi, m) in manifolds.iter().enumerate() {
+                let (a, b) = (m.a as usize, m.b as usize);
+                if !bodies.is_dynamic(a) && !bodies.is_dynamic(b) {
+                    continue;
+                }
+                let root = if bodies.is_dynamic(a) {
+                    find_small_root(parent, m.a)
+                } else {
+                    find_small_root(parent, m.b)
+                } as usize;
+                if root_stamp[root] == gen {
+                    pool[roots[root] as usize].manifs.push(mi);
+                }
+            }
+        }
+        self.island_awake = awake_list;
+        self.island_roots = roots;
+        self.island_root_stamp = root_stamp;
         (pool, islands_used)
     }
-}
 
-/// 第一遍：清醒动/运动学体建岛（体号升序 ⇒ 岛内体序确定）。
-fn bucket_awake(
-    bodies: &BodySet,
-    parent: &mut [u32],
-    pool: &mut Vec<Island>,
-    root_slot: &mut HashMap<u32, usize>,
-    used: &mut usize,
-) {
-    for i in 0..bodies.len() {
-        if !(bodies.is_dynamic_or_kinematic(i) && bodies.awake[i]) {
-            continue;
-        }
-        let r = find_small_root(parent, i as u32);
-        let slot = *root_slot.entry(r).or_insert_with(|| {
-            if *used == pool.len() {
-                pool.push(Island {
-                    bodies: Vec::new(),
-                    manifs: Vec::new(),
-                });
-            }
-            let s = *used;
-            pool[s].bodies.clear();
-            pool[s].manifs.clear();
-            *used += 1;
-            s
-        });
-        pool[slot].bodies.push(i as u32);
-    }
-}
-
-/// 第二遍：睡眠侧并入（其根已被清醒体激活的连通分量）。
-fn absorb_sleeping(
-    bodies: &BodySet,
-    parent: &mut [u32],
-    pool: &mut [Island],
-    root_slot: &HashMap<u32, usize>,
-) {
-    for i in 0..bodies.len() {
-        if !bodies.is_dynamic(i) || bodies.awake[i] {
-            continue;
-        }
-        let r = find_small_root(parent, i as u32);
-        if let Some(&slot) = root_slot.get(&r) {
-            pool[slot].bodies.push(i as u32);
-        }
-    }
-}
-
-/// 第三遍：流形按全局序进岛（双静态对不入岛）。
-fn assign_manifolds(
-    bodies: &BodySet,
-    manifolds: &[Manifold],
-    parent: &mut [u32],
-    pool: &mut [Island],
-    root_slot: &HashMap<u32, usize>,
-) {
-    for (mi, m) in manifolds.iter().enumerate() {
-        let (a, b) = (m.a as usize, m.b as usize);
-        if !bodies.is_dynamic(a) && !bodies.is_dynamic(b) {
-            continue;
-        }
-        let root = if bodies.is_dynamic(a) {
-            find_small_root(parent, m.a)
-        } else {
-            find_small_root(parent, m.b)
-        };
-        if let Some(&slot) = root_slot.get(&root) {
-            pool[slot].manifs.push(mi);
-        }
-    }
 }

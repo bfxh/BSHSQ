@@ -119,6 +119,15 @@ impl Providers {
     }
 
     /// 本 tick 待转换的域 id（升序 ⇒ 固定扫描序 ⇒ 确定性；同一域至多一条）。
+    /// **是否有本 tick 的待处理转换**（判空版本，不分配）：供 `World::step` 的全睡早退判据用。
+    /// 转换是事件级、靠 `conversion_pass` 在 tick 末推进，跟体动不动无关 —— 睡着也得转。
+    pub(crate) fn has_pending_conversion(&self, tick: u64) -> bool {
+        self.conversion
+            .effects
+            .iter()
+            .any(|&(_, t, k)| t == tick && k == EffectKey::Conversion)
+    }
+
     pub(crate) fn pending_conversions(&self, tick: u64) -> Vec<u32> {
         let mut v: Vec<u32> = self
             .conversion

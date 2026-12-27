@@ -38,17 +38,17 @@
 
 | crate | 职责 | 关键类型/接口 | 依赖 | 状态 | 热路径 | 规模 |
 |---|---|---|---|---|---|---|
-| `vxl-phys-core` | 数学(严格 f32)/配置/材质/SoA 体数据/调度抽象/**互操作四接口** | `Vec3/Quat/Mat3/Aabb`、`BodySet`、`PhysConfig`、`interop::{CollisionProvider, ProviderColliders, MediumField, StateBridge, ConstraintElement}` | —（零依赖） | ✅ | 🔥（数学/体数据被每帧读） | 2.2k / 24 测 |
+| `vxl-phys-core` | 数学(严格 f32)/配置/材质/SoA 体数据/调度抽象/**互操作四接口** | `Vec3/Quat/Mat3/Aabb`、`BodySet`（`any_active` = 有醒着的动/运动学体，供全睡早退判据；`PoseArray`/`VelArray` 热组写标记 `take_hot_touched` 供 NaN 保护走稀疏路径）、`PhysConfig`、`interop::{CollisionProvider, ProviderColliders, MediumField, StateBridge, ConstraintElement}` | —（零依赖） | ✅ | 🔥（数学/体数据被每帧读） | 2.2k / 24 测 |
 
 ### 管线层（rigid pipeline，每 tick 依次跑）
 
 | crate | 职责 | 关键类型/接口 | 依赖 | 状态 | 热路径 | 规模 |
 |---|---|---|---|---|---|---|
-| `vxl-phys-broad` | 宽相：二叉 AoS 增量 BVH（生产）+ 网格哈希（对照）+ 两个**未接线**宽树研究模块 | `BroadPhase::{compute_pairs, query_aabb, cand_total}`、`DynamicBvh` | core | ✅ | 🔥 每 tick 全量 | 3.9k / 30 测 |
+| `vxl-phys-broad` | 宽相：二叉 AoS 增量 BVH（生产）+ 网格哈希（对照）+ 两个**未接线**宽树研究模块；活跃索引增量路径（睡眠代理留树、按活跃体更新/查询） | `BroadPhase::{compute_pairs, compute_pairs_active, query_aabb, invalidate, cand_total}`、`DynamicBvh` | core | ✅ | 🔥 每 tick 全量 | 3.9k / 32 测 |
 | `vxl-phys-narrow` | 窄相：盒 SAT + 裁剪流形 / 球解析 / 高度场特化 / **provider 通道** | `NarrowPhase::collide`、`Manifold`、`CollisionProvider` 实现（高度场） | core | ✅ | 🔥 每 tick 每对 | 2.5k / 22 测 |
-| `vxl-phys-solver` | 求解：顺序冲量 + 软接触 + 摩擦锥 + 并查集分岛 + 岛级休眠 + warm 槽位表 | `ImpulseSolver::solve`、`SolverParams` | core, narrow | ✅ | 🔥 每 tick × 迭代 | 1.3k / 1 测 |
-| `vxl-phys-integrate` | 半隐式欧拉 + 固定步/子步 | `Integrator::{integrate_velocities, integrate_positions}` | core | ✅ | 🔥 每 tick | 112 / 2 测 |
-| `vxl-phys-field` | 力场注册表（重力/风/爆炸/吸引/排斥/涡流） | `ForceField` trait、`FieldRegistry` | core | ✅ | 🌤 每 tick 一次 | 94 / 0 测 |
+| `vxl-phys-solver` | 求解：顺序冲量 + 软接触 + 摩擦锥 + 并查集分岛 + 岛级休眠 + warm 槽位表；每组件本地统计 `SolveAcc`、约束内复用 `InvInertiaFrame`、按流形量分组、`solve_active` 消费升序活跃索引（稀疏并查集 / `local_of` 原位复位）、`woken()` 供 World 增量维护活跃列表 | `ImpulseSolver::solve` / `solve_active`、`SolverParams` | core, narrow | ✅ | 🔥 每 tick × 迭代 | 1.4k / 1 测 |
+| `vxl-phys-integrate` | 半隐式欧拉 + 固定步/子步；活跃体增量积分路径 | `Integrator::{integrate_velocities, integrate_velocities_active, integrate_positions, integrate_positions_active}` | core | ✅ | 🔥 每 tick | 140 / 9 测 |
+| `vxl-phys-field` | 力场注册表（重力/风/爆炸/吸引/排斥/涡流）；活跃体增量应用 | `ForceField` trait、`FieldRegistry` | core | ✅ | 🌤 每 tick 一次 | 150 / 1 测 |
 
 ### 互操作层（兼容轴的唯一通道）
 
@@ -97,7 +97,7 @@
 
 | crate | 职责 | 关键件 | 状态 |
 |---|---|---|---|
-| `vxl-phys` | `World` 组装（默认管线）+ **破坏/体素 API**（`add_voxel`/`carve_sphere`/`spawn_box_debris`/`apply_impact_destruction`）+ **流体 API**（`add_fluid`/`fluids`/`fluid_pass`）+ **介质通道 `medium_pass`**（喷溅场**只阻力**＝冻结行为；**流体＝浮力+阻力**，2a 施力侧 2026-09-22，见 `tests/fluid_coupling.rs`）+ CCD | `World::{step, add_*, providers, health, state_hash}` | ✅ | 
+| `vxl-phys` | `World` 组装（默认管线，**顶部全睡早退**：无醒着的动/运动学体且无流体/软体/介质时整帧跳过，只推 tick）+ **破坏/体素 API**（`add_voxel`/`carve_sphere`/`spawn_box_debris`/`apply_impact_destruction`）+ **流体 API**（`add_fluid`/`fluids`/`fluid_pass`）+ **介质通道 `medium_pass`**（喷溅场**只阻力**＝冻结行为；**流体＝浮力+阻力**，2a 施力侧 2026-09-22，见 `tests/fluid_coupling.rs`）+ CCD | `World::{step, add_*, providers, health, settle_initial, is_idle, state_hash}` | ✅ | 
 
 ### 感官输出层（输出侧；不改物理）
 
@@ -179,3 +179,28 @@
   粒子数 + 位置 3f32）。`examples/showcase` 升六域同场（石盆铸装水块 320 粒）；
   新 `examples/dam_break`（塌坝 504 粒）；`render_demo.py` 支持 v1–v3 解析 +
   蓝色软团渲染 + `--src/--dst/--dist/--ty/--label`。
+
+## 2026-12-13 新增：模拟器上层（实验）
+
+工作区从 23 个 crate 增至 **25 个**（本文件 §0/§2 的 23 项是 2026-10-18 快照，保留不改）。
+新增两个实验 crate，不接入默认物理管线：
+
+| crate | 层 | 职责 | 依赖 | 状态 |
+|---|---|---|---|---|
+| `vxl-phys-sim` | 模拟器场景层 | `Scene` / `BodySpec` / `FixedClock` / `Snapshot`；构建期校验 | `vxl-phys-core` | ✅ 带测试 |
+| `vxl-phys-sim-runtime` | 模拟器运行时层 | `Scene -> vxl_phys::World`、`RuntimeConfig` 配置面、固定步、快照读回（全睡帧复用）、运动学驱动、叙事放行闸（`attach_story`，终态/歪档冻结玩家驱动）、`step_gated`（游戏口径 tick：叙事破损一帧都不推进）、**世界不变量闸**（`guard_beat`/`WorldReq`：节点可挂「体在盒内 / 限速 / 高度下限」三种谓词；进节点先验目标、不成立拒绝推进 `WorldRejected`，每拍验当前、不成立 `WorldBroken` 一帧不推进，`step_recovering` 连世界破损一起退回健康检查点；体号越界算破损、未知不放行；规则本身不进存档，但 v4 起把每个挂规则节点的指纹清单写进档尾，读档漏登记或规则改过即拒绝）、**运行中自愈**（`step_recovering`：破损就退回最近的健康检查点、剧情与物理一起退，退到审计全绿再推进这一帧，返回 `Tick{rewound,at}`；退不动就报错原地冻结，不假装修好）、装载后预沉降（`presettle`，把冷启 31 帧压到 1 帧）、**快照复用与增量更新**（全睡帧只刷 tick/time，1M 体 10.9 → 0 ms；活跃帧只重写当前清醒/上一帧清醒刚睡下的行，10 万体 1% 活跃 1.32 → 0.08 ms；`world_mut`/回滚等出口标脏走全量重建）、`reset_diagnostics`、**叙事×物理配对回滚**（`rewind`/`rewind_to`：每次被接受的叙事推进留一份 `SavePoint`，回滚时世界与时钟一起退；恢复强制宽相全量重建并清空 warm-start（懒惰代际失效：epoch +1，旧槽等价冷启动，40 万槽表保留原位回写；检查点=冷接触边界，回滚重演才逐位一致））、**整份运行时存档**（`encode_save`/`decode_save`，`VXLR` v5：剧情段 VXLS + 全体现状 57B/体 + XXH3-64 内容校验和，覆盖除校验和字段外的整个头与载荷（含历史段）；v2–v4 旧档仍按 FNV-1a 64 读取；`SavePoint` 体表零拷贝共享、批量记录读写；**回滚历史一起落盘**：尾部按旧→新带最多 `SAVE_HISTORY`(3) 份存档点 `[epoch|tick|beat|body_count|bodies]`，读档后仍能连退三格，与当前 epoch 同份不重复写、补演过的档不带历史；`encode_save_with(depth)`/`save_to_with(dir,depth)` 可按世界规模调历史深浅，depth=0 即只有基点；先校验后落笔；v2 档视为历史为空、v1 走 `upgrade_save_v1`（升到 v5 口径）；**规则清单一起落盘**：档尾 `guard_count u32 + [beat|digest]`，`install` 落笔前核对，缺 ⇒ `GuardMissing(beat)`、变 ⇒ `GuardChanged(beat)`，世界与叙事不动；多登记的规则不拦，但落笔前用当前规则审当前节点存档态，新规则不成立 ⇒ `WorldBroken` 拒载、历史里不成立的帧不进栈；`seal_save` 供有意改档后重新封口，不封口按篡改拒）、**歪世界不写档**（`save_to`/`push_autosave` 写前审当前节点，不成立 ⇒ `WorldBroken`，不落盘/不占环；`encode_save` 不做检查，留给诊断与造现场）、**自动存档节流**（`Autosave`：每 N 帧试一次、歪帧跳过且不消耗间隔、只有成功才记账；`tick` 只写环、`tick_disk` 同节拍同时写环与 `SaveDir`（崩溃后还在；盘写失败也保住环里这一帧，节拍照走）、`tick_disk_with` 可调历史深度、`adaptive(千分比)` 按实测耗时自动拉长节拍、`defer_first(tick)` 把首次写档放到加载后、`light_first()` 首份盘档只写当前帧；`frame` 固定自愈步进→poll→tick 的帧序并返回 `FrameReport`（含 `rewound/at`）、`tick_disk_async` 把编码 + 落盘交给常驻后台 worker（按需懒启动、跨拍复用线程；主线程只冻结零拷贝共享的 `SaveImage`）、`poll_disk` 每帧领结果、`flush_disk` 退出前等完、`busy()` 时可查在飞并跳过到期拍不排队；捕获后回滚（epoch 变小、同 epoch 剧情指纹变，或捕获时的回滚序号落后）⇒ `DiskDone::Stale`，不进环并隔离盘上所有未来代次（epoch 更大或同 epoch 状态不同）；无在飞档的外部回滚也按 `Runtime::rollback_seq` 识破（回滚后重走回同一 epoch 同样重置节拍并立刻补写）；CLI `story` 已改走后台路径并演示“重启后 `load_newest` 回到最后一帧”）、**存档环**（`push_autosave`/`restore_newest_healthy`，3 槽环形覆盖，读档从新往旧试、只跳坏档、退到最近的好档；**歪世界也算坏档**：字节与剧情都过但当前节点世界不变量不成立 ⇒ `WorldBroken` 继续往旧试，全歪报错并把世界放回调用前那一帧；`LoadReport{slot,skipped}` 让上层如实告知玩家）、**读档自愈**（`decode_save_repairing`：缺前置型歪档先补演到审计全绿再落笔，返回 `LoadOutcome::Repaired{beats}`；补不动则拒绝且世界不动；只补叙事账本、不推进世界）、**落盘**（`SaveDir`：代次写在文件名里、`tmp`→`sync_all`→`rename` 原子写、`*.tmp` 不参与读取、剪枝只删更旧的、`rollback.bar` 回滚屏障（VXLB v2：epoch+max_gen+seq+FNV；`Runtime::rewind*` 动状态前同步落，写失败返回 `RollbackBarrier` 并拒绝回滚；`load_newest`/`load` 跳过 gen≤max_gen 且 epoch>目标的未来档；`SaveDir` 克隆、独立 opener 与别的进程共用一把门（本地互斥量 + `commit.lock` 文件锁）串行化提交与落屏障：max_gen 就是屏障时刻盘上最大代次（不预留），屏障后新档必得更大代次；后台 worker 走 `commit_seq`（同门内核屏障，捕获 seq 落后 ⇒ `RolledBack` 不写盘），重启从屏障恢复 seq；屏障坏掉报 `BarrierCorrupt`、拒绝读档也拒绝提交（`commit`/`commit_seq` fail-closed），不当成没有屏障；`SaveDir::quarantine_barrier` 是显式恢复入口（坏屏障改名 `rollback.bar.bad[.n]` 留证），`Runtime::bind_save_dir` 返回 `Result` 且 `save_dir_health()` 可查 `SaveDirHealth`（Unbound/Ready/BarrierCorrupt/Unreadable），坏屏障不再静默跳过 seq 恢复）、`load_newest` 从新到旧并就地补演（世界不成立的那一代跳过但不隔离）；`FileLoad{gen,skipped,quarantined,outcome}`）、按代次读指定档（`load_from`，不降级；坏字节这一份就地隔离；**世界不变量不成立同样拒绝** `WorldBroken`，但歪世界不隔离、世界放回调用前那一帧）、**坏档隔离**（`SaveDir::quarantine`：字节被拒的档挪成 `*.vxlr.bad`，不占剪枝槽位、也不挤掉好档；现场最多留 `slots` 份；跨场景档、旧版本档与规则清单不符的档不隔离；代次取盘上最大+1、不回收）、**单写者锁**（`SaveDir::lock` → `DirLock`：内核文件锁，第二个写入者报 `StoreError::Locked`，drop 即放、崩了由内核放）、`sim_bench` 基准、`save_cost` 存档成本基准（1k/10k/100k × 深度 0/3 的字节数与编解码 p50）、`story_scene` 关卡示例（接闸→拦捷径→冻结→回滚→读档门） | `vxl-phys`, `vxl-phys-sim`, `vxl-story` | ✅ 带球落盒 / 配置接线 / 叙事闸测试 + 基准 |
+
+分层理由、性能边界与 Lean 模型见 [`SIM-LAYER.md`](SIM-LAYER.md)。物理仍由现有
+`vxl-phys` 管线执行；这两个 crate 不复制宽相/窄相/求解/积分。
+
+## 2026-12-14 新增：叙事不变量层（实验）
+
+工作区从 25 个 crate 增至 **26 个**。`vxl-story` 不进物理依赖链，零依赖、可单独裁剪：
+
+| crate | 层 | 职责 | 依赖 | 状态 |
+|---|---|---|---|---|
+| `vxl-story` | 叙事不变量层 | `StoryGraph` 构建期校验、三值门禁 `Tri`/`Guard`、`StoryState::advance`、`load` 读档门（重建即审计，歪档拿不到运行时）、`StoryRunner` 日志/检查点/补演、`audit` 闭包审计、`save::encode/decode` 存档字节格式（`VXLS` v2，图 + 状态 + 检查点栈一起落盘，解码末步强制审计）；`StoryGraph::reachable` 与 `needs_rollback` 共用一份结构可达判定；`StoryRunner::damage_done`（调试/测试专用：抹掉一个节点的记账，让伤害可复现）；Lean 证明同构模型（12 模块零 `sorry`，28 jobs） | 无 | ✅ 8 单测 + 21 集成测试 + Lean 零警告 |
+
+设计口径与定理对照见 [`STORY-GUARD.md`](STORY-GUARD.md)。
+它只回答“这一步能不能走、走错了怎么办、歪档能不能跑起来”，不接渲染与对话；
+存档只收已解析的部件，字节格式由上层定。

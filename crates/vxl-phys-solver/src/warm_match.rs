@@ -7,28 +7,20 @@
 //! 3. **深度跳变门**：锚点就在旁边，但 `|cp.depth - depth0| > FB_DEPTH_JUMP`。
 //!
 //! 自校验：三类之和 == `WARM_MISS`（`miss_gate_take()` 与 `warm_match_stats_take()` 对账）。
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use vxl_phys_core::Vec3;
 use vxl_phys_narrow::{ContactPoint, Manifold};
 
-use crate::stats::{
-    FB_DEPTH_MIN, WARM_EXACT, WARM_FALLBACK, WARM_MISS, WB_CLIP, WB_HASH, WB_SAME, WB_SIDE,
-    WN_FLIP, WN_SAME,
-};
+use crate::stats::{SolveAcc, FB_DEPTH_MIN};
 use crate::warm::WarmPoint;
 use crate::warm_data::{WarmManifold, FB_DEPTH_JUMP};
 
-static MS_DEPTH: AtomicU64 = AtomicU64::new(0);
-static MS_DIST: AtomicU64 = AtomicU64::new(0);
-static MS_JUMP: AtomicU64 = AtomicU64::new(0);
-
 /// 读取并清零：(深度门拒, 距离门拒, 深度跳变门拒)。
 pub fn miss_gate_take() -> (u64, u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
     (
-        MS_DEPTH.swap(0, Ordering::Relaxed),
-        MS_DIST.swap(0, Ordering::Relaxed),
-        MS_JUMP.swap(0, Ordering::Relaxed),
+        crate::stats::MS_DEPTH.swap(0, Relaxed),
+        crate::stats::MS_DIST.swap(0, Relaxed),
+        crate::stats::MS_JUMP.swap(0, Relaxed),
     )
 }
 
@@ -39,9 +31,10 @@ fn miss_reason(
     warm_world: &[Vec3; 4],
     warm_n: usize,
     match_dist: f32,
+    acc: &mut SolveAcc,
 ) {
     if cp.depth <= FB_DEPTH_MIN {
-        MS_DEPTH.fetch_add(1, Ordering::Relaxed);
+        acc.ms_depth += 1;
         return;
     }
     let fb = match_dist * 0.25; // 与回退分支同口径（1×skin）
@@ -56,9 +49,9 @@ fn miss_reason(
         }
     }
     if near == 0 {
-        MS_DIST.fetch_add(1, Ordering::Relaxed);
+        acc.ms_dist += 1;
     } else if jump_ok == 0 {
-        MS_JUMP.fetch_add(1, Ordering::Relaxed);
+        acc.ms_jump += 1;
     }
 }
 
@@ -71,21 +64,22 @@ pub(crate) fn match_warm_point(
     warm_world: &[Vec3; 4],
     warm_n: usize,
     match_dist: f32,
+    acc: &mut SolveAcc,
 ) -> Option<WarmPoint> {
     let wm = warmm?;
     if warm_n == 0 || wm.normal.dot(m.normal) <= 0.95 {
         return None;
     }
     if let Some(w) = exact_match(cp, wm, warm_world, warm_n, match_dist) {
-        WARM_EXACT.fetch_add(1, Ordering::Relaxed);
+        acc.warm_exact += 1;
         return Some(w);
     }
     if let Some(w) = fallback_match(cp, wm, warm_world, warm_n, match_dist) {
-        count_fallback(m, wm, cp, w);
+        count_fallback(m, wm, cp, w, acc);
         return Some(w);
     }
-    miss_reason(cp, wm, warm_world, warm_n, match_dist);
-    WARM_MISS.fetch_add(1, Ordering::Relaxed);
+    miss_reason(cp, wm, warm_world, warm_n, match_dist, acc);
+    acc.warm_miss += 1;
     None
 }
 
@@ -146,26 +140,32 @@ fn fallback_match(
 }
 
 /// 回退命中的诊断：参考面代理 + 位域成因分解（只计数）。
-fn count_fallback(m: &Manifold, wm: &WarmManifold, cp: &ContactPoint, w: WarmPoint) {
-    WARM_FALLBACK.fetch_add(1, Ordering::Relaxed);
+fn count_fallback(
+    m: &Manifold,
+    wm: &WarmManifold,
+    cp: &ContactPoint,
+    w: WarmPoint,
+    acc: &mut SolveAcc,
+) {
+    acc.warm_fallback += 1;
     // 参考面代理：法向是否变（见 `warm_normal_flip_take` 注）。
     if wm.normal.dot(m.normal) < 0.99999 {
-        WN_FLIP.fetch_add(1, Ordering::Relaxed);
+        acc.wn_flip += 1;
     } else {
-        WN_SAME.fetch_add(1, Ordering::Relaxed);
+        acc.wn_same += 1;
     }
     // 成因分解（诊断，只计数）：见 `vxl_phys_narrow::feature_kind` 注。
     let (s_new, c_new) = vxl_phys_narrow::feature_kind(cp.feature);
     let (s_old, c_old) = vxl_phys_narrow::feature_kind(w.feature);
     if s_new != s_old {
-        WB_SIDE.fetch_add(1, Ordering::Relaxed);
+        acc.wb_side += 1;
     } else if c_new != c_old {
-        WB_CLIP.fetch_add(1, Ordering::Relaxed);
+        acc.wb_clip += 1;
     } else if vxl_phys_narrow::feature_hash_part(cp.feature)
         != vxl_phys_narrow::feature_hash_part(w.feature)
     {
-        WB_HASH.fetch_add(1, Ordering::Relaxed);
+        acc.wb_hash += 1;
     } else {
-        WB_SAME.fetch_add(1, Ordering::Relaxed);
+        acc.wb_same += 1;
     }
 }

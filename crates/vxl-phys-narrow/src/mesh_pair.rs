@@ -77,8 +77,8 @@ pub(crate) fn mesh_provider_contacts(
         return true;
     }
     let mut supported = false;
-    for k in 0..np.ws.hull_pts[side].len() {
-        supported |= providers.contacts_point(id, np.ws.hull_pts[side][k], band, buf);
+    for &p in &np.ws.hull_pts[side] {
+        supported |= providers.contacts_point(id, p, band, buf);
     }
     supported
 }

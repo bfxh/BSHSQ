@@ -176,30 +176,154 @@ impl Default for Vel32 {
     }
 }
 
+/// 世界状态单调版本号：各子系统缓存只需比较版本，不再各自记忆私有代际。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StateVersions {
+    /// 位姿/速度或拓扑导致窄宽相可见状态变化时递增。
+    pub pose: u64,
+    /// 动态/运动学体的睡眠状态集合发生变化时递增。
+    pub sleep: u64,
+    /// 体数/静态结构/显式失效等拓扑变化时递增。
+    pub topology: u64,
+}
+
+/// 精确按体号记录的变更集（位图去重 + 按首次标脏顺序存 id）。
+///
+/// 热数组的外部写入口用它在 O(1) 内记下“哪个体被写过”，替代过去只有全局
+/// `touched: bool` 迫使 `World::step` 对 10 万体全表重扫的方案。内部物理积分
+/// 会暂时关闭追踪（`set_tracking(false)`），因此稳态热路径不付位图开销。
+#[derive(Clone, Debug, Default)]
+pub struct DirtySet {
+    bits: Vec<u64>,
+    ids: Vec<u32>,
+}
+
+impl DirtySet {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    pub fn mark(&mut self, i: usize) {
+        let w = i >> 6;
+        if w >= self.bits.len() {
+            self.bits.resize(w + 1, 0);
+        }
+        let mask = 1u64 << (i & 63);
+        if self.bits[w] & mask == 0 {
+            self.bits[w] |= mask;
+            self.ids.push(i as u32);
+        }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn ids(&self) -> &[u32] {
+        &self.ids
+    }
+
+    /// 把记录体号追加进 `out`，然后清空自身（位图清零）。
+    pub fn drain_into(&mut self, out: &mut Vec<u32>) -> bool {
+        if self.ids.is_empty() {
+            return false;
+        }
+        out.extend_from_slice(&self.ids);
+        self.clear();
+        true
+    }
+
+    pub fn clear(&mut self) {
+        if self.ids.len() <= 64 {
+            for &id in &self.ids {
+                self.bits[(id as usize) >> 6] = 0;
+            }
+        } else {
+            self.bits.fill(0);
+        }
+        self.ids.clear();
+    }
+}
+
 /// 位姿热数组（hot 组）：`arr[i]` 读写 **位置**（pos 分量）；
 /// 旋转经 `rot(i)` / `set_rot(i, q)`（同一 32B 记录的第二分量）。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct PoseArray {
     recs: Vec<Pose32>,
+    /// 自上次取走以来是否被写过（兼容旧调用方；精确体号见 `dirty`）。
+    touched: bool,
+    /// 外部写追踪开关：内部积分关闭，避免给 10 万活跃体逐个打位图。
+    track: bool,
+    dirty: DirtySet,
+}
+
+impl Default for PoseArray {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl PoseArray {
     pub fn new() -> Self {
-        Self { recs: Vec::new() }
+        Self {
+            recs: Vec::new(),
+            touched: false,
+            track: true,
+            dirty: DirtySet::new(),
+        }
     }
 
     pub fn with_capacity(n: usize) -> Self {
         Self {
             recs: Vec::with_capacity(n),
+            touched: false,
+            track: true,
+            dirty: DirtySet::new(),
         }
     }
 
     pub fn push(&mut self, pos: Vec3, rot: Quat) {
+        let i = self.recs.len();
+        self.touched = true;
+        if self.track {
+            self.dirty.mark(i);
+        }
         self.recs.push(Pose32 {
             pos,
             _pad: 0.0,
             rot,
         });
+    }
+
+    /// 取走并清零写标记（兼容旧调用方）。
+    #[inline]
+    pub fn take_touched(&mut self) -> bool {
+        let had_ids = !self.dirty.is_empty();
+        self.dirty.clear();
+        std::mem::replace(&mut self.touched, false) | had_ids
+    }
+
+    /// 取走本批外部写过的体号（去重、首次写入序），并清零标记。
+    pub fn drain_touched(&mut self, out: &mut Vec<u32>) -> bool {
+        let had = std::mem::replace(&mut self.touched, false);
+        had | self.dirty.drain_into(out)
+    }
+
+    /// 只清标记不取体号（内部物理写结束后收尾用）。
+    pub fn clear_touched(&mut self) {
+        self.touched = false;
+        self.dirty.clear();
+    }
+
+    #[inline]
+    pub fn set_tracking(&mut self, on: bool) {
+        self.track = on;
     }
 
     pub fn len(&self) -> usize {
@@ -217,6 +341,10 @@ impl PoseArray {
 
     #[inline]
     pub fn set_rot(&mut self, i: usize, q: Quat) {
+        self.touched = true;
+        if self.track {
+            self.dirty.mark(i);
+        }
         self.recs[i].rot = q;
     }
 
@@ -237,29 +365,78 @@ impl std::ops::Index<usize> for PoseArray {
 impl std::ops::IndexMut<usize> for PoseArray {
     #[inline]
     fn index_mut(&mut self, i: usize) -> &mut Vec3 {
+        self.touched = true;
+        if self.track {
+            self.dirty.mark(i);
+        }
         &mut self.recs[i].pos
     }
 }
 
 /// 速度热数组（hot 组）：`arr[i]` 读写 **线速度**（lin 分量）；
 /// 角速度经 `ang(i)` / `set_ang(i, w)`。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct VelArray {
     recs: Vec<Vel32>,
+    /// 自上次取走以来是否被写过。
+    touched: bool,
+    /// 外部写追踪开关（同 `PoseArray::track`）。
+    track: bool,
+    dirty: DirtySet,
+}
+
+impl Default for VelArray {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl VelArray {
     pub fn new() -> Self {
-        Self { recs: Vec::new() }
+        Self {
+            recs: Vec::new(),
+            touched: false,
+            track: true,
+            dirty: DirtySet::new(),
+        }
     }
 
     pub fn push(&mut self, lin: Vec3, ang: Vec3) {
+        let i = self.recs.len();
+        self.touched = true;
+        if self.track {
+            self.dirty.mark(i);
+        }
         self.recs.push(Vel32 {
             lin,
             _pad0: 0.0,
             ang,
             _pad1: 0.0,
         });
+    }
+
+    /// 取走并清零写标记。
+    #[inline]
+    pub fn take_touched(&mut self) -> bool {
+        let had_ids = !self.dirty.is_empty();
+        self.dirty.clear();
+        std::mem::replace(&mut self.touched, false) | had_ids
+    }
+
+    /// 取走本批外部写过的体号（去重、首次写入序），并清零标记。
+    pub fn drain_touched(&mut self, out: &mut Vec<u32>) -> bool {
+        let had = std::mem::replace(&mut self.touched, false);
+        had | self.dirty.drain_into(out)
+    }
+
+    pub fn clear_touched(&mut self) {
+        self.touched = false;
+        self.dirty.clear();
+    }
+
+    #[inline]
+    pub fn set_tracking(&mut self, on: bool) {
+        self.track = on;
     }
 
     pub fn len(&self) -> usize {
@@ -277,6 +454,10 @@ impl VelArray {
 
     #[inline]
     pub fn set_ang(&mut self, i: usize, w: Vec3) {
+        self.touched = true;
+        if self.track {
+            self.dirty.mark(i);
+        }
         self.recs[i].ang = w;
     }
 
@@ -297,6 +478,10 @@ impl std::ops::Index<usize> for VelArray {
 impl std::ops::IndexMut<usize> for VelArray {
     #[inline]
     fn index_mut(&mut self, i: usize) -> &mut Vec3 {
+        self.touched = true;
+        if self.track {
+            self.dirty.mark(i);
+        }
         &mut self.recs[i].lin
     }
 }

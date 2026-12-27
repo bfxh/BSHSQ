@@ -11,8 +11,8 @@ pub(crate) struct PointConstraint {
     pub(crate) nmass: f32,
     pub(crate) tmass1: f32,
     pub(crate) tmass2: f32,
-    /// 切向 2×2 矩阵交叉项 k12（联立解用；见 `contact_mass_cross`）。
-    pub(crate) tcross: f32,
+    /// 切向 2×2 预解矩阵 `[k11, k22, k12, inv]`（`inv<0` 无效；构建时一次算好，迭代零除法）。
+    pub(crate) tk: [f32; 4],
     /// 切向锚点漂移回拉目标（Rapier 切向 rhs 同义：`v_t → (pa−pb)·t·inv_dt`，
     /// 由摩擦在锥内执行；回收锚点使其为真实材料点错位，非裁剪几何噪声）。
     pub(crate) trhs1: f32,
@@ -42,7 +42,6 @@ pub(crate) struct PointConstraint {
     pub(crate) pt2: f32,
     /// 接触特征 ID（窄相来；warm 缓存回写用）。
     pub(crate) feature: u32,
-    pub(crate) warm: Option<WarmPoint>,
 }
 
 /// 软接触求解参数（每步预计算；由 `PhysConfig` 的 ω/ζ 档导出，Rapier 同构）。
@@ -184,6 +183,11 @@ pub struct ImpulseSolver {
     pub(crate) warm_index: HashMap<WarmKey, u32>,
     /// 求解印章（自增）。
     pub(crate) warm_stamp: u32,
+    /// **warm 代际**：`clear_warm_start` 递增它而非清表；代不同的槽按冷处理，
+    /// 回写按原槽号原位覆盖（O(1) 清表，不重建索引/槽表）。
+    pub(crate) warm_epoch: u32,
+    /// 清醒体邻接链：只沿清醒体遍历它参与的 warm 槽，避免每帧扫全表剪枝。
+    pub(crate) warm_adj: WarmAdj,
     /// **世界逆惯量矩阵缓存（按组紧凑）**：`M = R·diag(inv_local)·Rᵀ`，一帧内姿态
     /// 不变 ⇒ 每帧 gather 一次、求解环内复用（每点每轮由两次矩阵乘降为**一次**
     /// `M·(r×imp)`）。**索引 = 组内局部索引**（`local_of[i]`）：原先是全局数组
@@ -228,6 +232,16 @@ pub struct ImpulseSolver {
     pub(crate) parent: Vec<u32>,
     /// 岛池（跨帧复用：Vec 容量保留，全清醒场景不逐帧分配）。
     pub(crate) island_pool: Vec<Island>,
+    /// 岛构建 scratch：清醒体扫描列表 / 根 → 岛槽（代际戳）/ 睡眠端点收集。
+    pub(crate) island_awake: Vec<u32>,
+    pub(crate) island_roots: Vec<u32>,
+    pub(crate) island_root_stamp: Vec<u32>,
+    pub(crate) island_root_gen: u32,
+    pub(crate) island_sleep: Vec<u32>,
+    /// 调用方已把升序活跃体索引预填进 `island_awake`（`solve_active`）⇒ 岛构建跳过全表扫描。
+    pub(crate) active_hint_on: bool,
+    /// 本次 `solve_phase` 中被休眠通道唤醒的体（供调用方增量更新活跃索引）。
+    pub(crate) woken: Vec<u32>,
 }
 
 pub(crate) struct Island {

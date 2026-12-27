@@ -9,7 +9,7 @@
 //! | C2 电梯（慢） | 载荷被托着走：相对位移 ≈ 0、速度继承 |
 //! | C3 电梯（快，6 m/s） | 载荷**不被平台吞掉**（不埋进平台） |
 //! | C4 电梯 × 载荷链 | 三层堆整体被带上（载荷链不散） |
-//! | C5 瞬移 | 运动学体换位接得住；**静态体不可挪 = 文档化边界** |
+//! | C5 瞬移 | 运动学体换位接得住；静态体外部换位也由精确外写变更集刷新宽相 |
 //! | C6 睡堆 × 上行支撑 | 睡熟的堆被**唤醒并带走**（阈值唤醒，不是"有接触就唤醒"） |
 //! | C7 岛划分 | **A 档的代价**：支撑并岛（静态支撑 7 岛 → 运动学/动态支撑 1 岛） |
 //! | C8 下行分离 | 下行**慢于 g** ⇒ 载荷跟随；下行**快于 g** ⇒ 载荷离地（间隙 = `(v−½gt)t`） |
@@ -20,7 +20,7 @@
 //!
 //! 本文件的前身是 `kinematic_gap_probe.rs`（同一批场景的"现状快照"：那时它们用**静态体**当
 //! 平台，钉的是三条断链的坏行为）。K1/K2 落地后改写为契约 —— 断链②的机制说明仍留在
-//! `SURVEY-RIGID-HARD-CASES.md` §2。静态体那条路**保持不支持**（C5 的边界格把它钉住）。
+//! `SURVEY-RIGID-HARD-CASES.md` §2。静态体外部换位经 `PoseArray` 脏集刷新宽相代理，C5 同测。
 
 use vxl_phys::{BodyBuildExt, KinematicExt, PhysConfig, Quat, Shape, Vec3, World};
 
@@ -163,9 +163,9 @@ fn c4_lift_carries_a_stack() {
 
 /// **C5 瞬移**：地板先在 x=−20，第 20 tick 换到 x=0（自由落体正好落到它上方）。
 /// - **运动学体**：接得住（下一 tick 宽相就在新位置看见它）；
-/// - **静态体**：**不支持**（树代理盒永不移动）—— 这条边界是**故意**钉住的，不是待修项。
+/// - **静态体**：直接写位姿也接得住（精确外写变更集刷新 AABB/树代理与查询缓存）。
 #[test]
-fn c5_teleport_works_for_kinematic_only() {
+fn c5_teleport_caught_for_kinematic_and_static() {
     let run = |kinematic: bool| {
         let cfg = PhysConfig {
             sleep_time: f32::INFINITY,
@@ -205,9 +205,7 @@ fn c5_teleport_works_for_kinematic_only() {
     };
     let y_kin = run(true);
     let y_static = run(false);
-    println!(
-        "[C5 瞬移] 运动学地板 y = {y_kin:.4}（被拦住）｜静态地板 y = {y_static:.4}（边界：接不住）"
-    );
+    println!("[C5 瞬移] 运动学地板 y = {y_kin:.4}（被拦住）｜静态地板 y = {y_static:.4}（被拦住）");
     // ⚠️ 本场景**零重力**（只为隔离"换位后宽相看不看得见"）：落到板面后不再有重力把它压住，
     // 去穿透偏置可能把它抬出十几厘米 ⇒ 判据是"**被拦住**"（没穿过去），不是"静止在 0.7"。
     assert!(
@@ -215,8 +213,8 @@ fn c5_teleport_works_for_kinematic_only() {
         "运动学体换位后应拦住落体（0.6~1.5 m），实得 {y_kin}"
     );
     assert!(
-        y_static < -1.0,
-        "静态体换位**不支持**（这是文档化边界，不是回归）：实得 {y_static}"
+        (0.6..1.5).contains(&y_static),
+        "静态体外部换位后应拦住落体（0.6~1.5 m），实得 {y_static}"
     );
 }
 

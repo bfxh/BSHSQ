@@ -38,5 +38,9 @@ pub(crate) use self::shock_budget::island_shock_budget;
 pub use self::{cfg::*, stats::*, types::*};
 pub(crate) use self::{constraint::*, helpers::*, island::*, warm::*, warm_data::*};
 #[cfg(test)]
+#[cfg(test)]
 #[path = "lib_tests.rs"] // 迷你闭环单测（本文件行数棘轮零余量 ⇒ 搬出）
 mod lib_tests;
+#[cfg(test)]
+#[path = "tests/equivalence_tests.rs"]
+mod equivalence_tests;

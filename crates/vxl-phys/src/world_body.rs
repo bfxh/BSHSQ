@@ -13,7 +13,7 @@ impl World {
     /// `merge_impact`）；速度仍是各子步**解算前**的值。判据 `destruction_substep_invariance`。
     pub(crate) fn record_impacts(&mut self, first_substep: bool) {
         if first_substep {
-            self.impacts.clear();
+            self.impacts.begin_tick(self.tick);
         }
         for m in &self.manifolds {
             let (sa, sb) = (
@@ -41,7 +41,7 @@ impl World {
                 c += p.point;
             }
             merge_impact(
-                &mut self.impacts,
+                self.impacts.current_mut(),
                 ImpactRecord {
                     provider: prov,
                     body: other,

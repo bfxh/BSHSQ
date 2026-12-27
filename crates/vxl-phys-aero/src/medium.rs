@@ -21,7 +21,7 @@ impl MediumField for AeroState {
         if cfg.air_density <= 0.0 {
             return MediumSample::VACUUM;
         }
-        // 基准风 + 动量槽 + **空间尾流**（`wakes` 为空 ⇒ 与旧口径逐位一致）。
+        // 基准风 + 动量槽 + **空间尾流** + **本子步阵风增量**（尾流空且阵风关 ⇒ 逐位一致）。
         let velocity = self.wind_at(x);
         MediumSample {
             density: cfg.air_density,

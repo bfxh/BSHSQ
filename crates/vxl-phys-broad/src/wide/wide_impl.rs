@@ -390,9 +390,7 @@ impl WideBvh {
                 continue;
             }
             if node.height == 0 {
-                for k in 0..node.count as usize {
-                    out.push(node.slot[k]);
-                }
+                out.extend_from_slice(&node.slot[..node.count as usize]);
             } else {
                 for k in (0..node.count as usize).rev() {
                     stack.push(node.slot[k]);
@@ -417,9 +415,7 @@ impl WideBvh {
             if node.height == 0 {
                 leaves += 1;
             } else {
-                for k in 0..node.count as usize {
-                    stack.push(node.slot[k]);
-                }
+                stack.extend_from_slice(&node.slot[..node.count as usize]);
             }
         }
         (nodes, leaves)
