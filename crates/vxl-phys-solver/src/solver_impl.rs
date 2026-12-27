@@ -15,6 +15,8 @@ impl ImpulseSolver {
             warm_free: Vec::new(),
             warm_index: HashMap::new(),
             warm_stamp: 0,
+            warm_epoch: 1,
+            warm_adj: WarmAdj::default(),
             island_count: 0,
             match_dist: (skin * 4.0).max(0.02),
             sleep_resets: 0,
@@ -32,7 +34,46 @@ impl ImpulseSolver {
             island_diag: IslandDiag::default(),
             parent: Vec::new(),
             island_pool: Vec::new(),
+            island_awake: Vec::new(),
+            island_roots: Vec::new(),
+            island_root_stamp: Vec::new(),
+            island_root_gen: 0,
+            island_sleep: Vec::new(),
+            active_hint_on: false,
+            woken: Vec::new(),
         }
+    }
+
+    /// 本次解算中被休眠通道唤醒的体（上次 `solve_phase` 清零后累计；见 `sleep_pass_*`）。
+    pub fn woken(&self) -> &[u32] {
+        &self.woken
+    }
+
+    /// 调用方消费完 `woken()` 后清空（保留容量）。
+    pub fn clear_woken(&mut self) {
+        self.woken.clear();
+    }
+
+    /// **清空 warm-start 表**：把求解器恢复到「没有任何接触历史」的冷状态。
+    ///
+    /// 回滚、读档、剧情检查点必须调用：warm 冲量属于**那一条**时间线的接触历史，
+    /// 位置回去了、冲量还停在未来，下一帧就会用未来的冲量推现在的世界 ——
+    /// 重演轨迹逐位不再一致（`tests/replay_determinism.rs` 捕到的正是这一类）。
+    /// 温度换确定性：只有存档点/读档处调用，频率极低，代价可忽略。
+    pub fn clear_warm_start(&mut self) {
+        // 懒惰代际失效：索引与稠密槽保留（回写原位覆盖，不重建 40 万条表），
+        // 只把当前代 +1；旧代槽在 `WarmView::lookup` 里等价于空表。
+        self.warm_epoch = self.warm_epoch.wrapping_add(1);
+        if self.warm_epoch == 0 {
+            // 回绕（理论 2³² 次）：唯一真清表的分支。
+            self.warm_slots.clear();
+            self.warm_index.clear();
+            self.warm_free.clear();
+            self.warm_adj.clear();
+            self.warm_stamp = 0;
+            self.warm_epoch = 1;
+        }
+        self.island_count = 0;
     }
 
     /// 求解 + 岛级休眠。调用方顺序：积分速度 → 检测 → 本函数 → 积分位置。
@@ -47,6 +88,52 @@ impl ImpulseSolver {
         dt: f32,
         jobs: &dyn JobSystem,
     ) {
+        self.solve_phase(bodies, manifolds, config, dt, jobs, false);
+    }
+
+    /// 同 [`Self::solve`]，但调用方给出**升序活跃体索引**（动态/运动学且清醒）：岛构建
+    /// 直接复用该列表，跳过每子步对全体 `bodies` 的清醒扫描（稀疏活跃帧省一次 N 扫描）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn solve_active(
+        &mut self,
+        bodies: &mut BodySet,
+        manifolds: &[Manifold],
+        config: &PhysConfig,
+        dt: f32,
+        jobs: &dyn JobSystem,
+        active: &[u32],
+    ) {
+        // 公开入口的释放档防御：契约仍要求升序去重的清醒动态/运动学索引，但外部
+        // 调用方传乱序/重复/过期索引时不能静默错解。单趟同时校验「严格升序」与
+        // 「在界内 + 动态/运动学 + 清醒」；不满足才归一化（排序去重 + 过滤）。
+        let n = bodies.len();
+        self.island_awake.clear();
+        self.island_awake.extend_from_slice(active);
+        let mut fast = true;
+        let mut prev: Option<u32> = None;
+        for &ii in &self.island_awake {
+            let i = ii as usize;
+            if prev.is_some_and(|p| ii <= p)
+                || i >= n
+                || !bodies.is_dynamic_or_kinematic(i)
+                || !bodies.awake[i]
+            {
+                fast = false;
+                break;
+            }
+            prev = Some(ii);
+        }
+        if !fast {
+            self.island_awake.clear();
+            self.island_awake
+                .extend(active.iter().copied().filter(|&ii| {
+                    let i = ii as usize;
+                    i < n && bodies.is_dynamic_or_kinematic(i) && bodies.awake[i]
+                }));
+            self.island_awake.sort_unstable();
+            self.island_awake.dedup();
+        }
+        self.active_hint_on = true;
         self.solve_phase(bodies, manifolds, config, dt, jobs, false);
     }
 
@@ -82,6 +169,7 @@ impl ImpulseSolver {
         cleanup: bool,
     ) {
         let p = PhaseParams::from_config(config, dt, cleanup, self.match_dist);
+        self.woken.clear();
         let threads = jobs.threads().max(1);
         // 计时走跨目标探针（wasm32 无时钟；原生不变）。
         let t_island = vxl_phys_core::probe::start();
@@ -102,12 +190,14 @@ impl ImpulseSolver {
 
         // 3) 清醒岛分组 + gather（§6 契约：组间写槽位不相交、组内 = 串行语义）。
         let awake: Vec<usize> = (0..islands.len()).collect();
-        // 并行门槛：spawn ≈ 90µs/个（Windows 实测）；流形 < 4096 时并行不划算
-        // （解算工作量 ≈ 1µs/接触/帧），走单组串行（数值路径不变）。
-        let g_count = if threads <= 1 || manifolds.len() < 4096 {
+        // 并行分组：按工作量定组数，而不是「<4096 就全串行 / 否则拉满线程」。
+        // 每个组至少 ~128 条流形，线程数上限与岛数共同封顶；小帧（1% 活跃 1000 流形）
+        // 只开 ~8 组，避免 spawn 成本盖过解算收益；大帧照旧吃满线程。
+        let want_groups = manifolds.len().div_ceil(256);
+        let g_count = if threads <= 1 || manifolds.len() < 256 || islands.len() <= 1 {
             1
         } else {
-            awake.len().min(threads).max(1)
+            want_groups.min(threads).min(islands.len()).max(1)
         };
         let mut bufs = GroupBufs::take(self);
         let gr = self.gather_groups(bodies, islands, awake, &mut bufs, g_count);
@@ -126,9 +216,11 @@ impl ImpulseSolver {
         let t_sg = vxl_phys_core::probe::start();
         self.solve_groups(bodies, manifolds, islands, &gr, &mut bufs, &p);
         let d_sg = vxl_phys_core::probe::us(t_sg);
-        self.scatter_groups(bodies, islands, &gr, &bufs);
+        self.scatter_groups(bodies, islands, &gr, &mut bufs);
         let t_wc = vxl_phys_core::probe::start();
-        self.commit_warm_slots(bodies, manifolds, &mut bufs);
+        let awake_list = std::mem::take(&mut self.island_awake);
+        self.commit_warm_slots(bodies, &mut bufs, &awake_list);
+        self.island_awake = awake_list;
         let d_wc = vxl_phys_core::probe::us(t_wc);
         bufs.restore(self);
 
@@ -165,8 +257,23 @@ impl ImpulseSolver {
     fn build_union_find(&mut self, bodies: &BodySet, manifolds: &[Manifold]) -> Vec<u32> {
         let n = bodies.len();
         let mut parent = std::mem::take(&mut self.parent);
-        parent.clear();
-        parent.extend(0..n as u32);
+        if parent.len() < n {
+            parent.resize(n, 0);
+        }
+        if self.active_hint_on {
+            // 稀疏路径：只有活跃体与流形两端会被 find 访问；逐一对位即可，不再每子步
+            // 写满 `parent[0..n]`（10 万体 = 400 KB/子步）。
+            for &bi in &self.island_awake {
+                parent[bi as usize] = bi;
+            }
+            for m in manifolds {
+                parent[m.a as usize] = m.a;
+                parent[m.b as usize] = m.b;
+            }
+        } else {
+            parent.clear();
+            parent.extend(0..n as u32);
+        }
         for m in manifolds {
             let (a, b) = (m.a as usize, m.b as usize);
             if bodies.is_dynamic_or_kinematic(a) && bodies.is_dynamic_or_kinematic(b) {
@@ -190,15 +297,37 @@ impl ImpulseSolver {
         parent: &mut [u32],
     ) -> (Vec<Island>, usize) {
         let n = bodies.len();
-        let mut root_slot: HashMap<u32, usize> = HashMap::new();
+        let mut awake_list = std::mem::take(&mut self.island_awake);
+        if self.active_hint_on {
+            // 调用方（World）已按同样条件、升序预填活跃列表 ⇒ 跳过 N 扫描。
+            self.active_hint_on = false;
+        } else {
+            awake_list.clear();
+            for i in 0..n {
+                if bodies.is_dynamic_or_kinematic(i) && bodies.awake[i] {
+                    awake_list.push(i as u32);
+                }
+            }
+        }
+        let mut roots = std::mem::take(&mut self.island_roots);
+        let mut root_stamp = std::mem::take(&mut self.island_root_stamp);
+        let mut gen = self.island_root_gen.wrapping_add(1);
+        if gen == 0 {
+            root_stamp.fill(0);
+            gen = 1;
+        }
+        self.island_root_gen = gen;
+        if roots.len() < n {
+            roots.resize(n, 0);
+            root_stamp.resize(n, 0);
+        }
         let mut pool = std::mem::take(&mut self.island_pool);
         let mut islands_used = 0usize;
-        for i in 0..n {
-            if !(bodies.is_dynamic_or_kinematic(i) && bodies.awake[i]) {
-                continue;
-            }
-            let r = find_small_root(parent, i as u32);
-            let slot = *root_slot.entry(r).or_insert_with(|| {
+        for &bi in &awake_list {
+            let r = find_small_root(parent, bi) as usize;
+            let slot = if root_stamp[r] == gen {
+                roots[r] as usize
+            } else {
                 if islands_used == pool.len() {
                     pool.push(Island {
                         bodies: Vec::new(),
@@ -209,21 +338,34 @@ impl ImpulseSolver {
                 pool[s].bodies.clear();
                 pool[s].manifs.clear();
                 islands_used += 1;
+                root_stamp[r] = gen;
+                roots[r] = s as u32;
                 s
-            });
-            pool[slot].bodies.push(i as u32);
+            };
+            pool[slot].bodies.push(bi);
         }
-        if !root_slot.is_empty() {
-            // 睡眠侧并入（其根已被清醒体激活的连通分量）。
-            for i in 0..n {
-                if !bodies.is_dynamic(i) || bodies.awake[i] {
-                    continue;
-                }
-                let r = find_small_root(parent, i as u32);
-                if let Some(&slot) = root_slot.get(&r) {
-                    pool[slot].bodies.push(i as u32);
+        if islands_used != 0 {
+            // 睡眠侧并入：只有出现在流形端点的动态睡眠体才可能与清醒岛连通；
+            // 收集后升序去重，保持与旧「扫全表升序」相同的岛内体序。
+            let mut sleep = std::mem::take(&mut self.island_sleep);
+            sleep.clear();
+            for m in manifolds {
+                for bi in [m.a, m.b] {
+                    let i = bi as usize;
+                    if bodies.is_dynamic(i) && !bodies.awake[i] {
+                        sleep.push(bi);
+                    }
                 }
             }
+            sleep.sort_unstable();
+            sleep.dedup();
+            for &bi in &sleep {
+                let r = find_small_root(parent, bi) as usize;
+                if root_stamp[r] == gen {
+                    pool[roots[r] as usize].bodies.push(bi);
+                }
+            }
+            self.island_sleep = sleep;
             for (mi, m) in manifolds.iter().enumerate() {
                 let (a, b) = (m.a as usize, m.b as usize);
                 if !bodies.is_dynamic(a) && !bodies.is_dynamic(b) {
@@ -233,12 +375,15 @@ impl ImpulseSolver {
                     find_small_root(parent, m.a)
                 } else {
                     find_small_root(parent, m.b)
-                };
-                if let Some(&slot) = root_slot.get(&root) {
-                    pool[slot].manifs.push(mi);
+                } as usize;
+                if root_stamp[root] == gen {
+                    pool[roots[root] as usize].manifs.push(mi);
                 }
             }
         }
+        self.island_awake = awake_list;
+        self.island_roots = roots;
+        self.island_root_stamp = root_stamp;
         (pool, islands_used)
     }
 
@@ -261,8 +406,13 @@ impl ImpulseSolver {
         bufs.av.resize_with(g_count, Vec::new);
         bufs.iw.resize_with(g_count, Vec::new);
         bufs.im.resize_with(g_count, Vec::new);
-        bufs.local_of.clear();
-        bufs.local_of.resize(bodies.len(), u32::MAX);
+        // `local_of` 常态是全长全 `u32::MAX`：只在首次/扩容时补齐新槽，
+        // 上一轮触碰过的索引在 `scatter_groups` 末尾已原位复位 ⇒ 不再每子步写 400 KB。
+        if bufs.local_of.len() < bodies.len() {
+            bufs.local_of.resize(bodies.len(), u32::MAX);
+        } else {
+            bufs.local_of.truncate(bodies.len());
+        }
         let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(g_count);
         let mut group_manifs_diag: Vec<u32> = Vec::with_capacity(g_count);
         for g in 0..g_count {
@@ -358,8 +508,11 @@ impl ImpulseSolver {
         let bodies_ref: &BodySet = bodies;
         let awake_ref: &[usize] = &gr.awake;
         let islands_ref: &[Island] = islands;
-        let warm_index_ref: &HashMap<WarmKey, u32> = &warm_index;
-        let warm_slots_ref: &[(WarmKey, WarmManifold)] = &warm_slots;
+        let warm_view = WarmView {
+            index: &warm_index,
+            slots: &warm_slots,
+            epoch: self.warm_epoch,
+        };
         let local_ref: &[u32] = &bufs.local_of;
         let iw_ref: &[Vec<Mat3>] = &bufs.iw;
         let im_ref: &[Vec<f32>] = &bufs.im;
@@ -390,8 +543,7 @@ impl ImpulseSolver {
                         islands_ref,
                         manifolds,
                         bodies_ref,
-                        warm_index_ref,
-                        warm_slots_ref,
+                        warm_view,
                         local_ref,
                         iw_g,
                         im_g,
@@ -442,13 +594,17 @@ impl ImpulseSolver {
     ) -> (Vec<u64>, [u64; 3], u64) {
         let mut det = [0u64; 5];
         let t_ser = vxl_phys_core::probe::start();
+        let warm_view = WarmView {
+            index: &self.warm_index,
+            slots: &self.warm_slots,
+            epoch: self.warm_epoch,
+        };
         solve_island_group(
             &gr.awake,
             islands,
             manifolds,
             bodies,
-            &self.warm_index,
-            &self.warm_slots,
+            warm_view,
             &bufs.local_of,
             &bufs.iw[0],
             &bufs.im[0],
@@ -474,7 +630,7 @@ impl ImpulseSolver {
         bodies: &mut BodySet,
         islands: &[Island],
         gr: &Groups,
-        bufs: &GroupBufs,
+        bufs: &mut GroupBufs,
     ) {
         for g in 0..gr.ranges.len() {
             let mut k = 0usize;
@@ -483,6 +639,8 @@ impl ImpulseSolver {
                     let i = bi as usize;
                     bodies.linvel[i] = bufs.lv[g][k];
                     bodies.set_angvel_raw(i, bufs.av[g][k]);
+                    // 复位本轮触碰的局部索引（间隙稀疏 ⇒ 只写活跃体，不整表 fill）。
+                    bufs.local_of[i] = u32::MAX;
                     k += 1;
                 }
             }
@@ -500,53 +658,48 @@ impl ImpulseSolver {
     /// 起点归零会导致数帧收敛变弱（穿透加深）。以「本调用是否刷新过」的
     /// 印章判定「流形是否仍在」：有流形且≥1 体清醒 ⇒ 必属清醒岛 ⇒ 必被
     /// 求解盖章；双睡的有流形但不被求解，两条规则都因「非双清醒」保留。
-    fn commit_warm_slots(
-        &mut self,
-        bodies: &BodySet,
-        manifolds: &[Manifold],
-        bufs: &mut GroupBufs,
-    ) {
+    fn commit_warm_slots(&mut self, bodies: &BodySet, bufs: &mut GroupBufs, awake: &[u32]) {
         let mut warm_slots = std::mem::take(&mut self.warm_slots);
         let mut warm_free = std::mem::take(&mut self.warm_free);
         let mut warm_index = std::mem::take(&mut self.warm_index);
+        let mut warm_adj = std::mem::take(&mut self.warm_adj);
+        warm_adj.ensure_bodies(bodies.len());
         self.warm_stamp = self.warm_stamp.wrapping_add(1);
         let stamp = self.warm_stamp;
+        let epoch = self.warm_epoch;
         for wo in bufs.warm_out.drain(..) {
             for (slot, key, mut v) in wo {
                 v.seen = stamp;
+                v.epoch = epoch;
                 if slot != u32::MAX {
                     warm_slots[slot as usize] = (key, v); // 原位写：零哈希
                 } else if let Some(free) = warm_free.pop() {
                     warm_slots[free as usize] = (key, v);
+                    warm_adj.attach(free as usize, key);
                     warm_index.insert(key, free);
                 } else {
+                    let slot = warm_slots.len() as u32;
                     warm_slots.push((key, v));
-                    warm_index.insert(key, (warm_slots.len() - 1) as u32);
+                    warm_adj.attach(slot as usize, key);
+                    warm_index.insert(key, slot);
                 }
             }
         }
-        if manifolds.is_empty() {
-            warm_slots.clear();
-            warm_index.clear();
-            warm_free.clear();
-        } else {
-            // 稠密单遍剪枝（顺序访存）。
-            for (i, (key, v)) in warm_slots.iter_mut().enumerate() {
-                let (a, b, _space) = *key;
-                if a == u32::MAX {
-                    continue; // 已是空洞
-                }
-                let both_awake = bodies.awake[a as usize] && bodies.awake[b as usize];
-                if v.seen != stamp && both_awake {
-                    warm_index.remove(key);
-                    *key = DEAD_KEY;
-                    warm_free.push(i as u32);
-                }
-            }
-        }
+        // 无流形时也走清醒体剪枝：全睡帧的活跃表为空 ⇒ O(1)；醒着但无接触的体
+        // 仍会被摘掉旧槽。旧「manifolds.is_empty() 就整表 clear」在全睡帧反复清
+        // 10 万级槽表/HashMap，实测偶发 20ms 尖峰，还顺带抹掉睡眠体的暖启动历史。
+        prune_warm_awake(
+            (bodies, awake),
+            &mut warm_slots,
+            &mut warm_index,
+            &mut warm_free,
+            &mut warm_adj,
+            stamp,
+        );
         self.warm_slots = warm_slots;
         self.warm_free = warm_free;
         self.warm_index = warm_index;
+        self.warm_adj = warm_adj;
     }
 }
 

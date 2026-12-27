@@ -7,7 +7,7 @@ CI 的 ratchet 作业只调本文件；本文件列出全部门禁步骤。改�
 
 硬判（存量须为 0）：dag-gate / rayon-gate / cpp-gate / fastmath-gate / f64-gate /
 asm-gate / staticmut-gate / license-gate / dbg-gate / print-gate / memfind-core-gate /
-engine-dep-gate。
+engine-dep-gate / fidelity-gate。
 棘轮（存量进基线，只准减，新增即红）：unwrap / unsafe / linelen / glob / todo / god /
 cyc / nest / args / clone。
 元门：gate-selftest（门禁自检）/ gate-probe（逐门注入验证是真门）/ slice-gate（分片↔原文逐字节）。
@@ -35,7 +35,7 @@ STEPS = [
     ("dag-gate",     ["scripts/dag_gate.py"]),
     ("rayon-gate",   ["scripts/rayon_gate.py"]),
     ("cpp-gate",     ["scripts/cpp_gate.py"]),
-    ("fastmath-gate",["scripts/fastmath_gate.py"]),
+    ("fastmath-gate",["scripts/fastmath_gate.py"]), ("fidelity-gate",["scripts/fidelity_gate.py"]),
     ("f64-gate",     ["scripts/f64_gate.py"]),
     ("asm-gate",     ["scripts/asm_gate.py"]),
     ("staticmut-gate",["scripts/staticmut_gate.py"]),

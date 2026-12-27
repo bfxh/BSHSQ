@@ -22,7 +22,7 @@ pub mod wide;
 
 use std::collections::HashMap;
 
-use vxl_phys_core::{BodySet, JobSystem, Quat, Shape, Vec3};
+use vxl_phys_core::{BodySet, JobSystem, Quat, Shape, StateVersions, Vec3};
 
 pub use bvh::DynamicBvh;
 pub use bvh8::Bvh8;
@@ -162,6 +162,7 @@ mod tests {
             );
         }
         let mut bp = BvhBroadPhase::new(0.01);
+        let mut bp_active = BvhBroadPhase::new(0.01);
         for frame in 0..60u32 {
             // 确定性移动：奇数体快（触发逃逸/生长/重插），偶数体慢（缓存命中）；
             // 每 3 帧让 1/5 体入睡（清醒-睡眠 混合路径）。
@@ -176,7 +177,17 @@ mod tests {
                 b.position[i].y -= if i % 2 == 0 { 0.002 } else { 0.02 };
                 b.awake[i] = !(frame % 3 == 0 && i % 5 == 0);
             }
+            let active: Vec<u32> = (0..b.len() as u32)
+                .filter(|&i| {
+                    let i = i as usize;
+                    b.is_dynamic_or_kinematic(i) && b.awake[i]
+                })
+                .collect();
             let got = bp.compute_pairs(&b, &[], &[], &SerialJobSystem).to_vec();
+            let got_active = bp_active
+                .compute_pairs_active(&b, &[], &[], &active, &SerialJobSystem)
+                .to_vec();
+            assert_eq!(got_active, got, "active path diverged at frame {frame}");
             // 暴力参照：i<j 精确 AABB 重叠（与宽相同规则——**至少一侧为
             // 「动态且清醒」**：沉睡体不查询、静-静不产对 ⇒ 静×睡与睡×睡
             // 均无对；清醒×睡/清醒×静由清醒侧查询命中）。
@@ -200,6 +211,118 @@ mod tests {
             want.dedup();
             assert_eq!(got, want, "frame {frame}");
         }
+    }
+
+    /// 活跃体为空（全睡眠）时增量宽相必须直接返回空对，且随后唤醒能正常配对。
+    #[test]
+    pub(crate) fn empty_active_path_matches_full_and_wakes_correctly() {
+        let build = || {
+            let mut b = world();
+            b.push_dynamic(
+                Shape::Box {
+                    half: Vec3::splat(0.5),
+                },
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                1.0,
+            );
+            b.push_dynamic(
+                Shape::Box {
+                    half: Vec3::splat(0.5),
+                },
+                Vec3::new(0.5, 0.0, 0.0),
+                Quat::IDENTITY,
+                1.0,
+            );
+            b.awake[0] = false;
+            b.awake[1] = false;
+            b
+        };
+        let mut full = build();
+        let mut sparse = build();
+        let mut bp_full = BvhBroadPhase::new(0.01);
+        let mut bp_sparse = BvhBroadPhase::new(0.01);
+        assert!(bp_full
+            .compute_pairs(&full, &[], &[], &SerialJobSystem)
+            .is_empty());
+        assert!(bp_sparse
+            .compute_pairs_active(&sparse, &[], &[], &[], &SerialJobSystem)
+            .is_empty());
+        full.awake[0] = true;
+        sparse.awake[0] = true;
+        assert_eq!(
+            bp_sparse
+                .compute_pairs_active(&sparse, &[], &[], &[0], &SerialJobSystem)
+                .to_vec(),
+            bp_full
+                .compute_pairs(&full, &[], &[], &SerialJobSystem)
+                .to_vec()
+        );
+    }
+
+    /// `invalidate` 必须连树一起清空：否则小世界（n<32）下一拍把新叶插进旧树，
+    /// 陈旧叶子/重复体号无限累积（回滚/恢复路径反复调用必踩）。
+    #[test]
+    pub(crate) fn invalidate_clears_tree_for_small_worlds() {
+        let mut b = world();
+        for k in 0..2 {
+            b.push_dynamic(
+                Shape::Box {
+                    half: Vec3::splat(0.5),
+                },
+                Vec3::new(k as f32, 0.0, 0.0),
+                Quat::IDENTITY,
+                1.0,
+            );
+        }
+        let mut bp = BvhBroadPhase::new(0.01);
+        for _ in 0..5 {
+            let _ = bp.compute_pairs(&b, &[], &[], &SerialJobSystem);
+            bp.invalidate();
+        }
+        let pairs = bp.compute_pairs(&b, &[], &[], &SerialJobSystem).to_vec();
+        assert_eq!(
+            bp.tree.node_count(),
+            3,
+            "2 体小树应为 2 叶 + 1 根 = 3 节点，重复失效不得把旧叶插重"
+        );
+        assert_eq!(pairs, vec![(0, 1)]);
+    }
+
+    /// 查询缓存后新增**静态/睡眠体**：活跃体本身没动、active 列表也没变，
+    /// 但树新增叶子必须让旧候选缓存失效，否则清醒体看不到新障碍物。
+    #[test]
+    pub(crate) fn adding_static_body_invalidates_existing_query_cache() {
+        let mut b = world();
+        let d = b.push_dynamic(
+            Shape::Box {
+                half: Vec3::splat(0.5),
+            },
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            1.0,
+        );
+        let active = [d];
+        let mut bp = BvhBroadPhase::new(0.01);
+        assert!(bp
+            .compute_pairs_active(&b, &[], &[], &active, &SerialJobSystem)
+            .is_empty());
+        let s = b.push_static(
+            Shape::Box {
+                half: Vec3::splat(0.5),
+            },
+            Vec3::new(0.5, 0.0, 0.0),
+            Quat::IDENTITY,
+        );
+        let due = if d < s { (d, s) } else { (s, d) };
+        let got = bp
+            .compute_pairs_active(&b, &[], &[], &active, &SerialJobSystem)
+            .to_vec();
+        assert_eq!(
+            got,
+            vec![due],
+            "新增静态体与既有清醒体精确重叠，旧查询缓存失效后必须产出该对"
+        );
     }
 
     #[test]
@@ -272,5 +395,165 @@ mod tests {
         let p1 = bp.compute_pairs(&b, &[], &[], &SerialJobSystem).to_vec();
         let p2 = bp.compute_pairs(&b, &[], &[], &SerialJobSystem).to_vec();
         assert_eq!(p1, p2);
+    }
+
+    /// 外部直接搬动睡眠体/静态体：它们自己不查询，但清醒体的旧候选缓存必须
+    /// 失效且树内代理必须移动，否则新重叠永远不会产出碰撞对。
+    #[test]
+    pub(crate) fn external_pose_change_moves_sleeping_and_static_proxies() {
+        let mut b = world();
+        let d = b.push_dynamic(
+            Shape::Box {
+                half: Vec3::splat(0.5),
+            },
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            1.0,
+        );
+        let s = b.push_static(
+            Shape::Box {
+                half: Vec3::splat(0.5),
+            },
+            Vec3::new(10.0, 0.0, 0.0),
+            Quat::IDENTITY,
+        );
+        let sl = b.push_dynamic(
+            Shape::Box {
+                half: Vec3::splat(0.5),
+            },
+            Vec3::new(20.0, 0.0, 0.0),
+            Quat::IDENTITY,
+            1.0,
+        );
+        b.awake[sl as usize] = false;
+        let active = [d];
+        let mut bp = BvhBroadPhase::new(0.01);
+        assert!(bp
+            .compute_pairs_active(&b, &[], &[], &active, &SerialJobSystem)
+            .is_empty());
+        // 静态体与睡眠体都被直接搬进清醒体的范围（绕过 awake/活跃列表）。
+        b.position[s as usize] = Vec3::new(0.5, 0.0, 0.0);
+        b.position[sl as usize] = Vec3::new(-0.5, 0.0, 0.0);
+        let got = bp
+            .compute_pairs_query(BroadPhaseQuery {
+                bodies: &b,
+                hf_bounds: &[],
+                provider_bounds: &[],
+                active: &active,
+                pose_changed: &[s, sl],
+                versions: vxl_phys_core::StateVersions::default(),
+                jobs: &SerialJobSystem,
+            })
+            .to_vec();
+        let mut want = vec![(d.min(s), d.max(s)), (d.min(sl), d.max(sl))];
+        want.sort_unstable();
+        assert_eq!(got, want);
+        // 无新外部位姿变更也应继续命中这批已移动的代理。
+        let again = bp
+            .compute_pairs_query(BroadPhaseQuery {
+                bodies: &b,
+                hf_bounds: &[],
+                provider_bounds: &[],
+                active: &active,
+                pose_changed: &[],
+                versions: vxl_phys_core::StateVersions::default(),
+                jobs: &SerialJobSystem,
+            })
+            .to_vec();
+        assert_eq!(again, want);
+    }
+
+    /// 固定种子随机差分：随机移动活跃体、切换动态体睡眠、直接搬动睡眠/静态体，
+    /// 增量路径的配对与存储 AABB 必须逐帧等同「从零全量重建」的宽相。
+    #[test]
+    pub(crate) fn randomized_incremental_changed_matches_full_rebuild() {
+        fn next_u32(state: &mut u32) -> u32 {
+            let mut x = *state;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            *state = x;
+            x
+        }
+        let mut rng = 0x5eed_cafeu32;
+        let mut b = world();
+        for k in 0..8 {
+            b.push_static(
+                Shape::Box {
+                    half: Vec3::new(0.5, 0.25, 0.5),
+                },
+                Vec3::new((k % 4) as f32 * 2.0 - 3.0, -0.25, (k / 4) as f32 * 2.0),
+                Quat::IDENTITY,
+            );
+        }
+        for k in 0..48u32 {
+            let r1 = next_u32(&mut rng) as f32 / u32::MAX as f32;
+            let r2 = next_u32(&mut rng) as f32 / u32::MAX as f32;
+            let r3 = next_u32(&mut rng) as f32 / u32::MAX as f32;
+            let pos = Vec3::new(r1 * 8.0 - 4.0, 0.3 + r2 * 2.0, r3 * 8.0 - 4.0);
+            let shape = Shape::Box {
+                half: Vec3::splat(0.3),
+            };
+            if k % 7 == 0 {
+                b.push_kinematic(shape, pos, Quat::IDENTITY);
+            } else {
+                b.push_dynamic(shape, pos, Quat::IDENTITY, 1.0);
+            }
+        }
+        let mut bp = BvhBroadPhase::new(0.01);
+        let mut versions = vxl_phys_core::StateVersions::default();
+        for frame in 0..80u32 {
+            let n = b.len();
+            let mut changed: Vec<u32> = Vec::new();
+            // 随机切睡眠（仅动态体）；睡眠集合变化同步推进世界版本号。
+            for i in 0..n {
+                if b.is_dynamic(i) && next_u32(&mut rng).is_multiple_of(11) {
+                    b.awake[i] = !b.awake[i];
+                    versions.sleep = versions.sleep.wrapping_add(1);
+                }
+            }
+            // 随机移动若干体（含睡眠/静态/活跃）并记录位置改写体号。
+            for i in 0..n {
+                if !next_u32(&mut rng).is_multiple_of(5) {
+                    continue;
+                }
+                let dx = (next_u32(&mut rng) % 2001) as f32 / 1000.0 - 1.0;
+                let dz = (next_u32(&mut rng) % 2001) as f32 / 1000.0 - 1.0;
+                let dy = (next_u32(&mut rng) % 401) as f32 / 1000.0 - 0.2;
+                b.position[i].x += dx * 0.3;
+                b.position[i].y = (b.position[i].y + dy * 0.2).max(0.05);
+                b.position[i].z += dz * 0.3;
+                changed.push(i as u32);
+            }
+            changed.sort_unstable();
+            changed.dedup();
+            let active: Vec<u32> = (0..n as u32)
+                .filter(|&i| {
+                    let i = i as usize;
+                    b.is_dynamic_or_kinematic(i) && b.awake[i]
+                })
+                .collect();
+            let got = bp
+                .compute_pairs_query(BroadPhaseQuery {
+                    bodies: &b,
+                    hf_bounds: &[],
+                    provider_bounds: &[],
+                    active: &active,
+                    pose_changed: &changed,
+                    versions,
+                    jobs: &SerialJobSystem,
+                })
+                .to_vec();
+            let mut full = BvhBroadPhase::new(0.01);
+            let want = full.compute_pairs(&b, &[], &[], &SerialJobSystem).to_vec();
+            assert_eq!(got, want, "pairs diverged at frame {frame}");
+            for i in 0..n {
+                assert_eq!(
+                    bp.stored_aabb(i),
+                    full.stored_aabb(i),
+                    "AABB stale at frame {frame}, body {i}"
+                );
+            }
+        }
     }
 }

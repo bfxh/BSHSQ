@@ -611,7 +611,7 @@ jobs:
     runs-on: ubuntu-latest
     continue-on-error: true
     if: github.event_name != 'pull_request'
-    timeout-minutes: 60   # 防挂死：**实测 28.6 min**，给足余量（原先 40，2026-10-16 上调）
+    timeout-minutes: 90   # 防挂死：实测 50–60 min；60 会误杀，2026-12-13 上调到 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

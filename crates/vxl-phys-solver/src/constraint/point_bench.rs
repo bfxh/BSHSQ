@@ -6,6 +6,7 @@
 use std::time::Instant;
 
 use super::{contact_masses, match_warm_point, resolve_anchor, soft_contact, tangential_target};
+use crate::helpers::InvInertiaFrame;
 use crate::types::SolverParams;
 use vxl_phys_core::{BodySet, PhysConfig, Quat, Shape, Vec3};
 use vxl_phys_narrow::ContactPoint;
@@ -13,7 +14,7 @@ use vxl_phys_narrow::ContactPoint;
 const N: u64 = 1_000_000;
 
 /// 跑 `N` 次，返回**每调用 0.1 ns**（整数；§5 严格 f32 ⇒ 本文件不出现 `f64`）。
-fn bench<T>(name: &str, f: impl Fn() -> T) -> u64 {
+fn bench<T>(name: &str, mut f: impl FnMut() -> T) -> u64 {
     for _ in 0..1000 {
         std::hint::black_box(f());
     }
@@ -48,6 +49,18 @@ fn point_blocks() {
     let rb = Vec3::new(-0.1, -0.2, -0.3);
     let sp = SolverParams::from_config(&PhysConfig::default(), 1.0 / 240.0);
     let rot = vxl_phys_core::Mat3::from_quat(Quat::IDENTITY);
+    let frames = [
+        InvInertiaFrame {
+            inv_mass: bodies.inv_mass[a],
+            rot: vxl_phys_core::Mat3::from_quat(bodies.rot(a)),
+            diag: bodies.local_inv_inertia[a],
+        },
+        InvInertiaFrame {
+            inv_mass: bodies.inv_mass[b],
+            rot: vxl_phys_core::Mat3::from_quat(bodies.rot(b)),
+            diag: bodies.local_inv_inertia[b],
+        },
+    ];
     let cp = ContactPoint {
         point: Vec3::new(0.05, 0.02, 0.03),
         depth: -0.001,
@@ -57,18 +70,8 @@ fn point_blocks() {
     println!("---- 单次调用（1e6 次平均，0.1ns）----"); // print:allow（同上）
     let masses = bench("contact_masses + cross", || {
         (
-            contact_masses(&bodies, a, b, ra, rb, n, t1, t2),
-            super::contact_mass_cross(
-                bodies.inv_mass[a],
-                bodies.inv_mass[b],
-                ra,
-                rb,
-                t1,
-                t2,
-                &bodies,
-                a,
-                b,
-            ),
+            contact_masses(&frames, ra, rb, n, t1, t2),
+            super::contact_mass_cross(ra, rb, t1, t2, &frames[0], &frames[1]),
         )
     });
     let vel = bench("velocity_at x2", || {
@@ -77,15 +80,24 @@ fn point_blocks() {
     let anchor_miss = bench("resolve_anchor(none)", || {
         resolve_anchor(&cp, None, Vec3::ZERO, Vec3::ZERO, &rot, &rot, n)
     });
+    let mut acc = crate::stats::SolveAcc::default();
     let soft = bench("soft_contact", || {
-        soft_contact(-0.001, 0.1, 0.0, 1.0, &sp, false)
+        soft_contact(-0.001, 0.1, 0.0, 1.0, &sp, false, &mut acc)
     });
     let tan = bench("tangential_target", || {
         tangential_target(None, 0.0, 0.4, Vec3::ZERO, &sp, (t1, t2))
     });
     let wm = vxl_phys_solver_test_warm();
     let warm = bench("match_warm_point(hit)", || {
-        match_warm_point(&cp, &manifold_probe(), Some(&wm), &[cp.point; 4], 4, 0.04)
+        match_warm_point(
+            &cp,
+            &manifold_probe(),
+            Some(&wm),
+            &[cp.point; 4],
+            4,
+            0.04,
+            &mut acc,
+        )
     });
 
     let q = bodies.rot(a);
@@ -112,17 +124,7 @@ fn point_blocks() {
         }
         (
             [1.0 / k[0], 1.0 / k[1], 1.0 / k[2]],
-            super::contact_mass_cross(
-                bodies.inv_mass[a],
-                bodies.inv_mass[b],
-                ra,
-                rb,
-                t1,
-                t2,
-                &bodies,
-                a,
-                b,
-            ),
+            super::contact_mass_cross(ra, rb, t1, t2, &frames[0], &frames[1]),
         )
     });
     println!("---- 合计（每点一次，0.1ns）----"); // print:allow（同上）

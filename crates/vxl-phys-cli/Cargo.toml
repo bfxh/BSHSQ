@@ -13,6 +13,10 @@ vxl-phys-acoustics = { workspace = true }
 vxl-phys-replay = { workspace = true }
 vxl-phys-soft = { workspace = true }
 vxl-phys-terrain = { workspace = true }
+# 叙事 + 模拟运行时：`story` 子命令是"帧循环 + 叙事闸 + 存档往返"的集成样板。
+vxl-phys-sim = { workspace = true }
+vxl-phys-sim-runtime = { workspace = true }
+vxl-story = { workspace = true }
 
 # ⚠️ **别让 bin 与 lib 抢同一份 doc 目录**（2026-10-12 定根）：这个 bin 叫 `vxl-phys`，它的 rustdoc
 # 输出落点就是 `target/doc/vxl_phys/` —— 与 `vxl-phys` 那个 **lib** 目标的落点**同名** ⇒

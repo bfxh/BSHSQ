@@ -26,7 +26,7 @@ pub struct World {
     pub(crate) manifolds: Vec<Manifold>,
     pub(crate) ccd_manifolds: Vec<Manifold>,
     /// **解算前的冲击记录**（破坏管线消费）：接触生成后、求解之前快照。
-    pub(crate) impacts: Vec<ImpactRecord>,
+    pub(crate) impacts: ext::ImpactStream,
     pub(crate) hf_bounds: Vec<Aabb>,
     /// 外部碰撞提供者集合与其 AABB。
     pub(crate) providers: Providers,
@@ -40,4 +40,7 @@ pub struct World {
     /// **气动域**（T4）：`None` = 未开启 ⇒ `aero_pass` 首行短路 ⇒ 默认档逐位不变。
     pub(crate) aero: Option<vxl_phys_aero::AeroState>,
     pub(crate) timings: PhaseTimings,
+    /// **上一帧是否走了全睡早退**（该帧零状态变化）。供上层判断「快照/回滚点可复用」——
+    /// `Runtime::snapshot` 靠它跳过全量拷贝；任何能改世界的出口都必须把它当成已变化。
+    pub(crate) idle: bool,
 }

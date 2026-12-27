@@ -161,5 +161,80 @@ run_vxl_gold m6_wheeled_car 180
 # ——位级防"数值漂了"，±5% 防"公式错了但一直自洽地错"。采样数写死在 example（4096）⇒ 纯函数。
 run_vxl_gold w1_gust_envelope --pkg vxl-phys-aero
 
-echo "✅ 金样门全绿（fmt / clippy / col45 / pile5 / tower25 / m3_collapse / m4_cantilever / m4_flag / m4_rope / a1_acoustic_gold / m7_splat_gold / m5_dam_break / m5_float_box / m6_float_mooring / m6_float_sail / m6_wheeled_car / w1_gust_envelope 全 0）"
+# W1.2 空间剪切风（气动 × 高度分层 + Rankine 涡；无配方参数）：无阻尼单粒子在 `R=50 / V=20`
+# 的涡场里走满一个解析周期（核内 r=25、核外 r=120），判据 = 闭合误差 < 1%，外加半周期对径、
+# 四分之一周期逆时针 90°、半径漂移、分层剖面与关档逐位一致对照；六项 `f32` 位模式逐位，
+# **外加**与解析式（`2πR/V`、`2πr²/(V·R)`、`base + rate·(y−y0)`）的相对误差。步数写死（4096）⇒ 纯函数。
+run_vxl_gold w12_shear_vortex --pkg vxl-phys-aero
+
+# W1.3 风生增水（气动 × 液面自由表面；配方 `600`）：解析水槽（1×1 m 底）+ 1600 粒满铺水池，
+# 静置 300 tick 后开风跑 600 tick，**两条腿都开**（切向阻力出增水、法向风压是 W1.3 新增那一半）。
+# 判据 = 粒子数 / 风生增水斜率 dη/dx 的 U=0/4/8 三档 / 法向风压腿净注入动量 Jx(U=8)，
+# 全部 `f32` 位模式逐位，**外加**运行期断言「斜率随风速单调」。（判增水不判波高的理由见 example 头注。）
+run_vxl_gold w13_wind_setup 600
+
+# W2.1 雨滴（配方 `600`）：全钉住布上的动量通量（解析 `ρ_w·R·v_impact` ±10%）+ 四角钉住布的
+# 下沉量（雨滴通道 vs 独立等效压强通道 ±10%），两条腿的读数冻成 `f32` 位模式 / 命中数。
+# `terminal_speed` 显式给常数 ⇒ 判据链上无 `exp` ⇒ 跨平台逐位可复现。
+run_vxl_gold w21_rain_cloth 600
+
+# W2.2 地面湿度三值栅格（配方 `600`）：8×4 栅格（32 格 ⇒ 8 字节打包），按列给非均匀雨强
+# `[300,120,60,30,15,6,4,1]` mm/h，每 tick 雨 + 蒸发 2 mm/h。判据 = 三态格数 / 四列代表水深与
+# 一列相态 / 入账·蒸发·径流合计 / 打包字节 FNV-1a 冻结，**外加**四条结构断言（逐格守恒误差 0、
+# 三态都出现、解析积分对账 < 1 量子/格、打包字节数 = ⌈格数/4⌉）。全程整数量子 ⇒ 冻结链上无
+# `exp`/`sin`/`tan` ⇒ 跨平台逐位可复现。
+run_vxl_gold w22_wetness --pkg vxl-phys-terrain 600
+
+# W2.3 积水 → 流体（配方 `1200`）：地形侧 `pond` 抽阈值以上的水成粒子（整数量子 + 债务），
+# 流体侧 `pond_layer` 把它们插进流体前缀末尾；4×2 格（格边 0.5 m ⇒ 2 m × 1 m 地面）+ 按列雨强
+# `[2000,800,300,100]` mm/h + 蒸发 2 mm/h，地面是 6 m × 3 m 的边界盒（顶面 y = 0）。
+# 判据 = 累计生成数 / 末态流体粒子数 / 三态格数 / 合计入账·蒸发·径流 / 地面反作用 y / 末态最低 y /
+# 位置 FNV-1a 共 11 项逐位（两个 `f32` 存位模式），**外加**五条物理判据（栅格守恒、生成器守恒、
+# 粒子数 = 生成数、没有粒子掉到地面底面以下、地面反作用向下且顶住 ≥ 90% 水重）。
+# ⚠️ 薄层的平衡位置在表面以下（Akinci 两层边界粒子在表面之内），不许按 `y > 0` 判。
+run_vxl_gold w23_pond_layer 1200
+
+# W3.1 积雪（配方 `600`）：64×64 间距 0.05 m 平地上的中心点源堆（40 kg / 600 tick），松弛到收敛。
+# 判据 = 最陡坡 tan / 松弛后总质量 / 堆顶 / 遍数四项冻结（位模式 + 遍数），**外加**三条物理判据：
+# 休止角落带 30°–40°、松弛前后质量守恒 ≤0.5%、收敛后无超阈值边。
+# `repose_tan` 显式给常数 0.7 ⇒ 冻结链上无 `tan` ⇒ 跨平台逐位可复现。
+run_vxl_gold w31_snow_pile --pkg vxl-phys-terrain 600
+
+# W3.3 冰面摩擦（配方 `120`）：水平板 + **倾斜重力**（`sinθ = t/√(1+t²)` 只用 `sqrt` ⇒ 冻结链上
+# 无 sin/cos/atan），冰侧材质由 `IceTier::material_for_pair` 钉住对 μ。判据 = 四档各自的
+# `k_球`（单接触点）/ `k_盒`（多点）/ 斜面临界比 `tanθ_c/μ` 共 12 项 `f32` 位模式逐位，外加三条
+# 结构断言（单点精确、多点折损、临界角两侧粘/滑分明）。⚠️ 引擎实测缺口：各向同性摩擦在多点
+# 接触下比标称软 13.25%（盒半底边 0.5 ⇒ k = 0.8675，与 μ 无关）—— 本片不修引擎（修它会动
+# 冻结哈希），换代按 ADR-0004 记新旧值与理由。
+run_vxl_gold w33_ice_friction 120
+
+# W4.1 龙卷风（配方 `120`）：Rankine 涡 + 抛物线上升气流 + 由连续性推得的径向流，碎片受二次阻力与
+# 旋衡压强梯度力。判据 = 钉住竖直的核内平衡半径 `r₁` 与两条独立周期（+x 轴穿越法 / 瞬时角速度，
+# 都不用 `atan2`）、越过分离线后的核外平衡 `r₃` 与其周期、连续性残差、整层净径向通量、阻力与压强
+# 梯度力大小、体耦合 `force.x`、布耦合 `Δv.y`、真实引擎 120 tick 后的高度，共 12 项 `f32` 位模式
+# 逐位，**外加**五条结构断言（半径 ±1%/±2%、周期 ±15%、末态共转、连续性与净通量在尺度内、三维
+# 引擎里离开不动点）。⚠️ 轨道区要求入流 ≈ 切向速度，**不是**典型龙卷风核（真实核参数下 `K' ≫
+# 0.4048·R` ⇒ 无径向平衡）—— 本金样只钉"模型自洽 + 解析一致"，不主张真实碎片轨道。
+run_vxl_gold w41_tornado 120
+
+# W4.3 冰雹冲击（配方 `1`）：满铺体素块（50×30×50 格、格边 5 mm）+ 边长 4 cm 的**盒形**冰雹
+# （密度 900 kg/m³ ≡ 直径约 5 cm）恰好贴住顶面、初速沿 −y，跑 1 tick 后调 `apply_hail_impacts`。
+# 判据 = 五档速度各自的 `approach` / `energy` / `half_extent` / **量出来的坑深**（从体素末态逐列扫
+# 顶面取最大下降量，不读 `half_extent`）四项 `f32` 位模式 + `budget` / `voxels` / `shards` 三个整数，
+# 共 35 项逐位，**外加**四条结构断言（坑深按 `d ∝ v^{2/3}` 走 ±10%——不带 `powf` ⇒ 立方后比
+# `d³/v²`、挖掉的格数 = 域内占据格数且 ≤ 预算且 > 预算一半、速度越大坑越深碎块越多、**默认档零
+# 影响**）。⚠️ 用盒形不用球形：`contacts_sphere_voxel` 的 `depth = r − sdf(center)` 依赖 `sdf` 的
+# `±1` 格邻域，半径超过约 2 格时退化成粗远界 ⇒ 假穿透；盒形走 `contacts_box_voxel`（按盒 AABB
+# 自适应取格）⇒ 不受限。
+run_vxl_gold w43_hail 1
+
+# W4.2 波列 → 浮体横摇（配方 `1200`）：深水 Stokes 二阶规则波（k = 0.15、A = 2.0 ⇒ 波陡 kA = 0.3）
+# + 门面真实刚体（0.2×0.1×1.0 m 盒、ρ_b = 500 半浸、长轴沿 z）；每 tick `StokesWave::apply_bodies`
+# （整 tick 冲量 ÷ h_sub）+ 线性阻尼（辐射/黏性阻尼替身：C_LIN = 20、C_ANG = 0.12）→ `World::step`。
+# 判据 = `|tan_amp/kA − 1| < 0.2`（tanφ = |u_x|/u_y 全代数量法，稳态窗口取后一半），并记录非线性偏差。
+# 冻结 5 项 `f32` 位模式：tan_amp / slope_ratio（解析最大斜率比，网格 20000 点）/ 末态 u_x / u_y / y，
+# 外加 4 条结构断言（判据 < 20%、偏差为正、slope_ratio ∈ [1.136, 1.137]、tan_amp ∈ (kA, kA·slope_ratio)）。
+run_vxl_gold w42_wave_roll 1200
+
+echo "✅ 金样门全绿（fmt / clippy / col45 / pile5 / tower25 / m3_collapse / m4_cantilever / m4_flag / m4_rope / a1_acoustic_gold / m7_splat_gold / m5_dam_break / m5_float_box / m6_float_mooring / m6_float_sail / m6_wheeled_car / w1_gust_envelope / w12_shear_vortex / w13_wind_setup / w21_rain_cloth / w22_wetness / w23_pond_layer / w31_snow_pile / w33_ice_friction / w41_tornado / w43_hail / w42_wave_roll 全 0）"
 exit 0

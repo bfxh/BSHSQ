@@ -1,4 +1,4 @@
-<!-- 分片 04/04：本文的连续切片副本，原文未改。源第 2563-3565 行。索引：OPEN-PROBLEMS.INDEX.md -->
+<!-- 分片 04/04：本文的连续切片副本，原文未改。源第 2563-3594 行。索引：OPEN-PROBLEMS.INDEX.md -->
 ## P8 — `sat` 的面轴断言与自身契约矛盾 ✅ **已清（2026-09-22）**
 
 `crates/vxl-phys-narrow/src/lib.rs` 的 `sat()` 里原文（T3 盒对快路径提交 `9883dbc` 引入）：
@@ -1002,3 +1002,32 @@ let hot = kin_deep || rel > SUBISLAND_WAKE_MULT * config.sleep_linear || ...;
 **影响面**：非运动学场景逐位不变（`kin_deep` 恒 false，`rel` 走原质心口径）；`kinematic_contracts` C1–C8、
 `sleep_wake_contract`、`mass_ratio_shock` 的 1:1 冻结哈希、`determinism`、`m0_gates`、16 个金样全部不动
 （`gate_all.sh` 全绿，见 `CHANGES.md`）。
+
+## P25 — 风生波的**波高那一半**在本求解器上判不出来（2026-12-09，W1.3 的连带发现）
+
+**结论（先给）**：W1.3 的 Jeffreys 法向风压腿**物理对、接线通**（实测：删掉 `drive_liquids` 里那行
+`surface_pressure` ⇒ 接线判据 `pressure_leg_reaches_the_fluid_through_the_facade` 必红），但"风把静水面
+吹出波纹"这一半**在本仓 WCSPH 档上量不稳**——不是实现错，是**底噪与信号同量级**。W1.3 的金样因此
+只判**风生增水** `dη/dx`（可判且单调）；波高这一半**登记为开口**，不进判据。
+
+**可复算读数**（`cargo run --release -p vxl-phys --example w13_wind_setup -- 600`；1×1 m 水槽、
+1600 粒、静置 300 tick 后开风、末 300 tick 平均）：
+
+| 量 | U=0 | U=4 | U=8 |
+|---|---|---|---|
+| 风生增水斜率 `dη/dx`（**判据**） | −0.004211 | +0.007219 | **+0.025366** |
+| 波高残差 RMS（report-only） | 0.011371 | 0.011625 | 0.014952 |
+
+⇒ 斜率**单调**、与解析 `τ/(ρ_w·g·D)` 同量级（`U=8` 实测 0.0254 vs 解析 0.0196，D = 0.2 m）。
+波高残差**方向是对的**（`U=8` 比 `U=0` 高 31%），但 ① 底噪 ~11 mm 本身就是求解器的自由表面抖动；
+② `U=4` 与 `U=0` 只差 2% ⇒ 档间差异与噪声同量级，**当判据会随机翻红**。
+
+**别重试的做法**：① 加大 `C_p` 去"凑"波高（那是把风压当调色旋钮，量到的仍是底噪）；
+② 把判据放宽成"波高随 U 单调"（噪声的档间抖动会让它时绿时红）；③ 用单 tick 读数（要窗口平均）。
+
+**候选入口（未做）**：先把自由表面噪声底压下去（表面张力/耗散口径，或换 FLIP/APIC 档复核底噪），
+之后波高那一半才具备判据。在此之前：风压腿的在场由 `crates/vxl-phys-fluid/tests/wind_pressure.rs`
+（6 条）+ `crates/vxl-phys/tests/w13_pressure_wiring.rs`（3 条）+ 金样里冻结的 `Jx(U=8)` 守。
+
+**同源前科**（本文件已登记）：「小水槽里 WCSPH 不静」——`float_quiet_probe` 读数 邻近水 平均/峰
+`|v|` = 0.171 / 1.45、表面 RMS ≈ 2 cm。

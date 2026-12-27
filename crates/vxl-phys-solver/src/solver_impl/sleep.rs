@@ -74,6 +74,9 @@ impl ImpulseSolver {
             if bypass {
                 // 现行（或强撞直通）：任一 hot 邻居立即唤醒
                 if hot {
+                    if !bodies.awake[s] {
+                        self.woken.push(s as u32);
+                    }
                     bodies.awake[s] = true;
                     bodies.sleep_timer[s] = 0.0;
                 }
@@ -82,6 +85,9 @@ impl ImpulseSolver {
                 let n = &mut self.wake_streak[s];
                 *n = n.saturating_add(1);
                 if *n >= wake_gate_k {
+                    if !bodies.awake[s] {
+                        self.woken.push(s as u32);
+                    }
                     bodies.awake[s] = true;
                     bodies.sleep_timer[s] = 0.0;
                     *n = 0;
@@ -129,6 +135,7 @@ impl ImpulseSolver {
         for &bi in &island.bodies {
             let i = bi as usize;
             if !bodies.awake[i] {
+                self.woken.push(bi);
                 bodies.awake[i] = true;
                 bodies.sleep_timer[i] = 0.0;
             }

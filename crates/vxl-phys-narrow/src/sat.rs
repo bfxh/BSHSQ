@@ -164,10 +164,8 @@ fn clip_by_side_planes(np: &mut DefaultNarrowPhase, n_ref: Vec3, ref_base: u32) 
     }
     centroid *= 1.0 / np.ws.ref_v.len() as f32;
 
-    // 逐侧平面裁剪入射多边形。侧平面向量**不归一化**：保留判定
-    // （`da <= 0`）、穿越判定（`da*db < 0`）与插值参数
-    // （`t = da/(da−db)`）全部与平面向量尺度无关，故省掉每面一次
-    // sqrt + 除法（旧实现每 clip 4 次）。
+    // 侧平面向量**不归一化**：判定 `da<=0`、穿越 `da*db<0` 与插值 `t=da/(da−db)` 均与尺度无关，
+    // 省掉每面 sqrt + 除法；相邻边复用同一顶点距离（`da = db`），与逐边重算逐位相同。
     let nref_v = np.ws.ref_v.len();
     for k in 0..nref_v {
         let w0 = np.ws.ref_v[k];
@@ -185,10 +183,10 @@ fn clip_by_side_planes(np: &mut DefaultNarrowPhase, n_ref: Vec3, ref_base: u32) 
         let m = np.ws.clip_in.len();
         np.probe.clip_iters += m as u64;
         np.probe.clip_max = np.probe.clip_max.max(m as u64);
+        let mut da = (np.ws.clip_in[0].0 - w0).dot(s);
         for i in 0..m {
             let (va, fa) = np.ws.clip_in[i];
             let (vb, fb) = np.ws.clip_in[(i + 1) % m];
-            let da = (va - w0).dot(s);
             let db = (vb - w0).dot(s);
             if da <= 0.0 {
                 np.ws.clip_out.push((va, fa));
@@ -201,6 +199,7 @@ fn clip_by_side_planes(np: &mut DefaultNarrowPhase, n_ref: Vec3, ref_base: u32) 
                     feat_intersect(fa, fb, ref_base as usize + k),
                 ));
             }
+            da = db;
         }
         core::mem::swap(&mut np.ws.clip_in, &mut np.ws.clip_out);
         if np.ws.clip_in.is_empty() {

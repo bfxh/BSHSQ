@@ -34,9 +34,7 @@
 //!
 //! 每帧结构：`solve()` = 计算锚点/轴（世界系）→ N 次迭代（每迭代：点行 →
 //! 角行 → 距离行），偏置项 `β/dt·e`（β 由 `PhysConfig::baumgarte` 档给定）。
-
 use vxl_phys_core::{BodySet, Mat3, PhysConfig, Vec3};
-
 // ── 按域拆出的子模块（子目录 joints/）
 mod ang;
 mod breakage;
@@ -47,9 +45,10 @@ mod types;
 pub(crate) use self::ang::angular_rows;
 pub(crate) use self::linalg::*;
 mod project;
+mod snapshot_api;
+pub use self::snapshot_api::{joint_break_force, set_joint_broken};
 pub use self::types::*;
 // ↑ 子模块顶层条目再导出（impl-only 模块不入 glob，避免 unused）
-
 #[cfg(test)]
 mod tests {
     use super::*;

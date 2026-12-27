@@ -86,7 +86,7 @@ impl DestructionExt for World {
         let rounds = depth_rounds(cfg.depth);
         // 先在**只读**扫描里收集「挖点」（按记录序 ⇒ 确定性）：(球心, 半径, 每轮 site, 轮数)。
         let mut digs: Vec<(Vec3, f32, u32, u32)> = Vec::new();
-        for rec in &self.impacts {
+        for rec in self.impacts.current() {
             if rec.provider != id || !self.bodies.is_dynamic(rec.body as usize) {
                 continue;
             }

@@ -24,19 +24,35 @@ use vxl_phys_core::{Quat, Vec3};
 
 use crate::World;
 
+#[inline(always)]
+fn finite_bits(x: f32) -> bool {
+    (x.to_bits() & 0x7f80_0000) != 0x7f80_0000
+}
+
+/// 单条 32B 位姿记录（pos+rot）与 32B 速度记录（lin+ang）是否全有限。
+/// 直接读原始记录并按位判指数，避免重复索引与分支短路（热路径按体跑 100k 次）。
+#[inline(always)]
+fn records_finite(p: &vxl_phys_core::Pose32, v: &vxl_phys_core::Vel32) -> bool {
+    finite_bits(p.pos.x)
+        & finite_bits(p.pos.y)
+        & finite_bits(p.pos.z)
+        & finite_bits(p.rot.x)
+        & finite_bits(p.rot.y)
+        & finite_bits(p.rot.z)
+        & finite_bits(p.rot.w)
+        & finite_bits(v.lin.x)
+        & finite_bits(v.lin.y)
+        & finite_bits(v.lin.z)
+        & finite_bits(v.ang.x)
+        & finite_bits(v.ang.y)
+        & finite_bits(v.ang.z)
+}
+
 /// 位置 / 姿态 / 两侧速度里是否有非有限分量。
 fn dirty(world: &World, i: usize) -> bool {
-    let p = world.bodies.position[i];
-    let v = world.bodies.linvel[i];
-    let w = world.bodies.angvel(i);
-    let q = world.bodies.rot(i);
-    !(p.is_finite()
-        && v.is_finite()
-        && w.is_finite()
-        && q.x.is_finite()
-        && q.y.is_finite()
-        && q.z.is_finite()
-        && q.w.is_finite())
+    let p = &world.bodies.position.as_records()[i];
+    let v = &world.bodies.linvel.as_records()[i];
+    !records_finite(p, v)
 }
 
 /// 有限化：非有限分量→0（四元数→单位四元数、位置→0），保证下游看到的全是有限值。
@@ -53,18 +69,98 @@ fn finitize_quat(q: Quat) -> Quat {
     }
 }
 
-/// 本子步开头跑一次：把脏体冻结/有限化（顺序 = 体号升序 ⇒ 确定性）。
-pub(crate) fn guard(world: &mut World) {
-    for i in 0..world.bodies.len() {
-        if !dirty(world, i) {
-            continue;
+/// 每 tick 首子步：全表扫一次（外部可直接改 `bodies` 数组，含睡眠体），把脏体冻结/有限化，
+/// 同一趟顺手收集清醒的动态/运动学活跃索引（升序）——合并两趟全表扫描。
+pub(crate) fn guard_collect(world: &mut World, active: &mut Vec<u32>) {
+    active.clear();
+    let n = world.bodies.len();
+    let mut bad: Vec<u32> = Vec::new();
+    {
+        let poses = world.bodies.position.as_records();
+        let vels = world.bodies.linvel.as_records();
+        for i in 0..n {
+            if !records_finite(&poses[i], &vels[i]) {
+                bad.push(i as u32);
+            }
+            if world.bodies.is_dynamic_or_kinematic(i) && world.bodies.awake[i] {
+                active.push(i as u32);
+            }
         }
-        let p = world.bodies.position[i];
-        let q = world.bodies.rot(i);
-        world.bodies.position[i] = finitize(p);
-        world.bodies.set_rot(i, finitize_quat(q));
-        world.bodies.linvel[i] = Vec3::ZERO;
-        world.bodies.set_angvel_raw(i, Vec3::ZERO);
-        world.bodies.awake[i] = false;
+    }
+    world.arenas.repaired.clear();
+    for &i in &bad {
+        guard_one(world, i as usize);
+    }
+    // 被冻结的脏体原来可能已在 active 里（本趟先收集再修）：active 只保留清醒者。
+    if !bad.is_empty() {
+        active.retain(|&ii| world.bodies.awake[ii as usize]);
+    }
+}
+
+/// 只检查本拍外部写过的精确体号（含睡眠/静态体），不再全表扫。
+pub(crate) fn guard_ids(world: &mut World, ids: &[u32]) {
+    let n = world.bodies.len() as u32;
+    for &ii in ids {
+        if ii < n {
+            guard_one(world, ii as usize);
+        }
+    }
+}
+
+/// 首子步但热组未被外部改过：只需扫清醒标志收集活跃体，并对活跃体做脏值保护。
+pub(crate) fn collect_active(world: &mut World, active: &mut Vec<u32>) {
+    active.clear();
+    // 先按 awake 位图整表扫一遍（bitvec 迭代比逐位索引快），只碰醒着体的 body_type；
+    // 再只对候选中真正活跃的体做脏值检查（99% 睡眠体不付 records_finite 的钱）。
+    for (i, &awake) in world.bodies.awake.iter().enumerate() {
+        if awake && world.bodies.is_dynamic_or_kinematic(i) {
+            active.push(i as u32);
+        }
+    }
+    let mut w = 0usize;
+    for r in 0..active.len() {
+        let ii = active[r];
+        let i = ii as usize;
+        guard_one(world, i);
+        if world.bodies.awake[i] {
+            active[w] = ii;
+            w += 1;
+        }
+    }
+    active.truncate(w);
+}
+
+/// 活跃子集版本（非首子步）：只查活跃体；被冻结的体（awake → false）从列表中原地剔除。
+pub(crate) fn guard_active(world: &mut World, active: &mut Vec<u32>) {
+    let mut w = 0usize;
+    for r in 0..active.len() {
+        let ii = active[r];
+        let i = ii as usize;
+        guard_one(world, i);
+        if world.bodies.is_dynamic_or_kinematic(i) && world.bodies.awake[i] {
+            active[w] = ii;
+            w += 1;
+        }
+    }
+    active.truncate(w);
+}
+
+#[inline]
+fn guard_one(world: &mut World, i: usize) {
+    if !dirty(world, i) {
+        return;
+    }
+    let p = world.bodies.position[i];
+    let q = world.bodies.rot(i);
+    let was_awake = world.bodies.awake[i];
+    world.bodies.position[i] = finitize(p);
+    world.bodies.set_rot(i, finitize_quat(q));
+    world.bodies.linvel[i] = Vec3::ZERO;
+    world.bodies.set_angvel_raw(i, Vec3::ZERO);
+    world.bodies.awake[i] = false;
+    world.arenas.changed.mark(i);
+    world.arenas.repaired.push(i as u32);
+    if was_awake {
+        world.arenas.versions.sleep = world.arenas.versions.sleep.wrapping_add(1);
     }
 }

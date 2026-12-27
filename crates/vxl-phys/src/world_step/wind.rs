@@ -38,19 +38,33 @@ pub(crate) fn config_cloths(
 
 /// 液 × 风：逐流体槽对**自由表面**粒子施加表面驱动（`dt` = 体子步，与面元气动同段位）。
 ///
+/// 两条腿（同一份 `cfg` 下发）：**切向阻力** `surface_drag`（`AeroConfig::drag_coefficient`）；
+/// **法向风压** `surface_pressure`（`AeroConfig::pressure_coefficient`，**默认 0 = 关**
+/// ⇒ 首行短路 ⇒ 默认档逐位不变）。
+///
 /// 介质采样走 `AeroState` 实现的 [`vxl_phys_core::interop::MediumField`] ⇒ 阵风增量已经在
 /// `wind_at` 里（`medium.rs`），这一条腿不需要额外参数。
 pub(crate) fn drive_liquids(
     liquids: &mut [FluidSlot],
     medium: &mut dyn vxl_phys_core::interop::MediumField,
-    cd: f32,
+    cfg: vxl_phys_aero::AeroConfig,
     dt: f32,
 ) {
-    let cfg = vxl_phys_fluid::fluid_access::wind::SurfaceDrag {
-        cd,
+    let drag = vxl_phys_fluid::fluid_access::wind::SurfaceDrag {
+        cd: cfg.drag_coefficient,
+        ..Default::default()
+    };
+    let press = vxl_phys_fluid::fluid_access::wind_pressure::SurfacePressure {
+        cp: cfg.pressure_coefficient,
         ..Default::default()
     };
     for slot in liquids.iter_mut() {
-        vxl_phys_fluid::fluid_access::wind::surface_drag(&mut slot.0, medium, cfg, dt);
+        vxl_phys_fluid::fluid_access::wind::surface_drag(&mut slot.0, medium, drag, dt);
+        vxl_phys_fluid::fluid_access::wind_pressure::surface_pressure(
+            &mut slot.0,
+            medium,
+            press,
+            dt,
+        );
     }
 }
