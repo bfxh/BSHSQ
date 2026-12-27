@@ -773,53 +773,6 @@ fn fit_every(cost: Duration, dt: f32, per_mille: u16) -> u64 {
     needed.min(MAX_EVERY as u128) as u64
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{fit_every, Autosave};
-    use std::time::Duration;
-
-    #[test]
-    fn fit_stretches_to_the_frame_budget() {
-        // 50Hz 帧（20ms）× 5% = 1ms 预算；25ms 写档 ⇒ 25 帧。
-        let every = fit_every(Duration::from_millis(25), 0.02, 50);
-        assert_eq!(every, 25);
-        // 写档比预算还便宜 ⇒ 每帧都可以写。
-        assert_eq!(fit_every(Duration::from_micros(100), 0.02, 50), 1);
-    }
-
-    #[test]
-    fn fit_clamps_and_rejects_bad_dt() {
-        assert_eq!(fit_every(Duration::from_secs(60), 0.02, 50), 600);
-        assert_eq!(fit_every(Duration::from_millis(25), 0.0, 50), 1);
-        assert_eq!(fit_every(Duration::from_millis(25), f32::NAN, 50), 1);
-    }
-
-    #[test]
-    fn defer_first_gates_due_until_the_tick() {
-        let auto = Autosave::new(1).defer_first(5);
-        assert!(!auto.due(0));
-        assert!(!auto.due(4));
-        assert!(auto.due(5));
-        assert!(auto.due(6));
-    }
-
-    #[test]
-    fn adaptive_raises_at_once_and_lowers_one_step() {
-        let mut auto = Autosave::adaptive(50);
-        auto.observe(Duration::from_millis(25), 0.02);
-        assert_eq!(auto.every(), 25);
-        assert_eq!(auto.last_cost(), Some(Duration::from_millis(25)));
-        // 快盘只降一档，不直接回 1。
-        auto.observe(Duration::from_micros(50), 0.02);
-        assert_eq!(auto.every(), 24);
-        // 固定节拍不受耗时影响。
-        let mut fixed = Autosave::new(2);
-        fixed.observe(Duration::from_millis(500), 0.02);
-        assert_eq!(fixed.every(), 2);
-        assert_eq!(fixed.budget(), None);
-    }
-}
-
 /// 读档降级的结果：落在哪一格、跳过了几份坏档。
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct LoadReport {
@@ -907,5 +860,52 @@ impl Runtime {
             // 空环：没有任何一份可试，世界不动。
             None => Err(crate::SaveIoError::Short),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fit_every, Autosave};
+    use std::time::Duration;
+
+    #[test]
+    fn fit_stretches_to_the_frame_budget() {
+        // 50Hz 帧（20ms）× 5% = 1ms 预算；25ms 写档 ⇒ 25 帧。
+        let every = fit_every(Duration::from_millis(25), 0.02, 50);
+        assert_eq!(every, 25);
+        // 写档比预算还便宜 ⇒ 每帧都可以写。
+        assert_eq!(fit_every(Duration::from_micros(100), 0.02, 50), 1);
+    }
+
+    #[test]
+    fn fit_clamps_and_rejects_bad_dt() {
+        assert_eq!(fit_every(Duration::from_secs(60), 0.02, 50), 600);
+        assert_eq!(fit_every(Duration::from_millis(25), 0.0, 50), 1);
+        assert_eq!(fit_every(Duration::from_millis(25), f32::NAN, 50), 1);
+    }
+
+    #[test]
+    fn defer_first_gates_due_until_the_tick() {
+        let auto = Autosave::new(1).defer_first(5);
+        assert!(!auto.due(0));
+        assert!(!auto.due(4));
+        assert!(auto.due(5));
+        assert!(auto.due(6));
+    }
+
+    #[test]
+    fn adaptive_raises_at_once_and_lowers_one_step() {
+        let mut auto = Autosave::adaptive(50);
+        auto.observe(Duration::from_millis(25), 0.02);
+        assert_eq!(auto.every(), 25);
+        assert_eq!(auto.last_cost(), Some(Duration::from_millis(25)));
+        // 快盘只降一档，不直接回 1。
+        auto.observe(Duration::from_micros(50), 0.02);
+        assert_eq!(auto.every(), 24);
+        // 固定节拍不受耗时影响。
+        let mut fixed = Autosave::new(2);
+        fixed.observe(Duration::from_millis(500), 0.02);
+        assert_eq!(fixed.every(), 2);
+        assert_eq!(fixed.budget(), None);
     }
 }
