@@ -53,8 +53,7 @@ pub(crate) fn point_reduce_after() -> u32 {
     3
 }
 
-/// 顺序冲量解算一条约束；返回本次扫掠施加的**最大速度级修正**（m/s，
-/// 法向 + 摩擦通道的最大值），供收敛早退判据使用。
+/// 顺序冲量解算一条约束；返回本次扫掠施加的**最大速度级修正**（m/s），供收敛早退判据使用。
 #[allow(clippy::too_many_arguments)] // 热路径内联目标：避免打包结构体的构造成本
 pub(crate) fn solve_constraint(
     c: &mut ContactConstraint,
@@ -67,7 +66,7 @@ pub(crate) fn solve_constraint(
     inner: u32,
     reduce: bool,
 ) -> f32 {
-    let (ai, bi) = (c.a as usize, c.b as usize);
+    let (ka, kb) = (local_of[c.a as usize], local_of[c.b as usize]);
     let normal = c.normal;
     let npts = c.npts as usize;
     let mut resid = 0.0f32;
@@ -82,8 +81,8 @@ pub(crate) fn solve_constraint(
                 continue;
             }
             // —— 法向（M1 软接触）：λ ← cfm·(λ + m·(rhs − vn))，钳 ≥ 0 ——
-            let va = group_vel(lv, av, local_of, ai, p.ra);
-            let vb = group_vel(lv, av, local_of, bi, p.rb);
+            let va = group_vel(lv, av, ka, p.ra);
+            let vb = group_vel(lv, av, kb, p.rb);
             let vn = (vb - va).dot(normal);
             let new_pn = (p.cfm * (p.pn + p.nmass * (p.rhs - vn))).max(0.0);
             let dl = new_pn - p.pn;
@@ -92,8 +91,8 @@ pub(crate) fn solve_constraint(
                 // 速度级残差：冲量增量 × 有效质量 = 该点速度修正（m/s）。
                 resid = resid.max((dl * p.nmass).abs());
                 let imp = normal * dl;
-                group_apply(lv, av, local_of, iw, im, ai, p.ra, imp, true);
-                group_apply(lv, av, local_of, iw, im, bi, p.rb, imp, false);
+                group_apply(lv, av, iw, im, ka, p.ra, imp, true);
+                group_apply(lv, av, iw, im, kb, p.rb, imp, false);
             }
             // —— 摩擦（**精确 2×2 联立切向解** + 径向锥投影）——
             // Rapier `contact_constraint_element.rs` 同式（Δ = −K⁻¹·dvel 后
@@ -102,29 +101,23 @@ pub(crate) fn solve_constraint(
             // 摩擦模式泵成弹射/蠕动」（金样源码注释原文，即本引擎塔蠕动的根因）。
             // k12=0 时退化为原逐轴解（逐式等价）。
             {
-                let va = group_vel(lv, av, local_of, ai, p.ra);
-                let vb = group_vel(lv, av, local_of, bi, p.rb);
+                let va = group_vel(lv, av, ka, p.ra);
+                let vb = group_vel(lv, av, kb, p.rb);
                 let dv = vb - va;
                 // 目标 v_t = trhs（锚点漂移回拉；无漂移时为 0 = 原「抑制滑动」语义）。
                 let vt1 = dv.dot(p.t1) - p.trhs1;
                 let vt2 = dv.dot(p.t2) - p.trhs2;
-                let k11 = if p.tmass1 > 0.0 { 1.0 / p.tmass1 } else { 0.0 };
-                let k22 = if p.tmass2 > 0.0 { 1.0 / p.tmass2 } else { 0.0 };
-                let k12 = p.tcross;
-                let det = k11 * k22 - k12 * k12;
-                if det > 1e-12 {
-                    let inv = 1.0 / det;
+                let k11 = p.tk[0];
+                let k22 = p.tk[1];
+                let k12 = p.tk[2];
+                let inv = p.tk[3];
+                if inv >= 0.0 {
                     let dv1 = (-vt1 * k22 + vt2 * k12) * inv;
                     let dv2 = (-vt2 * k11 + vt1 * k12) * inv;
                     let (old1, old2) = (p.pt1, p.pt2);
                     let (mut a1, mut a2) = (old1 + dv1, old2 + dv2);
-                    let max_f = p.friction * p.pn;
-                    let f2 = a1 * a1 + a2 * a2;
-                    if f2 > max_f * max_f && f2 > 1e-20 {
-                        let s = max_f / f2.sqrt();
-                        a1 *= s;
-                        a2 *= s;
-                    }
+                    // 切向锥投影（各向同性 = 圆/盒；各向异性 = 对齐基两轴独立上钳，见 `clamp_tangent`）。
+                    (a1, a2) = clamp_tangent(p, a1, a2);
                     p.pt1 = a1;
                     p.pt2 = a2;
                     let d1 = a1 - old1;
@@ -132,9 +125,13 @@ pub(crate) fn solve_constraint(
                     if d1 != 0.0 || d2 != 0.0 {
                         resid = resid.max((d1 * p.tmass1).abs()).max((d2 * p.tmass2).abs());
                         let imp = p.t1 * d1 + p.t2 * d2;
-                        group_apply(lv, av, local_of, iw, im, ai, p.ra, imp, true);
-                        group_apply(lv, av, local_of, iw, im, bi, p.rb, imp, false);
+                        group_apply(lv, av, iw, im, ka, p.ra, imp, true);
+                        group_apply(lv, av, iw, im, kb, p.rb, imp, false);
                     }
+                }
+                // 滚动阻力行（`roll_res == 0` ⇒ 首行短路；默认档零成本）。
+                if c.roll_res > 0.0 {
+                    solve_rolling(c, av, local_of, iw);
                 }
             }
         }
@@ -142,31 +139,22 @@ pub(crate) fn solve_constraint(
     resid
 }
 
+mod rolling;
+use rolling::solve_rolling;
+
 /// 每岛构建约束（岛内流形序 = 全局流形序，§4.14）。
-#[allow(clippy::too_many_arguments)]
 fn build_island_constraints(
     cbuf: &mut Vec<ContactConstraint>,
     manifolds: &[Manifold],
     isl: &Island,
     bodies: &BodySet,
-    warm_index: &HashMap<WarmKey, u32>,
-    warm_slots: &[(WarmKey, WarmManifold)],
-    match_dist: f32,
-    e_threshold: f32,
-    sp: &SolverParams,
+    ctx: &mut BuildCtx<'_>,
 ) {
     cbuf.clear();
     for &mi in &isl.manifs {
-        build_constraint(
-            cbuf,
-            &manifolds[mi],
-            bodies,
-            warm_index,
-            warm_slots,
-            match_dist,
-            e_threshold,
-            sp,
-        );
+        let t_total = crate::build_seg::start_total(manifolds[mi].a);
+        build_constraint(cbuf, &manifolds[mi], bodies, ctx);
+        crate::build_seg::add(0, t_total);
     }
 }
 
@@ -180,16 +168,15 @@ fn warm_start_apply(
     im: &[f32],
 ) {
     for c in cbuf.iter() {
-        let (ai, bi) = (c.a as usize, c.b as usize);
+        let (ka, kb) = (local_of[c.a as usize], local_of[c.b as usize]);
         for p in &c.points[..c.npts as usize] {
-            if let Some(w) = p.warm {
-                if w.pn == 0.0 && w.pt1 == 0.0 && w.pt2 == 0.0 {
-                    continue;
-                }
-                let impulse = c.normal * w.pn + p.t1 * w.pt1 + p.t2 * w.pt2;
-                group_apply(lv, av, local_of, iw, im, ai, p.ra, impulse, true);
-                group_apply(lv, av, local_of, iw, im, bi, p.rb, impulse, false);
+            // 原先由 `Option<WarmPoint>` 判有无历史；None 时 pn/pt1/pt2 全 0，与零冲量同样跳过。
+            if p.pn == 0.0 && p.pt1 == 0.0 && p.pt2 == 0.0 {
+                continue;
             }
+            let impulse = c.normal * p.pn + p.t1 * p.pt1 + p.t2 * p.pt2;
+            group_apply(lv, av, iw, im, ka, p.ra, impulse, true);
+            group_apply(lv, av, iw, im, kb, p.rb, impulse, false);
         }
     }
 }
@@ -205,12 +192,13 @@ fn iterate_island_constraints(
     im: &[f32],
     iters: u32,
     normal_inner: u32,
-) {
+) -> f32 {
     let eps = early_exit_eps();
     let min_iters = early_min_iters();
     let reduce_after = point_reduce_after();
+    let mut resid = 0.0f32;
     for it in 0..iters {
-        let mut resid = 0.0f32;
+        resid = 0.0;
         // **参与式降点**：从第 `reduce_after` 轮起，跳过"至今零冲量"的浅缝接触点
         // （判据见 `point_reduce_after`）。前几轮全点参与 ⇒ 需要承载的点已经
         // 载上，之后跳过它们只是省下空转。
@@ -248,6 +236,7 @@ fn iterate_island_constraints(
             break;
         }
     }
+    resid
 }
 
 /// 准静态「安座」趟：把浅接触（`|vn| < max_vn` 且 `depth0 ≤ 0.05`）的法向相对速度归零。
@@ -274,13 +263,11 @@ fn settled_hold_pass(
     const HOLD_OMEGA: f32 = 0.25;
     for _ in 0..settled_hold {
         for c in cbuf.iter() {
-            let (ai, bi) = (c.a as usize, c.b as usize);
+            let (ka, kb) = (local_of[c.a as usize], local_of[c.b as usize]);
             let normal = c.normal;
+            let im_a = if ka == u32::MAX { 0.0 } else { im[ka as usize] };
+            let im_b = if kb == u32::MAX { 0.0 } else { im[kb as usize] };
             for p in c.points.iter().take(c.npts as usize) {
-                let ka = local_of[ai];
-                let kb = local_of[bi];
-                let im_a = if ka == u32::MAX { 0.0 } else { im[ka as usize] };
-                let im_b = if kb == u32::MAX { 0.0 } else { im[kb as usize] };
                 let mut k = im_a + im_b;
                 if im_a > 0.0 {
                     let w = iw[ka as usize].mul_vec3(p.ra.cross(normal));
@@ -294,8 +281,8 @@ fn settled_hold_pass(
                     continue;
                 }
                 let m_eff = 1.0 / k;
-                let va = group_vel(lv, av, local_of, ai, p.ra);
-                let vb = group_vel(lv, av, local_of, bi, p.rb);
+                let va = group_vel(lv, av, ka, p.ra);
+                let vb = group_vel(lv, av, kb, p.rb);
                 let vn = (vb - va).dot(normal);
                 if vn.abs() >= hold_max_vn {
                     continue; // 真撞击/真分离：不碰
@@ -311,8 +298,8 @@ fn settled_hold_pass(
                 let dl = -vn * m_eff * HOLD_OMEGA;
                 if dl != 0.0 {
                     let imp = normal * dl;
-                    group_apply(lv, av, local_of, iw, im, ai, p.ra, imp, true);
-                    group_apply(lv, av, local_of, iw, im, bi, p.rb, imp, false);
+                    group_apply(lv, av, iw, im, ka, p.ra, imp, true);
+                    group_apply(lv, av, iw, im, kb, p.rb, imp, false);
                 }
             }
         }
@@ -374,8 +361,7 @@ pub(crate) fn solve_island_group(
     islands: &[Island],
     manifolds: &[Manifold],
     bodies: &BodySet,
-    warm_index: &HashMap<WarmKey, u32>,
-    warm_slots: &[(WarmKey, WarmManifold)],
+    warm: WarmView<'_>,
     local_of: &[u32],
     iw: &[Mat3],
     im: &[f32],
@@ -396,21 +382,21 @@ pub(crate) fn solve_island_group(
         settled_hold,
         hold_max_vn,
     } = tuning;
+    let mut acc = crate::stats::SolveAcc::default();
     for &ii in awake {
         let isl = &islands[ii];
         // 每岛构建约束（岛内流形序 = 全局流形序，§4.14）。
         let t_build = ISLAND_SEG_PROBE.then(vxl_phys_core::probe::start);
-        build_island_constraints(
-            cbuf,
-            manifolds,
-            isl,
-            bodies,
-            warm_index,
-            warm_slots,
-            match_dist,
-            e_threshold,
-            sp,
-        );
+        {
+            let mut ctx = BuildCtx {
+                warm,
+                match_dist,
+                e_threshold,
+                sp,
+                acc: &mut acc,
+            };
+            build_island_constraints(cbuf, manifolds, isl, bodies, &mut ctx);
+        }
         if let Some(t) = t_build {
             detail[0] += vxl_phys_core::probe::us(t);
         }
@@ -431,12 +417,11 @@ pub(crate) fn solve_island_group(
         // 堆叠期（金字塔/砖墙的稳态段）12 次外层纯属浪费；判据只依赖状态，
         // 同状态必在同一迭代退出 ⇒ 确定性不受影响。
         let t_it = ISLAND_SEG_PROBE.then(vxl_phys_core::probe::start);
-        iterate_island_constraints(cbuf, lv, av, local_of, iw, im, iters, normal_inner);
-        // 堆叠 shock 附加迭代（M1 稳定性；Jolt shock propagation 同思路）：
-        // 反序再过一遍约束，使「底层承载」的载荷沿约束图反向传播一次——
-        // 深层堆叠的正向迭代需 ≈ 2×层数 次才能收敛，反序一遍等效多收敛若干层。
-        // 确定性：反序为固定次序、纯数据驱动，与线程数无关。
-        for _ in 0..shock_iterations {
+        let resid = iterate_island_constraints(cbuf, lv, av, local_of, iw, im, iters, normal_inner);
+        // 堆叠 shock 反序扫掠（M1）：把底层承载反向传播一次。**自适应**（R5）：仅当
+        // "岛内质量比大 且 主迭代没收敛"才追加（见 `shock_budget`）⇒ 均匀岛恒同旧行为。
+        let extra = island_shock_budget(bodies, isl, shock_iterations, sp.max_corr > 0.0, resid);
+        for _ in 0..extra {
             for c in cbuf.iter_mut().rev() {
                 let _ = solve_constraint(c, lv, av, local_of, iw, im, true, normal_inner, false);
             }
@@ -450,4 +435,5 @@ pub(crate) fn solve_island_group(
             collect_warm_update(c, warm_out, detail);
         }
     }
+    acc.flush();
 }

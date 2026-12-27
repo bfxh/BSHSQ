@@ -16,7 +16,7 @@ name: ci
 # 也按分支 tip 的 commit SHA 固定——⚠️ 维护须知：该仓**频繁 force-push**，旧 SHA 会被
 # GC 出历史 ⇒ zizmor 在线审计 `impostor-commit` 报"commit with no history"使**全仓 CI 红**
 # （2026-10-02 实判，main 同红）。刷新程序：gh api repos/dtolnay/rust-toolchain/commits/{stable,nightly}
-# 取新 tip，替换本文件全部 dtolnay 引用（stable ×3 / nightly ×1），本地
+# 取新 tip，替换本文件全部 dtolnay 引用（2026-10-16 现数为 stable ×11 / nightly ×3——数字会漂，用 grep 现数），本地
 # `GH_TOKEN=$(gh auth token) zizmor --persona=regular .` 验绿即可）。
 #
 # 成本控制（2026-09-13 立，**2026-10-04 更正理由**）：当初的理由写的是"私有仓 Actions 分钟计费"，
@@ -27,8 +27,8 @@ name: ci
 #   · **runner 分配与缓存抖动**：零编译的文本层合并成一个 job，少几次 runner 起停。
 # 纪律不变：**改动引擎代码的任何提交仍跑全部门禁**（不许拿"省钱"当跳门理由——现在没这个理由了）。
 # ① 同分支新推送自动取消旧运行（高频推送下旧运行不再烧完整管线）；
-# ② 纯文档/工具目录改动跳过（docs/**、**/*.md、gold-sample/** 不产出引擎
-#    二进制，门禁无判定力；gold-sample 为独立包不进 workspace）；
+# ② 纯文档改动跳过（docs/**、**/*.md 不产出引擎
+#    二进制，门禁无判定力）；
 # ③ 编译类 job 统一挂 rust-cache（Cargo.lock 键控）；
 # ④ 零编译的文本层检查合并在一个 job 内（省 runner 分配开销）；
 # ⑤ **分支推送不再触发全量**（2026-10-04 实测：同一 commit 被 `push` 与 `pull_request`
@@ -44,12 +44,13 @@ on:
     paths-ignore:
       - "docs/**"
       - "**/*.md"
-      - "gold-sample/**"
+      # ⚠️ 2026-10-16：`gold-sample/**` 已从跳过表移除 —— 金样门真化后它是**承重门**
+      # （进 `gates-summary.needs`）。只改 `gold-sample/**` 的推送若被整条跳过，
+      # 等于冻结基线没人守（这正是内联配方漂移能活下来的原因）。
   pull_request:
     paths-ignore:
       - "docs/**"
       - "**/*.md"
-      - "gold-sample/**"
   workflow_dispatch:
 
 concurrency:
@@ -79,7 +80,7 @@ jobs:
       # 工具逐个安装（首次 CI 实测：合并写法 `tool: a,b,c` 在安装步失败——exit 76；
       # 拆成独立步骤后失败可归因到具体工具，且各自的 manifest/版本独立解析）。
       - name: 安装 typos
-        uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # v2.87.12
+        uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
         with:
           # **钉版本**（2026-09-21 实测教训：install-action 默认装 @latest，日志里赫然写着
           # `installing cargo-machete@latest`——工具自己发新版就能把分支判红而代码没动过）。
@@ -97,7 +98,7 @@ jobs:
           sudo install -m 0755 actionlint /usr/local/bin/actionlint
           actionlint --version
       - name: 安装 zizmor
-        uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # v2.87.12
+        uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
         with:
           tool: zizmor@1.30.1     # 钉版本，理由同 typos（@latest 会自己漂）
       - name: 拼写（typos；豁免项见 _typos.toml）
@@ -142,7 +143,7 @@ jobs:
       - name: 依赖红线（外部依赖 / 构建依赖增量门）
         run: python3 scripts/deps_lock.py
       - name: 安装依赖审计工具
-        uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # v2.87.12
+        uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
         with:
           tool: cargo-deny@0.20.2,cargo-machete@0.9.2   # 钉版本，理由同 typos（实测日志见 @latest）
       - name: 依赖审计（公告 / 许可白名单 / 禁用 / 来源；配置见 deny.toml）
@@ -158,10 +159,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: rustdoc 警告即错误（含 broken intra-doc links）
         env:
           RUSTDOCFLAGS: -D warnings
@@ -192,10 +193,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Clang 工具链（clang 行）
         if: contains(matrix.label, 'Clang')
         run: sudo apt-get update && sudo apt-get install -y clang lld
@@ -274,7 +275,7 @@ jobs:
           echo "sorted_copies_boundary 重试 3 次仍失败：不再当抖动，按真失败处理（issue #30）"
           exit 1
       # 失败尝试的诊断包（issue #30）：**只在真有日志时**上传（成功路径上一个文件都不剩）。
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           # ⚠️ **不能用 `matrix.label`**：矩阵 job 里它是 `MSVC / x86_64` 这种带 `/` 的字符串，
@@ -300,8 +301,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Test (debug 档；debug_assert 生效)
         run: cargo test --workspace --exclude vxl-phys-gpu
 
@@ -313,10 +314,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@0e28dd9a7764e5f83064112bb1f24025a14c313c # nightly
+      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
         with:
           components: miri
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: miri test -p vxl-phys-core
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
@@ -330,8 +331,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: loom 模型测试
         env:
           RUSTFLAGS: --cfg loom
@@ -346,10 +347,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@0e28dd9a7764e5f83064112bb1f24025a14c313c # nightly
+      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
         with:
           components: rust-src
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: TSan 并行契约测试
         env:
           RUSTFLAGS: -Zsanitizer=thread
@@ -367,10 +368,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@0e28dd9a7764e5f83064112bb1f24025a14c313c # nightly
+      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
         with:
           components: rust-src
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: ASan core 单测
         env:
           RUSTFLAGS: -Zsanitizer=address
@@ -399,8 +400,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Clang 工具链（clang 行）
         if: contains(matrix.label, 'Clang')
         run: sudo apt-get update && sudo apt-get install -y clang lld
@@ -465,7 +466,7 @@ jobs:
         env:
           RUSTFLAGS: ${{ matrix.linker }}
         run: cargo run --release -p vxl-phys --example m1_collision_row -- row-${{ matrix.label }}.json
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gates-${{ matrix.label }}
           path: |
@@ -481,14 +482,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-unknown-linux-gnu
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: 交叉工具链 + QEMU
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user-static
+          # ⚠️ **别按名字装 `qemu-user-static`**（2026-10-29 实测）：新镜像里它是**虚包**
+          # （`qemu-user-binfmt` / `qemu-user-binfmt-hwe` 两个 provider）⇒ apt 直接拒绝：
+          # `E: Package 'qemu-user-static' has no installation candidate`（退出 100）。
+          # 而 `qemu-user-binfmt` 现在只有 ~1.7 KB（仅 binfmt 注册规则），二进制在 `qemu-user`
+          # （动态版，`/usr/bin/qemu-aarch64`）。本 job 用 cargo RUNNER 显式调用、不依赖
+          # binfmt 注册 ⇒ 装 `qemu-user`，并把写死的 RUNNER 名 `qemu-aarch64-static` 链好。
+          sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user
+          sudo ln -sf "$(command -v qemu-aarch64-static || command -v qemu-aarch64)" \
+            /usr/local/bin/qemu-aarch64-static
       - name: aarch64 determinism（10 轮，QEMU 实跑）
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
@@ -512,7 +521,7 @@ jobs:
         run: |
           cargo run --release -q --target aarch64-unknown-linux-gnu -p vxl-phys \
             --example m3_collapse -- 1200 64
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gates-GCC-aarch64
           path: determinism-GCC-aarch64.txt
@@ -523,7 +532,7 @@ jobs:
     needs: [determinism, determinism-arm64]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { path: arts }
       - name: gate_scene.hash.final 全等断言（x86_64 三编译器）
         run: |
@@ -569,11 +578,13 @@ jobs:
           echo "唯一哈希数 = $n（应为 1；>1 即跨平台不一致）"
           test "$n" -eq 1
 
-  # ==================== 棘轮门禁（自 main 并入：27 个纯 stdlib Python 门 + selftest + probe） ====================
+  # ==================== 棘轮门禁（自 main 并入：纯 stdlib Python 门 + selftest + probe；条数以 `scripts/local_gate.py` 的 STEPS 为准） ====================
   # 入口 `scripts/local_gate.py` 是 **CI 专用**；本地全量验证仍走 `scripts/gate_all.sh`
   # （行为门 / 金样门 / 计时独占锁）。两者范围不同、不是重复入口——分支此前把自用的
   # local_gate 撤成指路牌，是因为当时它和 gate_all 功能重合；main 这版只跑静态细粒度门。
-  # 动作按本仓纪律钉 SHA：setup-python 的 v7 与 v7.0.0 同尖端（合 P9 的注释规则）。
+  # 动作按本仓纪律钉 SHA。⚠️ **注释必须写该 SHA 真正对应的版本**：`v7` 这个可移动标签
+  # 已指向 7.1.0（`6d4fd22b`），而这里钉的是 v7.0.0（`5fda3b95`，与 naming-gate.yml 同一枚）
+  # ⇒ 写 `# v7` 会被 zizmor 的 `ref-version-mismatch` 判红（2026-10-29 实测）。
   ratchet:
     name: 棘轮门禁
     runs-on: ubuntu-latest
@@ -581,27 +592,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
-      - name: 跑门禁（dag/rayon/unwrap/unsafe/linelen/glob/todo/god/cyc/nest/args + selftest + probe）
+      - name: 跑门禁（dag/rayon/unwrap/unsafe/linelen/usize/glob/todo/god/cyc/nest/args + selftest + probe）
         run: python scripts/local_gate.py
 
-  # ==================== 报告层：覆盖率（不阻断；产物供趋势观察） ====================
+  # ==================== 报告层：覆盖率（不阻断；只跑 main/手动，**不进 PR 关键路径**） ====================
+  # **为什么只跑 push/dispatch**（2026-10-08 实测）：逐 job 计时显示它是**最长的一条腿**
+  # （自己 28.6 min；同期 MSVC 编译 20.6 min、Clang 10.3、GCC 9.9），而 `gates-summary` 在
+  # 21.4 min 就出了**判定** ⇒ 它对"门"零贡献，只把每次 PR/主干 run 的**完成时刻**拖后 ~7 min。
+  # 报告层留在 main（产物供趋势观察）与手动补跑（`gh workflow run ci.yml`）足够。
+  # ⚠️ 此前与 `gold-sample` 互补（`!= 'push'` vs `!= 'pull_request'`）；2026-10-16 金样门真化后
+  # `gold-sample` 的 `!= 'push'` 已删、push 与 PR 都跑并进 `gates-summary.needs` ⇒ 现在只剩
+  # 覆盖率留在报告层。要恢复成"每次 PR 都跑"：删掉下面这行 `if:` 即可（判据/产物都不变）。
   coverage:
     name: 覆盖率 (报告)
     runs-on: ubuntu-latest
     continue-on-error: true
+    if: github.event_name != 'pull_request'
+    timeout-minutes: 90   # 防挂死：实测 50–60 min；60 会误杀，2026-12-13 上调到 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: llvm-tools-preview
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: 安装 cargo-llvm-cov
-        uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # v2.87.12
+        uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
         with:
           tool: cargo-llvm-cov@0.9.1     # 钉版本，理由同 typos（@latest 会自己漂）
       - name: 覆盖率（全量测试 + 摘要）
@@ -610,7 +630,7 @@ jobs:
           # 本 job 是 continue-on-error 的报告层，但"cov 根本没产出"不该记成成功（artifact 会误导）。
           set -o pipefail
           cargo llvm-cov --workspace --release --json --output-path cov.json --summary-only | tee cov-summary.txt
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: coverage
@@ -618,40 +638,42 @@ jobs:
             cov.json
             cov-summary.txt
 
-  # ==================== 金样层（T5）：Rapier 对照三场景（报告层，不阻断） ====================
+  # ==================== 金样层（T5）：唯一配方来源 `scripts/gate_gold.sh`（承重门） ====================
   # 独立包（gold-sample 自带 [workspace]，不进主 workspace）⇒ 需单列 job；首次构建要
-  # 拉 rapier 依赖图（网络 + 1-3 分钟）⇒ **只在 PR 与手动触发时跑**（推送不跑，控成本）。
-  # 报告层语义：容差表当前有已知缺口（速度/入睡两列，见 docs/M1-PLAN.md T5），故
-  # continue-on-error 且不进 gates-summary —— 红=提示，不拦门。
+  # 拉 rapier 依赖图（网络 + 1-3 分钟）。
+  # **2026-10-16 真化**（此前是报告层：push 不跑 + `continue-on-error` + 不进 needs ⇒ 红了不拦门）：
+  #   ① push 与 PR 都跑；② 去掉 `continue-on-error`；③ 步骤改调**唯一配方来源**
+  #   `scripts/gate_gold.sh`（此前 CI 内联配方与本地脚本已漂移：`… 0.01 4 …` vs `… 0.01 1 …`）；
+  #   ④ 接进 `gates-summary.needs`。脚本内部 fmt/clippy + 三 Rapier 场景 + 五个 vxl 金样
+  #   （m3/m4/m5）全跑、逐项判冻结基线 ⇒ 与本地 `bash scripts/gate_gold.sh` 同一口径。
   gold-sample:
     name: 金样 (Rapier 对照)
-    if: github.event_name != 'push'
-    continue-on-error: true
     runs-on: ubuntu-latest
+    env:
+      # 脚本默认 target 目录是给 Windows 本地留的 `C:/…`（Linux 上会造出名为 `C:` 的目录）
+      # ⇒ runner 上显式落到 rust-cache 认得的 `target`。
+      CARGO_TARGET_DIR_GOLD: target
+      CARGO_TARGET_DIR_M3: target
+      # 日志落工作区，随 artifact 上传（m3/m4/m5 的冻结结果就在里面）。
+      GOLD_LOG_DIR: ${{ github.workspace }}/gold-logs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: gold-sample
-      # 配方（必须 substeps=4：默认 1 时 tower25 会塌，见 M1-PLAN T5 注）。
-      - name: 三场景对拍（col45 / pile5 / tower25）
-        working-directory: gold-sample
-        run: |
-          # 报告层也要真退出码：`cargo run … | tee` 失败会被 tee 的 0 吞掉，artifact 就记成"跑完了"。
-          set -o pipefail
-          for s in col45 pile5 tower25; do
-            echo "=== $s ===" | tee gold-$s.txt
-            cargo run --release -- "$s" 600 16 0.01 4 3.0 30 4 2>&1 | tee -a gold-$s.txt
-          done
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      # 唯一配方来源（fmt / clippy / col45 / pile5 / tower25 / m3 / m4 / m5 全判冻结基线）。
+      # ⚠️ 不写 working-directory：脚本用 BASH_SOURCE 自己找仓库根，末参 `.` 只是占位。
+      - name: 金样门（唯一配方来源：scripts/gate_gold.sh）
+        run: mkdir -p "$GOLD_LOG_DIR" && bash scripts/gate_gold.sh .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: gold-sample
           path: |
-            gold-sample/gold-*.txt
+            gold-logs/
 
   # ==================== 规模档（10 万 + 10 万）：**此前只在本地跑**，2026-10-06 搬进 CI ====================
   # 为什么必须在 CI：`gate_scale.sh` 判的是**确定性量**（NaN / 深穿透 / 峰值流形 / 峰值接触点 /
@@ -667,8 +689,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # 日志落工作区（脚本默认那条 `C:/…` 是给 Windows 本地留的；CI 上显式给路径，别凭空造 `C:` 目录）。
       # ⚠️ `SCALE_TIME_REPORT=1`（2026-10-06 首次上场实测后加）：runner 只有 4 vCPU、冻结值取自
       #    本机 8 线程 ⇒ 计时实测 **2.53×** 冻结值 —— 按 `SPEC` §5「性能门只在参考硬件判定」，
@@ -687,13 +709,56 @@ jobs:
           cargo run --release -q -p vxl-phys --example m1_islands > islands.txt 2>&1 || true
           tail -4 islands.txt
           grep -q "逐位一致" islands.txt || { echo "::error::m1_islands 未产出「串行/并行末态哈希逐位一致」（崩了或没跑到）"; exit 1; }
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: scale-gate
           path: |
             scale-gate.log
             islands.txt
+
+  # ==================== 真实性基准（R1–R7）：七个**机器无关**量 ====================
+  # 为什么它能进 CI 而计时门不能：这七个量跨 OS / CPU / 编译器**逐字一致**（2026-10-09 在
+  # Windows 开发机与 Linux 沙箱双环境复现）⇒ 判据不需要参考硬件。体数扫描（bench/sweep_scale.py）
+  # 是 E-REF 上的报告项，不进这道门。判据与基线：scripts/gate_bench.sh / bench/baselines/。
+  realism-bench:
+    name: 真实性基准 (R1-R7)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: bench/realism-probe
+      # 两档都跑：不变量档（守真实性不退化）+ 逐字档（跨机复现同一组数字）。
+      # 逐字档在 CI 上是**承重**的——它正是"这些量机器无关"这条前提的持续验证。
+      - name: 真实性基准门（不变量 + 逐字）
+        run: |
+          bash scripts/gate_bench.sh .
+          bash scripts/gate_bench.sh . --strict
+
+  # ==================== 感官输出门（声音/震动 S1）：三条契约的工具链侧 ====================
+  # 判据：`sense_dump` 两跑 cue 流**逐字节**一致 + 每 tick 预算上界 + 与基线对拍
+  # （基线含流摘要 sha256 ⇒ 等价于"整个 cue 流逐字一致"）。
+  # 为什么能进 CI 而不用参考硬件：cue 的 `gain/approach` 与 `FINAL_HASH` 同源（都是同一批
+  # 速度/法线的 f32 运算）——仓库已证这些量跨 OS/CPU/编译器逐位一致；这道门就是那份前提的
+  # 持续验证。库侧的同一套契约在 `crates/vxl-phys-sense/tests/sense_contracts.rs`，
+  # 随三工具链矩阵跑（两侧都过才算这一域可用）。判据与基线：scripts/gate_sense.sh / bench/baselines/。
+  sense-gate:
+    name: 感官输出 (声音/震动 S1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: 感官输出门（确定性 + 预算 + 基线）
+        run: bash scripts/gate_sense.sh .
 
   # ==================== 汇总门：任一前置门未成功 → 红（Free 私有仓无必需检查，单状态即分支门） ====================
   gates-summary:
@@ -712,7 +777,10 @@ jobs:
       - determinism-arm64
       - hash-compare
       - ratchet
+      - gold-sample
       - scale
+      - realism-bench
+      - sense-gate
     if: always()
     runs-on: ubuntu-latest
     steps:

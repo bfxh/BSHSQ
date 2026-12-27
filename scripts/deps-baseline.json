@@ -27,6 +27,12 @@
         "why": "xxh3-128 规范化哈希的实现来源（§5：跨三编译器 + aarch64 必须逐位一致）。确定性契约要求「同一份哈希算法」，自研一份等于把契约建在自己的实现上，标准算法 + 钉版本更可审计。风险待盯：它的 SIMD 特性若随 target 变体，哈希值可能分叉——现有跨平台哈希门（determinism/hash-compare）是这条依赖的验收仪器。",
         "version": "0.8.19"
       }
+    },
+    "vxl-phys-sim-runtime": {
+      "xxhash-rust": {
+        "why": "VXLR v5 存档内容校验和（XXH3-64）：22 MB 级载荷的 FNV-1a 64 串行链实测 ~4 GB/s（33 ms 编码成本），换 XXH3-64 宽并行哈希后接近内存带宽；与 replay crate 同版本/同 feature，读旧档 v2–v4 仍按 FNV 校验。",
+        "version": "0.8.19"
+      }
     }
   },
   "build_deps": {},
@@ -311,7 +317,7 @@
     ],
     [
       "pin-project-lite",
-      "0.2.17"
+      "0.2.19"
     ],
     [
       "pkg-config",
@@ -486,11 +492,19 @@
       "0.1.0"
     ],
     [
+      "vxl-phys-acoustics",
+      "0.1.0"
+    ],
+    [
       "vxl-phys-aero",
       "0.1.0"
     ],
     [
       "vxl-phys-broad",
+      "0.1.0"
+    ],
+    [
+      "vxl-phys-cli",
       "0.1.0"
     ],
     [
@@ -542,6 +556,18 @@
       "0.1.0"
     ],
     [
+      "vxl-phys-sense",
+      "0.1.0"
+    ],
+    [
+      "vxl-phys-sim",
+      "0.1.0"
+    ],
+    [
+      "vxl-phys-sim-runtime",
+      "0.1.0"
+    ],
+    [
       "vxl-phys-soft",
       "0.1.0"
     ],
@@ -559,6 +585,10 @@
     ],
     [
       "vxl-phys-wheeled",
+      "0.1.0"
+    ],
+    [
+      "vxl-story",
       "0.1.0"
     ],
     [

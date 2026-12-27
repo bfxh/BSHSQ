@@ -1,0 +1,15 @@
+[package]
+name = "vxl-phys-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "BSHSQ 的 MCP 服务器与多传输协议桥：让 AI 通过真实物理 World 操作/制作游戏场景（零外部依赖）"
+
+[dependencies]
+vxl-phys = { workspace = true }
+
+# bin 与 lib 同名：关掉 bin 的 rustdoc 落点，避免与 lib 的 vxl_phys_mcp 文档目录冲突。
+[[bin]]
+name = "vxl-phys-mcp"
+path = "src/main.rs"
+doc = false

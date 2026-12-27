@@ -97,10 +97,10 @@ fn flatten(f: &FluidSystem) -> (Vec<f32>, Vec<f32>) {
 
 /// 有几成 f32 分量逐位相同（`(相同数, 总数)`）。
 fn bits_same(a: &[f32], b: &[f32]) -> (usize, usize) {
-    let same = a
-        .iter()
-        .zip(b.iter())
-        .filter(|(x, y)| x.to_bits() == y.to_bits())
+    // ⚠️ 长度地板：`zip` 静默截断 ⇒ 长侧多出的分量不进计数、"前缀全同"就假绿（LSSMJ F03 同族）。
+    assert_eq!(a.len(), b.len(), "逐位对拍两侧长度不一致");
+    let same = (0..a.len())
+        .filter(|&i| a[i].to_bits() == b[i].to_bits())
         .count();
     (same, a.len())
 }
@@ -131,8 +131,8 @@ fn sorted_copies_are_bitwise_identical_to_flat() {
     let mut flat = mk(false).expect("平铺档建包失败");
     let mut sorted = mk(true).expect("格序档建包失败");
     // 推同样多 tick 再比末态：一子步只能验"接线没接反"，多 tick 才能让"枚举序被改"累积出来。
-    flat.run(&pc, TICKS, SUB, false);
-    sorted.run(&pc, TICKS, SUB, false);
+    flat.submission().run(&pc, TICKS, SUB, false);
+    sorted.submission().run(&pc, TICKS, SUB, false);
     let (fp, fv) = flat.snapshot();
     let (sp, sv) = sorted.snapshot();
     let (pn, pt) = bits_same(&fp, &sp);

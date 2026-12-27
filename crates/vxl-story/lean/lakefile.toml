@@ -1,0 +1,6 @@
+name = "vxl_story_lean"
+version = "0.1.0"
+defaultTargets = ["VxlStory"]
+
+[[lean_lib]]
+name = "VxlStory"

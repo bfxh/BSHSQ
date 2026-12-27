@@ -4,7 +4,7 @@ use super::*;
 impl DefaultNarrowPhase {
     /// 注册凸体外壳（点云，局部坐标）→ id；配 `Shape::ConvexHull { hull, .. }` 使用。
     pub fn add_hull(&mut self, points: Vec<Vec3>) -> u32 {
-        self.hulls.add(points)
+        std::sync::Arc::make_mut(&mut self.hulls).add(points)
     }
 
     /// 外壳点云（局部坐标；空切片 = id 无效）。
@@ -17,7 +17,7 @@ impl DefaultNarrowPhase {
 
     /// 注册复合体（子形状 = 形状 + 局部平移/旋转）→ id；配 `Shape::Compound { compound, .. }`。
     pub fn add_compound(&mut self, children: Vec<CompoundChild>) -> u32 {
-        self.compounds.add(children)
+        std::sync::Arc::make_mut(&mut self.compounds).add(children)
     }
 
     /// 复合体子形状表（局部；空切片 = id 无效）。
@@ -31,8 +31,19 @@ impl DefaultNarrowPhase {
     }
 
     /// 外壳点云 → 局部 AABB 半长（门面构 `Shape::ConvexHull` 用）。
+    ///
+    /// **退化外壳在此拒绝**（安全审计 F-10）：空 / 单点 / 全重复 / 共线点云的 AABB 至多 1 维，
+    /// `mass_props` 的 AABB 盒近似会把三条边兜底成 `2e-4` ⇒ `m ≈ 8e-9 kg`、`inv_mass ≈ 1.25e8`
+    /// （审计读数；与正常质量体接触时是 1e8 级质量比 ⇒ 必然爆）。**允许一条边为零**：仓内
+    /// `shape_support_matrix.rs` 用零厚度平板外壳与三角网对拍路线差异，那是合法用法。
     pub fn hull_half_extents(&self, id: u32) -> Vec3 {
-        self.hulls.half_extents(id)
+        let half = self.hulls.half_extents(id);
+        assert!(
+            ((half.x > 0.0) as u8 + (half.y > 0.0) as u8 + (half.z > 0.0) as u8) >= 2
+                && half.is_finite(),
+            "退化外壳（空/单点/重复/共线 ⇒ AABB ≤1 维）：m ≈1e-8 kg（安全审计 F-10）half={half:?}"
+        );
+        half
     }
 
     /// **凸体 Voronoi 预断裂**：原壳 ✕ 种子 ⇒ 逐格点云（凸、互斥、并集 = 原体）。
@@ -51,9 +62,9 @@ impl DefaultNarrowPhase {
 
     pub fn new(skin: f32) -> Self {
         Self {
-            hulls: HullStore::default(),
-            compounds: CompoundStore::default(),
-            meshes: MeshStore::default(),
+            hulls: std::sync::Arc::new(HullStore::default()),
+            compounds: std::sync::Arc::new(CompoundStore::default()),
+            meshes: std::sync::Arc::new(MeshStore::default()),
             kids_buf: Vec::new(),
             predict_dt: 0.0,
             min_point_sep: (skin * 2.0).max(0.01),
@@ -221,10 +232,8 @@ pub(crate) fn hull_pair(
         return;
     }
 
-    // —— 对方是三角网（T2）：外壳顶点 × 网面三角形（解析点-三角；非凸 ⇒ 不进 GJK/EPA，
-    //    `support_of` 对三角网本就返回 None）——实现在 `mesh_pair.rs::hull_vs_mesh`。
-    //    **接触带按相对速度自适应**（与 `provider_pair` 同款口径——实测不加带会让高速
-    //    外壳首次检测就深穿 ⇒ 巨大冲量把薄壳轰出对方的接触带 ⇒ 双双掉穿）。
+    // —— 对方是三角网（T2）：外壳顶点 × 网面三角形（`mesh_pair.rs::hull_vs_mesh`；
+    //    接触带按相对速度自适应，与 `provider_pair` 同款——不加带时高速外壳首次检测就深穿）。
     if let Shape::TriMesh { mesh, .. } = *other_shape {
         let vrel = if a_is_hull {
             bodies.linvel[a as usize] - bodies.linvel[b as usize]
@@ -250,6 +259,12 @@ pub(crate) fn hull_pair(
         return;
     }
 
+    // P22 ①：球心在壳内 ⇒ 最近面解析路（见 hull_sphere.rs）
+    let cb = if a_is_hull { pb } else { pa };
+    if crate::hull_sphere::pair(np, (a, b), a_is_hull, cb, other_shape, out) {
+        return;
+    }
+
     // —— 对方是盒/球/外壳：GJK/EPA 一次法线 + 外壳近面顶点细化 ——
     let (Some(ua), Some(ub)) = (support_of(np, sa, pa, ra), support_of(np, sb, pb, rb)) else {
         return; // 对方形状不受理
@@ -261,14 +276,14 @@ pub(crate) fn hull_pair(
     let other: &dyn gjk::Support = if a_is_hull { &ub } else { &ua };
     let plane = n.dot(other.support(n));
     let pts = hull_points_in_band(&np.ws.hull_pts[side], plane, n, np.skin);
-    if pts.is_empty() {
+    let Some(pts) = crate::hull_sphere::band_points(pts, other_shape, cb, n) else {
         return;
-    }
+    };
     out.push(Manifold {
         a,
         b,
         normal: -n_p, // 流形约定：a → b
-        points: ContactPoints::from_slice(&pts),
+        points: pts,
     });
 }
 
@@ -300,7 +315,7 @@ fn hull_pair_heightfield(
             }
         }
     }
-    if np.ws.cand.is_empty() || !crate::prims::select_contacts(np) {
+    if np.ws.cand.is_empty() || !crate::select::select_contacts(np, false) {
         return;
     }
     let deepest = np.ws.cand[0];

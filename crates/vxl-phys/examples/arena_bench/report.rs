@@ -3,6 +3,7 @@
 //!
 //! 含：`measure_steps`（30 预热 + 180 计时）/ `track_exits`（离场轨迹）/ `Stats`+`collect_stats`
 //! （规模/质量读数）/ `report_spread`（y 分布与最慢最快体）/ `report*` 五段读数 / `bench()`。
+use super::*;
 use super::{Vec3, World, MEASURE, WARMUP};
 
 /// 采样：预热 `WARMUP` 步后逐 tick 计时 `MEASURE` 次。

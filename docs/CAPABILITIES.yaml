@@ -31,7 +31,7 @@
 #    编辑后用解析器验一遍：
 #      python -c "import yaml;yaml.safe_load(open('docs/CAPABILITIES.yaml',encoding='utf-8'))"
 version: 1
-updated: "2026-10-08"
+updated: "2026-10-20"
 
 capabilities:
   # ── 面元力矩：刚体侧与布料侧是两件事，分开登记（文档点名的例子） ──
@@ -162,6 +162,16 @@ capabilities:
     evidence:
       - id: declaration_only
         note: crates/vxl-phys-core/src/interop.rs 的 ElementKind::Xpbd 只有定义、全仓零消费方（2026-10-08 核实）
+      - id: design_review_doc
+        note: >
+          **设计评审已开展（未决议）**：`docs/UNIFIED-SOLVER-REVIEW.md` 补齐了下面五项证据
+          （基于当前代码实测，非推理）。关键结论三条：① `ElementKind` 五个变体**全部**
+          零消费方（不只 `Xpbd`），只有 trait 声明；② 当前跨域耦合是“下一 tick 生效”
+          （`World::step` 的子步循环之后才跑 `domain_pass()`）；③ 各域残量口径互不可比
+          （刚体用速度残量、XPBD/PBF 用位置残量、FLIP 无残量）⇒ “统一收敛判据”无法在
+          FLIP 上定义。建议：**不立项**（除非出现具体的强耦合需求）；若确有需求，优先做
+          **针对性的双向耦合迭代**，而不是重写浂染引擎整体求解架构。代码**零改动**：
+          `xpbd_solver_gate` 仍绿，本条目的 status 与 implementation 不变。
       - id: gate
         note: >
           crates/vxl-phys/tests/xpbd_solver_gate.rs —— 把"零消费方"做成可执行门：
@@ -228,6 +238,90 @@ capabilities:
     owner: maintainer
     notes: 别再据此立项（`ROUTE.md` 的 M3 出口判定曾挂着它，2026-10-07 已按此口径更正）。
 
+  - id: PHY-SCOPE-JOINT-BREAKABLE
+    title: 关节可断裂（约束力超过阈值后永久断开）
+    scope: included
+    implementation: covered
+    implementation_path: crates/vxl-phys-solver/src/joints/breakage.rs
+    evidence:
+      - id: unit_tests
+        note: >
+          `crates/vxl-phys/tests/joint_break.rs` 四条判据：`break_force = 0` 永不断（"无此功能"的
+          等价性）/ 超阈即断且**永久** / 阈内不断且关节照常拉住 / 断后不再施加任何约束。
+      - id: gold_sample
+        note: >
+          `examples/m6_float_mooring.rs` + `scripts/gate_gold.sh`（配方 `720`）：同一场景两个子场景
+          （被拉住 `y = 1.30` / 被扯断后浮到水面 `y = 1.21`），末态 `y` / `v_y` 的 `f32` 位模式逐位，
+          并各自断言断裂标志 —— 把"功能有效"与"数值逐位可复现"一起钉住。
+      - id: semantics
+        note: >
+          `break_force <= 0` = 不断（默认）⇒ **逐位等价**于无此功能（照抄 `motor_max_force <= 0` 的
+          约定）；判据 = 本子步最大约束力（冲量 / `dt`），在解完之后统一判一次 ⇒ 与迭代数无关；
+          断开是永久的，不自动恢复。
+    required_evidence:
+      - implementation_path
+      - ci_verification_path
+    decision_id: null
+    owner: maintainer
+    notes: >
+      用户 2026-10-17 口头立项（"搞新功能" → 选定 M6 浮体）。实现时刻意**不给 `Joint` 加字段**：
+      断裂力记在 `Breakage.forces` 的并行数组里 —— god 门的 `max_type_members` 是棘轮、只准降。
+      同时登记了 `rest ≠ 初始距离` 时 `Distance` 关节把间距压到 0 的既有缺陷（见 `OPEN-PROBLEMS.md`）。
+
+  - id: PHY-SCOPE-M6-SAIL
+    title: 默认铆内的帆面推进（船体 + 竖直帆 + 顺风漂移）
+    scope: included
+    implementation: covered
+    implementation_path: crates/vxl-phys/examples/m6_float_sail.rs
+    evidence:
+      - id: gold_sample
+        note: >
+          `examples/m6_float_sail.rs` + `scripts/gate_gold.sh`（配方 `720`）。四项判据（`f32` 位模式）：
+          粒子数守恒 / 顺风档末态船心 `x, y` / 零风档末态船心 `x, y`，以及最关键的第四条
+          —— **顺风档 `x` 严格大于零风档**（差分判据，这才是“风真的推了船”）。
+      - id: honesty_note
+        note: >
+          **判据为什么是差分而不是“零风档 x ≡ 0”**：实测零风档也会漂 `+0.1094`，
+          来源是水块铸装沉降的推力 + 帆把质心抬高后的姿态扰动，两者都不是风。
+          摸高船体只能让伪影改号。所以两档都冻结成基线，只认两档之差。
+      - id: ci_verification_path
+        note: Linux CI（金样 job）+ 本地 `bash scripts/gate_gold.sh` 双通过（2026-10-17）。
+    required_evidence:
+      - implementation_path
+      - ci_verification_path
+    decision_id: null
+    owner: maintainer
+    notes: >
+      结构：体素水槽 + 船体（长条轻盒，密度 300）+ 竖直三角面板帆（法线沿 ±x）+ 固定桧杆。
+      风对帆面的作用走面元气动（`F = ½ρCdA·u·|u|`），经固定关节带动船体。
+
+  - id: PHY-SCOPE-M6-WHEELED
+    title: 车辆地面行驶的确定性金样（车身 + 球轮 + 转动关节）
+    scope: included
+    implementation: covered
+    implementation_path: crates/vxl-phys/examples/m6_wheeled_car.rs
+    evidence:
+      - id: gold_sample
+        note: >
+          `examples/m6_wheeled_car.rs` + `scripts/gate_gold.sh`（配方 `180`）。判据：车身/前轮末态
+          `x, y` 的 `f32` 位模式（容差 `1e-3`）+ 行为断言 `x_car < 0`（车身确实往 −x 方向走了
+          —— 靠**初速**，不是靠下坡；地面是水平的，理由见下方 `notes` ②）。
+      - id: why_tolerance_not_bits
+        note: >
+          **这一项是本仓唯一不要求逐位的金样**，并且是被 CI 逼出来的结论：车是**接触驱动的混沌系统**，
+          `180` tick 足够把 1 ulp 放大到末态位模式不同。去掉全部三角函数后差距仍有
+          **`1.2e-4`**（实测，Windows vs Linux CI）⇒ 取 `1e-3` 留 8 倍余量。详见 `docs/PHYSICS-INVARIANTS.md` §2.4。
+      - id: ci_verification_path
+        note: Linux CI（金样 job）+ 本地 `bash scripts/gate_gold.sh` 双通过（2026-10-17）。
+    required_evidence:
+      - implementation_path
+      - ci_verification_path
+    decision_id: null
+    owner: maintainer
+    notes: >
+      场景设计上的两个硬约束：① 轮子用**球**而不是多面化圆柱（球是解析接触、纯滚动有闭式解，
+      多面化圆柱实测会抖）；② 地面改**水平**、车身带 −x 初速，而不用倾斜坡——让数值路径只剩加减乘除与开方。
+
   - id: PHY-SCOPE-GPU-CLOTH
     title: 布料的 GPU 档
     scope: included
@@ -244,6 +338,36 @@ capabilities:
     notes: >
       实现缺口（不是设计边界）。⚠️ 立项前必须先答"CI 怎么守"：本仓 CI runner 无 GPU 适配器，
       GPU 用例在 CI 里跳过 ⇒ 做出来也无自动门（这是 issue #30 同族的验证路径问题）。
+
+  - id: PHY-SCOPE-GPU-NARROW-SELECT
+    title: GPU 窄相接触点选点与 CPU 同步（并列带铺开）
+    scope: included
+    implementation: partial
+    implementation_path: crates/vxl-phys-gpu/src/narrow.wgsl
+    evidence:
+      - id: source_sync
+        note: >
+          2026-10-20 **已同步**：`narrow.wgsl` 的并列带种子改成与 CPU `select/band.rs` 相同的
+          「带内坐标 (x,z) 字典序最小点 + 最远点贪心 + `min_sep` 去重」（`tie_tol = 5e-4`、带内大于 4 才铺开）。
+          GPU 只有 `boxes_pair`（盒×盒 SAT 裁剪）经 `select_and_emit` 选点；球对是单点直发。
+          本机两条探针：`gpu_narrow_probe`（941 体 / 4605 对，配对 max|Δpoint| 1.9e-6 ≤ 1.55e-5）与
+          `gpu_band_probe`（平放叠盒、上层偏航 6.1°+侧倾 0.02°、CPU 实测 `band=8`）。后者在种子退回
+          「带首」时转红、在坐标定序时逐位一致 ⇒ 该分支确被走到；但 CI 仍不覆盖（`--exclude vxl-phys-gpu`），
+          只能靠本机探针守。
+      - id: no_auto_gate
+        note: >
+          无自动门。CI 用 `cargo test --workspace --exclude vxl-phys-gpu`（headless 运行器无 GPU），
+          `tests/dispatch_2d.rs` 只校验内核源码里的字面量；逐对数值对照只能在本机跑
+          `examples/gpu_narrow_probe`（RTX 4060 Ti / Vulkan 实测过）。
+    required_evidence:
+      - implementation_path
+      - ci_verification_path
+    decision_id: null
+    owner: maintainer
+    notes: >
+      实现缺口只剩验证路径：CPU 侧由 determinism 哈希与 16 个金样守着，GPU 侧没有任何读数门。
+      改选点规则时必须同时改 `narrow.wgsl` 的 `tie_tol`，否则 CPU/GPU 流形会分岔
+      （这类不一致在 CI 里看不见）。
 
   # ── 范围边界（用户 2026-10-08 口述）：本仓做"物理"与"域间作用"，
   #    表示转换本身不在本仓（那是转换/渲染侧的事） ──
@@ -335,7 +459,14 @@ capabilities:
           `vxl-phys/tests/wind_liquid.rs`（顺风 vs 零风 A/B）。**双向那一半（同日）**：
           `AeroConfig::air_mass` 默认 `0` = 运动学背景（不变慢）；有限值 = 动量槽
           （`v = wind + absorbed/air_mass`），判据含**动量闭合**与**总动能不增**（阻力只耗散）。
-          仍未做：空间尾流（均匀场 + 集中质量槽，不是逐点动量场）。
+          **空间尾流已落地（2026-10-19）**：`AeroState::wakes`（`vxl_phys_aero::wake`）是
+          沿风向的圆柱形速度亏损区（`1 − s/length` 沿程衰减 + `cos²` 横向衰减），
+          `wind_at(x)` 逐点求风，面元气动（逐面心）与介质采样（`sample(x)`）共用同一份场。
+          门面 API 走扩展 trait `AeroWakeExt`（`set_aero_wakes` / `aero_wind_at`）。
+          判据 `crates/vxl-phys/tests/aero_wake.rs`（7 条：空尾流逐位等于基准风 / 上游不受影响 /
+          沿程回升 / 横向衰减到 radius 外归零 / 强度线性 / 端到端风力降幅 >50% / 未开域拒绝 /
+          两跑逐位一致）。`wakes` 为空 ⇒ 与旧均匀风场逐位一致（16 金样 + determinism 不动）。
+          仍未做：尾流的**动量来源**（现在是宿主编排的几何，不是由上游体的阻力自动生成）。
     required_evidence:
       - implementation_path
       - tests
@@ -366,9 +497,17 @@ capabilities:
           `tests/splat_particles.rs`；同日第二片 `pressure::apply_self_pressure` 自场压力 ——
           Tait 斥力 + 逐对反对称动量守恒，判据见 `tests/splat_pressure.rs`；同日第三片
           `viscosity::apply_self_viscosity` 自场黏性 —— XSPH 对称形式、只耗散、等速度逐位不动，
-          判据见 `tests/splat_viscosity.rs`）⇒ 对称 SPH 动量方程（压力 + 黏性）齐；
-          **仍未做**：内聚/表面张力、门面接线（`World` 扩展 trait）、更快的候选结构；
-          CATALOG 另记"均匀网格/BVH 加速待办"。
+          判据见 `tests/splat_viscosity.rs`）⇒ 对称 SPH 动量方程（压力 + 黏性）齐；同日第四片
+          **门面接线**：`dynamics::SplatDynamics` 挂在场上，`World::step` 的体子步跑
+          `world_step/splat_dynamics::pass`（借出场 → 跑 → 放回；接口 = 带 skin 的
+          `ProviderColliders`），判据 `src/tests/splat_dynamics.rs`（真体素地板静置 / 关档逐位不动）；
+          同日第五片 **内聚**：`SelfPressure::cohesion`（Pa，默认 0 = 关；显式吸引偏置，平衡密度
+          `p(ρ) = cohesion` 解析可算），判据见 `tests/splat_pressure.rs`（0.9/1.1·d_eq 符号翻转 +
+          自由演化收敛到 d_eq + 不等质量动量守恒）；
+          **候选结构已落地（2026-10-09）**：bin = √cut·**中位**核半径 + 逐核各向异性登记；
+          `step_dynamics` **每步开头重建一次**（上一步积分末尾把网格置脏）⇒ 世界路径的压力/黏性
+          真的吃到候选表：完整动力学步实测局部云 n=1600 **约 3.7–3.8×**（两次复测）、稠密云 0.99–1.15×（无局部性
+          时不亏）。收益是**局部性**的函数，见 KNOWLEDGE §I。**仍未做**：id 表缓存。
       - id: mass_reading_gap
         note: >
           质量口径**已定案（2026-10-08，P11 关闭）**：质量 = 介质密度场的**积分质量**
@@ -382,6 +521,577 @@ capabilities:
     decision_id: null
     owner: maintainer
     notes: 用户 2026-10-08 点名"高斯喷溅…这些也是要搞的"。
+
+  - id: PHY-SCOPE-SENSE
+    title: 声音 / 震动（感官输出：求解事件 → 音频/触觉 cue）
+    scope: included
+    implementation: partial
+    implementation_path: crates/vxl-phys-sense/src/lib.rs
+    evidence:
+      - id: user_scope
+        note: >-
+          用户 2026-10-10 点名："搞完这个要搞声音 震动 和相关的工具链" ⇒ 登记为 included。
+      - id: design_decision
+        note: >-
+          定案见 `docs/ROUTE.md` §3.2：本域是**只读消费者**（不改物理），**不得往 `World`
+          加方法**——`god.gate.json` 已把 `World` 的"方法 76"登记为债务，处置是"域侧 API 拆成
+          扩展 trait"，判据是"新加一域不必再往 `World` 添方法"。⇒ 走 `impl SenseExt for World`。
+          材质→音色映射放**外部表**（不往 `Material` 塞声学字段：它是棘轮管的类型）。
+      - id: event_sources_exist
+        note: >-
+          **事件源全部已存在，无需新引擎管线**：`World::impacts()`（逐 tick **峰值**冲击：
+          provider / 体 / 接触点 / 沿法向接近速度 / 解算前速度——2026-10-10 起按 tick 取峰，
+          见 `KNOWLEDGE.md` §T）、`bodies.material[i]` → `Material{friction, restitution}`、
+          `World::manifolds()`（持续接触）。
+      - id: contracts
+        note: >-
+          三条契约（都要 CI 可判）：① **零干扰**——开/关感官归约，`state_hash` 逐位不变
+          （只读、不得借出 `&mut`）；② **确定性**——同场景同输入 ⇒ 逐字相同的 cue 序列
+          （体按索引序、事件按记录序、无 HashMap 迭代序）；③ **预算**——每 tick cue 数有
+          上界 + 显式优先级规则（万级密堆一 tick 上千次冲击，不许默认全播）。
+      - id: toolchain
+        note: >-
+          工具链 = cue 流格式（一行一 cue 的 JSONL，同 `bench/baselines/realism.jsonl` 的
+          "机器无关 + `--strict` 逐字对拍"先例）+ CLI（把示例场景跑出 cue 流，供音效师对表与
+          CI 取基线）+ CI 三条门（零干扰 / 确定性 / 预算）。
+      - id: slices
+        note: >-
+          分期：S1 冲击→cue 归约（强度取法向接近速度、位置取接触点）+ 预算与优先级 + dump；
+          S2 持续接触（滑/滚）连续量；S3 材质表与资产映射（缺项显式拒绝，不静默用默认音）；
+          S4 震动设备输出（包络 / 上钳 [0,1] / 更新率）。S1 落点 = 新 crate `vxl-phys-sense`。
+      - id: s1_landed
+        note: >-
+          **S1 已落地（2026-10-11）**：crate `vxl-phys-sense`——`pub trait SenseExt` +
+          `impl SenseExt for World`（`World` 一个方法都没加，那条设计判据成立），
+          `SenseConfig`（`max_cues_per_tick` / `min_approach` / `full_approach` / 两级优先级
+          阈值）、`SenseStats`（records / candidates / emitted / dropped_weak / dropped_budget
+          ——预算是否真的生效由它自证）、JSONL 写出（固定 6 位小数、不写时间戳/平台信息）。
+          判据两侧：库侧 `crates/vxl-phys-sense/tests/sense_contracts.rs`（4 条：零干扰 /
+          逐字一致 / 预算 top-k 保留最响 / 静置期不产 cue），工具链侧 `scripts/gate_sense.sh`
+          （CLI 两跑逐字节一致 + 预算上界 + 与 `bench/baselines/sense_dump_300x64.json` 对拍，
+          已接进 `scripts/gate_all.sh` 与 CI 的 `sense-gate` 承重 job）。
+      - id: s1_measurement
+        note: >-
+          基线场景（体素地板 + 64 盒雨 / 300 tick / 预算 16）：冲击 2732 次 ⇒ cue 957 条、
+          预算丢弃 1737 条、轻碰丢弃 38 条、峰值 16 条/tick（预算被顶满）。这组数是"预算真的
+          在做事"的读证；场景空转（0 冲击）会被判据直接判红，不许假绿。
+      - id: s2_landed
+        note: >-
+          **S2 已落地（2026-10-16）**：`crates/vxl-phys-sense/src/slide.rs`——`pub struct
+          SlideCue`（tick / body / material / speed / pos / normal / priority）+
+          `SenseExt::slide_cues`（`World` 仍未加任何方法，扩展 trait 判据**第二次**成立）。
+          事件源 `World::manifolds()`：逐流形逐接触点算**切向相对速度**（相对速度 `v_b − v_a`
+          去法向分量，点速含旋转项 `v + ω×r`），按**体**取本 tick 峰值发一条；**无状态**——
+          不记"上一 tick 是否在滑"，循环段由消费方按 `(tick, body)` 连点成段。新增 `SenseConfig`
+          三参：`max_slides_per_tick`（每 tick 体数上界）/ `min_slide_speed`（"静止体不产生
+          循环音"的阈值）/ `full_slide_speed`（gain 满响速度）。判据两侧：库侧
+          `tests/slide_contracts.rs`（4 条：零干扰 / 逐字一致 / 预算 top-k 保留最快 / 静置段不产
+          cue），工具链侧 `scripts/gate_sense.sh` 的 `slide` 模式（同三道判据，基线
+          `bench/baselines/sense_dump_slide_300x64.json`）。
+      - id: s2_measurement
+        note: >-
+          S2 基线场景（**平滑静态盒地板** + 64 个贴地盒全带 `+x 3 m/s` / 300 tick / 预算 16）：
+          接触点 41552 ⇒ slide cue 608 条、预算丢弃 1824 条、静置弱过滤 32080 条、峰值
+          16 条/tick。为什么 S2 用**平滑**地板而 S1 用**体素**：S2 吃 `World::manifolds()`
+          （**不要求** provider），而体素地板的棱会让盒子**翻滚**（实测 `ωz` 冲到 ±8 rad/s），
+          切向速度信号被搅乱；平滑地板给的才是干净、稳态的持续滑移。
+      - id: s3_landed
+        note: >-
+          **S3 已落地（2026-10-16）**：`crates/vxl-phys-sense/src/table.rs`——`SoundTable`
+          （`<材质槽> -> <音色组 id>` 外部文本表：`#` 注释/空行忽略、升序定点存储 + 二分查找 ⇒
+          与书写顺序无关）、`BankId`、`TableError`（`Missing{material}` / `Syntax{line,reason}` /
+          `Duplicate{line,material}`，都带 Display + Error）、`trait MaterialSlot`（同时 impl 给
+          `Cue` 与 `SlideCue` ⇒ **S1/S2 两条流共用同一张表同一套判据**）、`map_banks(&SoundTable,
+          &[T])`。挂载方式是**追加不破坏**：`write_jsonl_banked` / `slide_jsonl_banked` 在行尾追加
+          `"bank"` 字段，原 `write_jsonl` / `slide_jsonl` 转调并传 `None` ⇒ 不给表时输出与 S1/S2
+          **逐字节相同**（两条基线不受影响，已实测）。**核心判据：缺项显式拒绝**——表里查不到的
+          材质槽 ⇒ 报错并点名该槽 + **退出码 2**，**绝不回落默认音**；`map_banks` 全有或全无
+          （不在缺项时部分映射）。`Material` 一个字段都没加（它是棘轮管的类型），映射全在外部表。
+          判据两侧：库侧 `tests/table_contracts.rs`（3 条：报错带行号 / 缺项拒绝不默认 / 两条流过
+          同一张表逐行等价），工具链侧 `scripts/gate_sense.sh` 的 `table` 模式。
+      - id: s3_measurement
+        note: >-
+          S3 例场（`bank` 模式：体素地板 + 64 盒雨**逐体挂 3 种材质**，槽 1/2/3 / 300 tick /
+          预算 16）：冲击流 957 条、槽分布 349/309/299 ⇒ 三种槽同时出现在一条流里。**为什么单开
+          这个场景**：S1/S2 的盒雨没显式挂材质（`mat` 全是默认槽 0），拿它演示"表按材质分派音色组
+          id"**判不出对错**——一行表查谁都对。门在**多槽**流上用**本门自造**的参考表
+          （`slot -> 1000+slot`）逐行对拍 `bank == 1000 + mat`（拿仓库示例表判是自指的，"永远返回
+          第一条"那种实现照样能对上自己的表），并要求**至少两个槽**真的出现、槽 ⊆ {1,2,3}；
+          再把流里第一个槽从参考表里删掉造"半张表"，要求退出码 2 + **点名**该槽 + **一行 cue 都
+          不产出**。仓库示例表 `assets/sound_table.txt` 另配 `impact`（槽 0）判一遍，防示例资产腐烂。
+      - id: s4_landed
+        note: >-
+          **S4 已落地（2026-10-16）**：`crates/vxl-phys-sense/src/haptic.rs`——`HapticConfig`
+          （`update_hz` / `attack` / `release` / `impact_scale` / `slide_scale` / `slide_full_speed`）、
+          `HapticFrame{tick,frame,intensity}`、`HapticStats{frames,clamped,silent,peak}`、
+          `HapticDriver`（`step(tick, &[Cue], &[SlideCue], &mut Vec<HapticFrame>) -> HapticStats`）。
+          **与 S1–S3 的结构差别**：前几片是**无状态归约**（每 tick 只看本 tick 的事件），S4 是
+          **带状态整形**——唯一 state 是包络 `env`；`target ≥ env` 走 `(env+attack).min(target)`、
+          `target < env` 走 `×release` 且 `.max(target)` ⇒ `env ∈ [0,1]` 是**不变量**（"上钳"是递推
+          本身的性质，不是事后 `clamp`）。`HapticDriver` **连 `&World` 都不收**（只吃
+          `&[Cue]` / `&[SlideCue]`）⇒ 零干扰是**类型级**的，不靠约定。一路电平合成两个源：
+          `drive = max(冲击 gain×impact_scale, 滑移 gain×slide_scale)`——**取 max 不求和** ⇒
+          与 cue 顺序无关、与预算无关。更新率口径：每 tick 恰好
+          `frames_per_tick = round(update_hz × dt)` 帧，`frame = tick × fpt + k` 是 `tick` 的**纯
+          函数** ⇒ **延迟 0 帧**（本 tick 的 cue 在本 tick 首帧生效）。判据两侧：库侧
+          `tests/haptic_contracts.rs`（4 条：上钳边界闭在 1.0 / 包络单调且不超调 / 更新率与延迟
+          口径 / 零干扰且帧流与 cue 顺序无关），工具链侧 `scripts/gate_sense.sh` 的 `haptic` 模式
+          （两跑逐字节 + **上钳边界**与**释放段单调**两条结构性质 + 更新率口径 + 基线
+          `bench/baselines/sense_dump_haptic_300x64.json` 对拍）。
+      - id: s4_measurement
+        note: >-
+          S4 基线（`haptic` 模式：场景 A 体素盒雨 + 场景 B 平滑地板滑移，**并行合成同一路**输出 /
+          300 tick / 预算 16）：`tick_dt = 0.016666668`、`update_hz = 1000`、`frames_per_tick = 17`、
+          帧 5100（= 300×17）、冲击 cue 957、滑移 cue 608（与 S1/S2 各自基线**逐数一致**）、
+          `clamped = 11` 帧（场景最大 drive ≈ 1.044 ⇒ 上钳真的发生过、边距很薄）、`silent = 2973`、
+          `peak = 1`、`last_cue_tick = 86` ⇒ 纯释放段 3621 帧逐帧非增、末帧**恰好** `0.0`。
+      - id: s4_defect_found_by_criterion
+        note: >-
+          **判据首次运行就抓到设计缺陷（值得留档）**：释放分支最初写 `(env × release).max(target)`，
+          包络**永远到不了** `0.0`——f32 最小正数 `4e-45` 乘 `0.86` 按最近舍入又回到 `4e-45`
+          （**次正规数不动点**），"释放干净"退化成常驻微振（器件长期嗡嗡）。修法：下降分支加**形状
+          约束** `decayed < env` 不成立就**落到 `target`**。**门的形状也随之被修正**：帧流固定 6 位
+          小数 ⇒ `4e-45` 打印出来就是 `0.000000`，"末帧 == 0.0"这条**只看流看不见残值**（注入实验
+          证实），故门必须再配全精度判据 `silent > 0`（Rust 侧逐帧数"包络真的是 `0.0` 的帧数"）。
+          三条判据各做过一次注入实验（`drive × 0.9` 使上钳失效 / 次正规不动点 / 释放段再抬电平），
+          **全部当场转红**且为**结构性命中**（不依赖基线），注入后逐次还原、恢复后四模式全绿。
+    required_evidence:
+      - implementation_path
+      - tests
+    decision_id: null
+    owner: maintainer
+    notes: >-
+      本仓第一条"输出侧"域。它同时是 `ROUTE.md` §7 那条"域侧 API 走扩展 trait"的**第一次实考**：
+      若 S1 能在**不碰 `World` 任何既有方法**的前提下落地，那条设计判据就被证实可用。
+      S1 → S2 → S3 → S4 四次落地都满足"`World` 一个方法都没加"（`SenseExt` 扩展 trait + 外部表 +
+      S4 的 `HapticDriver` 连 `&World` 都不收），该判据已被重复证实；S3 还加了第二条：**新增映射**
+      走外部资产表而不是往 `Material`（棘轮管的类型）塞字段。
+
+  - id: PHY-SCOPE-ACOUSTIC-PROPAGATION
+    title: 声学传播（射线追踪音频：反射/衍射/遮挡 + 孔隙传声 + 介质体积）
+    scope: included
+    implementation: partial
+    implementation_path: crates/vxl-phys-acoustics/src/lib.rs
+    evidence:
+      - id: user_scope
+        note: >-
+          用户 2026-10-11 点名："射线追踪音频……可以听见房间外的声音，可以按体积密度等等，
+          可以不受碰撞体的影响直接利用建模的缝隙然后听见声音——在有限的条件下还原真实声音。"
+          ⇒ 登记为 included。
+      - id: design_doc
+        note: >-
+          调研 + 落地方案见 `docs/SURVEY-ACOUSTIC-RAYTRACING.md`（技术全景 / 系统与论文清单 /
+          本仓差距 / 三条设计原则 / A1–A5 分期与判据 / 复用点与禁区 / 边界 / 三处待裁）。
+      - id: design_principles
+        note: >-
+          ① **声学几何 ≠ 碰撞几何**（声学层吃建模面，不读 `BodySet` 的碰撞形状）；
+          ② **缝隙/开口 = 显式 portal 拓扑**（开口当二级声源；无 portal 的墙按材质透射系数泄漏）；
+          ③ **介质 = 体积参数场**（密度/声速/吸收沿途衰减，"按体积密度"落在这里）。
+      - id: contracts
+        note: >-
+          三条契约与感官域同款（CI 可判）：零干扰（开/关声学层 `state_hash` 逐位不变）、
+          确定性（逐字相同的声学 cue 序列；复用 `record/replay` 跨机器对拍）、
+          预算（每 tick 声线数/反弹/portal 穿越有上界，超了按优先级截断并上报）。
+      - id: reuse
+        note: >-
+          可复用 `TriMesh`/`VoxelVolume` 的几何与 `MeshGrid` 桶、`vxl-phys-broad` 的 BVH 射线查询、
+          `vxl-phys-sense` 的 cue 流与工具链模板、`vxl-phys-field` 的场注册表。
+          禁区：不往 `World` 加方法、不往 `Material` 塞声学字段（属性放外部表）、不在 `step()` 里做重活。
+      - id: a1_landed
+        note: >-
+          **A1 已落地（2026-10-11）**：新 crate `vxl-phys-acoustics` 的 `AcousticsExt`
+          （`impl AcousticsExt for World`，只持 `&self`）归约"**直达 + 一次镜面反射（镜像源法）+
+          遮挡**"——声源取 `World::impacts()`（与破坏/感官同源、事件驱动），几何由调用方以**建模面**
+          切片交进来（**不读** `BodySet` 的碰撞形状）。判据 `crates/vxl-phys-acoustics/tests/a1_paths.rs`
+          4 条：闭式对拍（增益 `1/d²`、时延 `d/c`、镜像距离）、墙挡直达（`blocked>0` 且 `direct==0`）、
+          路径预算顶格上报、调用前后 `state_hash` 逐位不变。
+      - id: a2_landed
+        note: >-
+          **A2 已落地（2026-10-11）**：**portal 穿孔传声** —— 开口由作者以 `Portal { quad, open }`
+          显式声明（**不看碰撞体**、也不要求几何里真挖了洞），传播时当**二级声源**：`声源 → 开口中心
+          → 听者` 两段都不被挡就产出一条 `Portal` 路径，增益 = **开启比例** / (d1+d2)²；
+          **无 portal 的墙按透射系数泄漏**（逐面 `AcousticGeometry::transmission` 外部表，`0` = 实墙）。
+          判据 `tests/a2_portals.rs` 4 条：关门 ⇒ 只剩透射泄漏 / 开门 ⇒ 恢复（≥20×）、缝宽 → 衰减
+          **严格单调且线性**、`transmission = 0` 的墙零泄漏、路径与开口**双预算**上报 + 逐字确定性。
+      - id: a3_landed
+        note: >-
+          **A3 已落地（2026-10-11）**：**介质体积场**（`src/medium.rs`）—— 只读的 `AcousticMedium`
+          （`at(p) -> Medium { 声速, 吸收 }`，本层**不读** `World` 的介质通道：那个 `MediumField` 是
+          动态双向耦合、给的是密度/动量，声学用的由调用方**适配**进来）；分层介质
+          `LayeredMedium` 给**解析积分**（按层边界切段累加 `len/c` 与 `exp(-Σα·len)`），其它场退回
+          **固定步长中点法**（步长 = `AcousticConfig::medium_step`，无随机/无自适应）。判据
+          `tests/a3_medium.rs` 4 条：均匀介质与 `L/c`、`exp(-αL)/L²` 对拍、穿层与 `d₁/c₁ + d₂/c₂`
+          对拍、只给采样的场误差 ≤ `step·span` 且步长 10× 更小则更贴解析值、确定性 + `state_hash`
+          逐位不变。
+      - id: bands_landed
+        note: >-
+          **频带已落地（2026-10-11）**：`BANDS = 3`（低/中/高，**不给绝对频率** —— Hz 分组由宿主定）
+          —— 逐面吸声 `absorption[i][b]`、逐面透射 `transmission[i][b]`、介质 `Medium::attenuation[b]`
+          全部逐带，输出 `SoundPath::bands`（`gain` 是**中频带**：三带同参时与旧标量口径**逐位相同**）。
+          判据 `tests/a3_bands.rs` 5 条：退化档三带逐位相同且回到 `1/d²`、介质逐带与 `exp(-α_b·L)/d²`
+          对拍且**高频更闷**、透射逐带与 `τ_b/d²` 对拍且高频更难透、反射**带比** = `(1-a_b)` 比、
+          确定性 + `state_hash` 不变。⚠️ **输出格式换代一次**：`jsonl` 每行多 `"bands":[…]`
+          （`record/replay` 的旧基线会 FAIL 并指到第一个观测点 —— 这是设计内的 loud failure）。
+      - id: acoustic_not_done
+        note: >-
+          **仍未做（如实登记）**：UTD 的**一般楔角系数**已由 A9b 补上（2026-10-16，见
+          `a9b_wedge_landed`；**刀刃 Fresnel 积分**由 A9a 补上，见 `a9a_fresnel_utd_landed`），
+          漫反射口径仍是工程近似、
+          **GPU 档六条腿全落（M1–M6：直达 / 一次反射 / 绕射 / 散射 / 介质积分 / 二阶反射）**（见
+           `a5_gpu_direct_kernel` / `a5_gpu_reflect_kernel` / `a5_gpu_diffract_kernel` /
+           `a5_gpu_scatter_kernel` / `a5_gpu_medium_kernel` / `a5_gpu_reflect2_kernel`；本层已落批处理
+           入口与逐位等价契约，见 `a5_gpu_base`），且 **M3 的 A9a 刀刃 Fresnel + A9b 一般楔角修正也已上卡**
+           （2026-10-16，见 `a9b_wedge_kernel`；`band_hz ≤ 0` 时退回旧口径、逐位不变）。
+           卡上仍没有的是**更高阶的多次反射**与**统计混响尾巴**（A7 的 `reverb.rs` 仍在 CPU；M6 只到二阶，
+           且"卡上全枚举不截断" ⇒ 与 CPU 同解带 `max_reflections ≥ n_tris` 的前提）。
+          portal 与衍射棱都按文档 §8 的取舍先落"显式图元"；**两半的兜底都已落** —— 衍射棱的
+          自动认边见 `a4_auto_edges`，portal 的**体素空洞自动识别**见 `a10_portal_autodetect_landed`
+          （2026-10-16）。低频不承诺 / **不做双耳渲染**见文档 §7
+          （2026-10-12 起有**单声道**离线渲染供试听与对表，见 `a6_audio_render`；HRTF/双耳仍归宿主）。
+      - id: a4_diffraction_landed
+        note: >-
+          **A4「衍射」已落地（2026-10-11）**：`Edge { a, b, coeff: [f32; BANDS] }` —— **作者显式声明的
+          衍射棱**（同 portal 的思路：不从三角网格自动认边，那要先定凸凹/共面语义）；棱上取
+          **Fermat 点**（`|声源−P| + |P−听者|` 最小：凸性 + 定次数二分 ⇒ 逐位可复现，夹到端点就是
+          "从棱端绕"）；**只在阴影里**产出（直达通视就不算绕射，与直达不重复计能）。能量口径
+          `coeff_b · D(θ) · 介质衰减 / (d1·d2)`、`D(θ) = (1+cosθ)/2`（掠射 `D → 1`，与自由场连续）。
+          判据 `tests/a4_diffraction.rs` 5 条：拐角后仍可闻且折线长与**暴力扫棱**一致、阴影越深越弱
+          （严格单调）且出阴影后直达接管、棱的半截（端点解）也对、绕射腿被挡死则无路径、逐带系数
+          ⇒ 带比等于系数比 + `max_edges` 预算 + 逐字确定性 + `state_hash` 不变。
+          ⚠️ 当时**不做** Fresnel 积分与楔角 UTD 系数（散射那一半见下条 `a4_scatter_landed`）；
+          **刀刃 Fresnel 已由 A9a 补上（2026-10-16）**，**一般楔角 UTD 系数已由 A9b 补上（2026-10-16，见 `a9b_wedge_landed`）**。
+      - id: a4_scatter_landed
+        note: >-
+          **A4「散射」已落地（2026-10-11）**：逐面 `scattering: [[f32; BANDS]]`（**外部表**，缺了按
+          `[0;BANDS]` = 纯镜面 ⇒ A1–A3 数值逐位不变）。分工是**能量守恒式**的：镜面那条按 `(1 - s_b)`
+          打折，剩下的由**漫反射二级声源**（新路径种类 `Scattered`）接手 ——
+          `gain_b = s_b · cos_in · cos_out · A / (d1²·d2²)`（**工程口径**：面积 × 两个余弦 × 散射系数 /
+          两段距离平方；不承诺辐射度单位，要真辐射度得离线烘焙）；法向朝声源那一侧、两个余弦 > 0、
+          两条腿都不被挡才产出；预算 `max_scatters`、统计 `scattered`。
+          判据 `tests/a4_scatter.rs` 5 条：能量分工（`s=0.6` ⇒ 镜面恰好是原来的 0.4、且多出散射路径）、
+          散射增益与**闭式口径**对拍且对系数**线性**、**Lambertian**（同距离下绕离法向 60° 恰好弱一半）、
+          腿被挡则无路径、逐带系数 ⇒ 带比等于系数比 + 预算 + 逐字确定性 + `state_hash` 不变。
+          ⚠️ 散射这一半仍是工程近似（Lambertian，不做真辐射度）；`D(θ)` 的 Fresnel 积分已由 A9a 补上（2026-10-16），一般楔角系数已由 A9b 补上（2026-10-16）。
+      - id: a5_landed
+        note: >-
+          **A5 已落地（2026-10-11）**：动态源/听者本来就成立（声源逐 tick 取 `World::impacts()`、
+          听者位置每次调用由调用方给）；这一期补的是**预算与实时档**：
+          ① **产出按优先级（能量）截断**到 `max_paths`（先收本 tick 的候选，再 `sort_by` 稳定排序取
+          最响的 K 条 —— 平局仍按产出顺序，逐位可复现），丢弃数如实计入 `dropped_budget`；
+          候选侧的四个上界（`max_reflections` / `max_portals` / `max_edges` / `max_scatters`）仍是**工作量**上界。
+          ② `AcousticTier { Offline, Realtime, Minimal }` = **确定性的工作量上界预设**（`config()` 给旋钮组合；
+          **不是墙钟预算** —— 宿主想帧率自适应请自己选档）。
+          判据 `tests/a5_realtime.rs` 4 条：留下的必须是**最响的 K 条**且丢弃数 = 候选数 − K、
+          档越省候选越少且 `Minimal` 不算反射（顶满时上报）、移动听者下**时延受几何界、增益受
+          Lipschitz 界（`2/d³·Δd`）、路径数不抖**、同扫掠两跑逐字一致 + `state_hash` 不变。
+          CLI 加 `--realtime`（同一房间：全量 1421 行 → 实时 1064 行）。**GPU 档**仍未做。
+      - id: a4_auto_edges
+        note: >-
+          **自动认边已落地（2026-10-11）**：`AcousticGeometry::detect_edges(&EdgeDetect)` —— 从三角
+          网格里认出**边界棱**（只被一个三角用 ⇒ 刀刃）与**凸棱**（二面角 ≥ `min_wedge_deg`，且相邻
+          面的第三顶点在第一个面平面的外侧）；跳过共面/微折、**凹**棱与相邻面多于两个的非流形棱。
+          ⚠️ 前提是**三角绕序朝外一致**（凸凹判据依赖它）；顺序按顶点对字典序 ⇒ 逐位可复现。
+          判据 `tests/a4_auto_edges.rs` 5 条：盒子恰好 12 条凸棱（6 条面对角线不算，测试自查绕序朝外）、
+          平板留 4 条边框而不留中间对角线、**凹接缝不算**、浅折由 `min_wedge_deg` 卡（阈值两侧各取
+          一档、自校准折角）、认出来的棱直接驱动 A4 绕射且最短折线与**暴力扫棱**一致。
+          ⚠️ **已知边界**：自动认边会把"墙立在地板上"这类**顶点不共享**的接缝也认成边界棱，而那种楔
+          在物理上是**凹**楔（UTD 刀刃公式不适用）⇒ 自动认边适合**独立薄片/道具**（真有刀刃），
+          房间级接缝更该由作者显式标（文档 §8 把自动认边列为兜底正是这个理由）。
+      - id: a3_refraction_landed
+        note: >-
+          **折射（Snell 折转）已落地（2026-10-11）**：`AcousticMedium::refracted(src, dst, iters)`
+          （默认 `None` = 不建模折射；折线由**介质自己**给 —— 只有它知道层界，本层只做逐段遮挡检查）
+          + 新路径种类 `Refracted` / 统计 `refracted` / `AcousticConfig::refraction_iters`（定次数）。
+          `LayeredMedium` 的实现用**水平慢度守恒** `p = sinθ/c`：对 `p` 做**定次数二分**找到把声线
+          正好送到听者的那个值（`run(p)` 单调 ⇒ 二分正确），折点落在层界上；需要的 `|p|` 超过
+          `1/c_max` 就返回 `None`（这就是模型里的**临界角**约束）；**均匀则返回 `None`**（直线就是解，
+          交给直达那条，避免重复计能）。判据 `tests/a3_refraction.rs` 5 条：① 折点上的 **Snell 定律**
+          （`sinθ/c` 两侧相等，相对 1e-3）+ 折线旅行时等于**暴力扫界面点**的最小值（相对 1e-4）+
+          比直线积分更快（**Fermat**）；② 路径级：时延/逐带衰减/到达方向与介质给的一致；
+          ③ 均匀介质不折；④ 折线任一段被挡 ⇒ 不产出（去掉挡板就有）；⑤ 确定性 + `state_hash` 不变。
+          ⚠️ 边界：只做**分层（水平层界）**介质；曲面/一般体积场要折线就自己实现 `refracted`。
+      - id: a5_gpu_base
+        note: >-
+          **GPU 档的"基础件"已落地（2026-10-12）**：几何与材质表本来就是**平铺切片**（`&[Vec3]` /
+          `&[[u32; 3]]` / `&[[f32; BANDS]]`）⇒ 上传给计算着色器不需要再打包；在此之上加
+          `AcousticsExt::acoustic_cues_batch`（对**一批听者**归约）。契约三条：① **逐位等价** ——
+          批里每个听者的结果与单独调 `acoustic_cues` 完全相同；② **输出分段** —— 每个听者的路径
+          连续成段、段长 = `AcousticStats::paths()`；③ **逐听者预算** —— `max_paths` 不跨听者共享
+          （否则后面的听者会被前面的饿死）。为此把统计口径改成**产出**（截断后重算逐类计数；
+          候选侧丢弃仍记 `dropped_budget`），`Listener` 也补了 `Copy`。
+          判据 `tests/a5_gpu_batch.rs` 4 条（逐位等价 / 逐听者预算（1 条额度 × 3 听者 ⇒ 恰好 3 条，
+          共享预算时后两个会变 0）/ 空批与单元素批 / 确定性 + `state_hash` 不变）。
+          ⚠️ **设备内核仍未做**（属 `vxl-phys-gpu`：那里才有 wgpu 会话；既有口径
+          `cargo test --workspace --exclude vxl-phys-gpu` ⇒ headless CI 不跑 GPU 用例）。
+      - id: a5_gpu_direct_kernel
+        note: >-
+          **GPU 档的「直达核」（M1）已落地（2026-10-12）**：`vxl-phys-gpu` 的
+          `src/acoustic.rs` + `src/acoustic.wgsl` —— 一批 `(声源, 听者)` 对，每对一个工作项
+          （`@workgroup_size(64)`），核内走**真正的射线-三角**（Möller–Trumbore，端点共面不计）
+          + `dist/speed` 与 `1/dist²`；与 CPU 端 `vxl-phys-acoustics` 的直达同口径。
+          复用既有的 `pipeline::gpu_setup`（`mk_layout`/`mk_pipe`/`dispatch`/`ent`/`f32_bytes`）与
+          `mapped::mapped_view` 回读 ⇒ **不引新依赖、不用 unsafe**。
+          探针 `crates/vxl-phys-gpu/tests/acoustic_direct_probe.rs`：场景是**轴对齐屏障**，参照值用
+          纯算术写（线段与 `z=1` 的交点落不落在矩形内），与卡上跑的**不是同一份实现** ⇒ 不是自证。
+          判据 = **拓扑（遮挡分类）逐位 + 浮点（时延/增益）相对 1e-4**；无适配器则打印 `[SKIP]`。
+          实测（本机）：`NVIDIA GeForce RTX 4060 Ti | Vulkan | DiscreteGpu` 上 6 对全对。
+          ⚠️ **CI 不覆盖**（既有口径 `cargo test --workspace --exclude vxl-phys-gpu`：headless 运行器
+          无 GPU）⇒ 这条路只能在本机或 GPU 探针 job 上验；**五条腿（M1–M5）此后都已上卡**。
+      - id: a5_gpu_reflect_kernel
+        note: >-
+          **GPU 档的「一次镜面反射」（M2）已落地（2026-10-12）**：`acoustic.wgsl` 加 `reflect` 入口 ——
+          逐三角跑**镜像源法**（镜像听者 + 平面求交 + 重心内点 + 两段遮挡），逐对取**最强那条**
+          （平局按三角序号取小 ⇒ 确定），输出 `(hit, delay, gain, tri)`；吸收表按三角逐个读
+          （`(1-a)/(d₁+d₂)²`）。宿主侧把两个入口的缓冲/回读抽成共用件，并新增
+          `acoustic::reflected_on_adapter`。
+          探针 `crates/vxl-phys-gpu/tests/acoustic_reflect_probe.rs`：地板 `y = 0` 场景，参照值用
+          **镜像展开**手算（`L = |src' − dst|` ⇒ 时延 `L/c`、增益 `1/L²`），与卡上的逐三角实现
+          **不是同一份**；第二段再插一块**全吸收**挡板（它自己不成反射面）⇒ 折线被遮就**不得**
+          报出反射。实测（本机 RTX 4060 Ti | Vulkan）：两段顺序跑 2.6 s 全过。
+          ⚠️ **两条测试不要并行**：并行会各建一个 wgpu 设备，实测互相卡住 ⇒ 探针里合成**一条**测试
+          （文件头注写明了这条坑）。CI 同样不覆盖（`--exclude vxl-phys-gpu`）。
+      - id: a5_gpu_diffract_kernel
+        note: >-
+          **GPU 档的「绕射」（M3）已落地（2026-10-12）**：`acoustic.wgsl` 加 `diffract` 入口 ——
+          逐棱取 **Fermat 点**（定次数 **48** 的二分，与 CPU 的 `FERMAT_ITERS` 同值 ⇒ 同样的定次数、
+          无早退、逐位可复现）、**只在阴影里**产出（直达通视就整对跳过，不与直达重复计能）、逐对取
+          **最强那条**（平局按棱序号取小 ⇒ 确定），输出 `(hit, delay, gain, edge)`；口径
+          `coeff·(1+cosθ)/2/(d₁·d₂)`（**旧口径**；2026-10-16 起按 `band_hz` 可切 A9a/A9b 口径，
+          见 `a9b_wedge_kernel`。仍是**单频带**：频带表与介质衰减还没上卡）。宿主侧把输入收口成
+          `acoustic::SceneIn`（`diffract` 这条本来要 7 个形参、撞 args-gate 的软阈值 ⇒ 打成结构体），
+          棱表与逐棱系数各一张缓冲（空表补**非零长**的哑缓冲）。
+          探针 `crates/vxl-phys-gpu/tests/acoustic_diffract_probe.rs`：一把刀口（屏障的顶棱）——
+          参照值是**手算的对称驻点**（`x = 0` 处两项余弦等值反向 ⇒ 驻点在棱的中点）与沿棱
+          **暴力扫 20001 点**的最小折线长，与卡上那 48 次二分**不是同一份实现**；六段顺序跑
+          （5 趟）：
+          闭式对拍 / 同输入两跑逐位一致 / 暴力扫最小值 / **两条棱取最强**（弱的那条排在前面 ⇒
+          证明扫的是全表而不是第一条）/ 第二腿被挡不产出 + 阴影外不产出。实测（本机
+          RTX 4060 Ti | Vulkan）：4.8 s 全过。⚠️ CI 同样不覆盖（`--exclude vxl-phys-gpu`）。
+      - id: a6_audio_render
+        note: >-
+          **A6「离线音频渲染」已落地（2026-10-12）**：`crates/vxl-phys-acoustics/src/audio.rs` ——
+          cue 流（`SoundPath`）→ **能听的波形**（调研文档 §8 第 3 条的落地：音效师拿它**对表**、
+          集成方拿它**回归**）。两条口径：**幅度 = `sqrt(能量)`**（`bands` 是能量增益）、**不乘**
+          `SoundPath::gain`（它就是中频带，乘了等于中频带计能两次）。逐带分频是两级一阶低通
+          （`低 + 中 + 高 ≡ 原信号` ⇒ 完美重构，f32 下只差舍入）；按 `delay` **量化到整数采样**直叠；
+          WAV 只做 PCM16 写 + PCM16/float32 读（多声道降混）——**零新依赖**。
+          判据 `tests/a6_audio.rs` 6 条：① 尖峰 = 时延（±1 采样）、尖峰高 = `sqrt(能量)`；
+          ② 叠法与测试侧手算的参照逐采样一致（≤1e-6）；③ 分带**行为**单调（60 Hz 走低带 ≥10×、
+          2 kHz 走中带、12 kHz 走高带 ≥10×）；④ **闷响**（低通激励）的首达落在 `delay` 上（±4 采样）且更远更弱、**激励本身要"暗"**（高频带 ≪ 低频带 —— 2026-10-12 加：宽带噪声当激励叠上尾巴听着像"电锯"）；
+          ⑤ WAV 往返（量化 ≤2e-5）+ 立体声降混 + 非 WAV 报错（不猜）；⑥ 真实场景端到端
+          （体素地面砸出的冲击 ⇒ 绕射/反射路径渲成**有声且有限**的波形、两跑**逐位一致**（含 WAV
+          字节）、渲染前后 `state_hash` 不变）。
+          ⚠️ 边界：**单声道**（HRTF/双耳不做）、时延量化到采样（48 kHz ≈ 21 µs）、**没有混响尾巴**
+          （只渲**早期**显式路径）；晚期混响由 A7 补（`a7_reverb_tail`，CLI 加 `--reverb`）—— 多次反射的**逐个展开**仍在路线图外。
+          ⚠️ **干信号只认 WAV**（PCM16 / float32、多声道降混）：mp4/m4a/mp3 这类**压缩容器本层不解码**
+          （引解码器要背编解码器与许可那一摊子）—— CLI 见到这些扩展名会直接把转码命令打出来；
+          本机工具 `C:\vxl-wl-tools\ffmpeg.exe`（**CI 不需要**）。⚠️ 输出窗长按**干信号自己的长度**留
+          （至少 2 s）：只按 `ticks` 算会把长素材的尾巴**截掉**（2026-10-12 实测踩到并修）。
+          CLI：`vxl-phys audio <voxel> [ticks] <出.wav> [干信号.wav]`（默认激励 = 确定性的**闷响** `audio::knock`，低通的；
+          写盘前按峰值归一，比例打印）。实测（本机 2026-10-12）：单声撞击的 IR 里 5 条路径
+          （透射 9.431 / 门洞 9.934 / 绕射 11.885 / 反射 32.576 / 漫反射 34.023 ms）与渲染出的尖峰
+          逐条对上、**最大偏差 0.00 dB**；6 s 场景（214 声事件 / 1421 条路径）峰值 1.57 ⇒ 归一 ×0.637 落盘。
+      - id: a5_gpu_scatter_kernel
+        note: >-
+          **GPU 档的「散射」（M4）已落地（2026-10-12）**：`acoustic.wgsl` 加 `scatter` 入口 —— 逐三角
+          取**面中心**当二级声源（Lambertian 工程口径）：法向朝声源那侧、要求声源/听者**同侧**且两个
+          余弦 > 0、两条腿都不被挡，逐对取**最强那个面**（平局按三角序号取小 ⇒ 确定），输出
+          `(hit, delay, gain, tri)`；口径 `s·cos_in·cos_out·A/(d₁²·d₂²)`（`A = |cross|/2`，
+          **单频带**系数）。宿主侧 `SceneIn` 加 `scatter` 表（空表 = 全 0 = 纯镜面），新增
+          `ScatterOut` / `scattered_on_adapter`。
+          ⚠️ 顺手补了一个**越界读隐患**：逐三角表（吸收 / 散射）空表时按**三角数**补零、非空但给短了
+          直接报错 —— 核内是 `absorb[t]` / `scatter_coef[t]` 直接索引，只补 1 个元素的话"空表 +
+          多个三角"就是越界读（反射那条以前也踩在这个坑边上）。
+          探针 `crates/vxl-phys-gpu/tests/acoustic_scatter_probe.rs`：一块 `y = 0` 的直角三角地板
+          （面积 2、重心 `(2/3, 0, 2/3)`），声源悬在重心正上方 1 m、听者距重心 2 m 按角度摆 ⇒
+          **手算就是 `gain = 0.5·cosθ`**：判据全用手写常数（`0.5` / `0.4330127` / `0.25` /
+          `0.12940952`），其中"**绕离法向 60° 恰好弱一半**"单独钉一次；再补四条否证/边界：听者不在
+          同侧 ⇒ 不产出；到听者那条腿被挡 ⇒ 不产出；**取最强那个面**（弱的小面排前面、放大 2 倍的
+          面排第二 ⇒ 必须选第二条；再把那个强面的系数设 0 ⇒ 落回小面）；同输入两跑**逐位一致** +
+          空散射表 ⇒ 一对也不产出。实测（本机 RTX 4060 Ti | Vulkan）：五段 7.3 s 全过；与
+          直达/反射/绕射三条探针一起复跑也全过。⚠️ CI 同样不覆盖（`--exclude vxl-phys-gpu`）。
+      - id: a5_gpu_medium_kernel
+        note: >-
+          **GPU 档的「介质积分」（M5）已落地（2026-10-12）**：`acoustic.wgsl` 加 `medium` 入口 ——
+          **水平层表 + 定步数中点采样**（`medium_steps`，`0` 按 1 算；无早退 ⇒ 逐位可复现）：
+          逐子段取中点查层表拿 `(c, α_低, α_中, α_高)`，累加 `Σ len/c` 与 `Π exp(-α_b·len)`；
+          输出行是 `(用时, 衰减低, 衰减中, 衰减高)` —— **这条没有 hit 位**（直线段永远算得出来）。
+          层表按 `y` 升序、不重叠，取**第一命中**，没命中就是空气（`speed` + 零吸收）。
+          宿主侧新增 `Slab` / `MediumOut` / `MediumIn` / `medium_on_adapter` 与**自有绑定布局**
+          （`0` 参数 / `1` 起点 / `2` 终点 / `9` 层表 / `4` 输出；M1–M4 那套不动）；`Params` 的
+          三个占位 pad 换成 `n_slabs` / `medium_steps` / `_pad`（仍是 32 B），宿主侧收口成
+          `Params` 镜像结构体（形参到 7 个会撞 args-gate 软阈值），回读抽成两个入口共用的 `read_rows`。
+          ⚠️ **折线（折射）由宿主逐段调用后组合**：时延**相加**、衰减**相乘** —— 两者都是可分量
+          ⇒ 与"一次算完折线"等价（判据里钉了组合性；⚠️ 严格成立的前提是同一采样集合）。
+          探针 `crates/vxl-phys-gpu/tests/acoustic_medium_probe.rs`：段 `(0,0,0)→(0,4,0)`、
+          层界 `y = 2`、**每段 8 步**（子段 0.5 m、中点 y = 0.25…3.75 ⇒ 前 4 个中点在下层、
+          后 4 个在上层）⇒ 参照是**手算的跨层分段和**（`2/c_下 + 2/c_上` 与
+          `exp(-0.8 / -1.6 / -3.2)`）。六段判据：纯空气/层表没覆盖 = 闭式 `len/speed`；均匀层 =
+          `exp(-α·len)`（`e^-1 / e^-2 / e^-4`）；**跨层中点采样**手算分段和；单调性（吸收越大越弱、
+          声速越大越快）；**组合性**（4 m 16 步 = 两段 2 m 各 8 步，逐段相加/相乘）；确定性 +
+          `steps = 0` 按 1 算。实测（本机 RTX 4060 Ti | Vulkan）：六段 14–18 s 全过；
+          五条探针一起复跑也全过。⚠️ CI 同样不覆盖（`--exclude vxl-phys-gpu`）。
+      - id: a5_gpu_reflect2_kernel
+        note: >-
+          **GPU 档的「二阶反射」（M6）已落地（2026-10-16）**：`acoustic.wgsl` 加 `reflect2` 入口 ——
+          逐对面 `(面 A, 面 B)`（`A ≠ B`，同面连打两次 = 原路返回 ⇒ 跳过）做**两跳镜像展开**：
+          听者先按 `B`、再按 `A` 镜像，两个反射点各自落在对应三角内、三段腿都不许被**链外的面**挡
+          （链上两张面跳过 ⇒ `blocked` 收成 `blocked2` 的单面退化，M1–M4 读数**逐位不变**），
+          逐对取**最强那条**（平局按 `(A,B)` 序号取小 ⇒ 确定），增益 `(1-a_A)(1-a_B)/(总程长²)`、
+          时延 `总程长/speed`，输出行 `w` 报**第一跳**的面序号（诊断用）。
+          ⚠️ **卡上不做预算截断**（与 M1–M5 同口径：卡只负责"给定场景逐对取最强"，预算/阶数归宿主）
+          ⇒ 与 CPU `reflection_order = 2`（A8，见 `a8_multibounce`）**逐对一致的前提**是 CPU 侧
+          `max_reflections ≥ tris.len()`（不截断才同解）；CPU 的 `dropped_budget` 在卡上没有对应信号。
+          **未上卡**：更高阶（>2）与 A7 的统计混响尾巴（仍在 CPU）。
+          宿主侧入口单开在 `crates/vxl-phys-gpu/src/acoustic/reflect2.rs`（`Reflect2Out` +
+          `reflected2_on_adapter`；`acoustic.rs` 已贴 god 门 800 行上限 ⇒ 新腿落子模块，父模块只加
+          `mod`/`pub use` 两行）。每对 `O(n_tris³)` ⇒ 只对离线、小场景有意义。
+          探针 `crates/vxl-phys-gpu/tests/acoustic_reflect2_probe.rs`：场景是**两个平行平面**
+          （地板 `y = 0` / 天花板 `y = 3`），参照用**闭式展开高度表**（一阶两条 + 二阶两条，与 CPU
+          A8 判据同一张表）⇒ 与卡上不是同一份实现。六段判据：① 二阶 = 最强那条（F→C）时延/能量
+          对上手算且比 C→F 强、第一跳报在地板；顺带再钉一次 M2 一阶读数（`blocked2` 重构的护栏）；
+          ② **阶数上界**（只有一张面 ⇒ 二阶一条不产，一阶照旧）；③ **有效性**（地板换成小三角 ⇒
+          碰地板的链全不成立，天花板那条一阶照旧）；④ **中段被挡**（全吸收挡板切在二阶中段 ⇒ 二阶全没，
+          一阶地板照旧 —— 挡板增益 0 抢不走"最强"位，于是"只遮不反"）；⑤ 表长守卫（`is_err`）；
+          ⑥ 两跑**逐位一致**。实测（本机 RTX 4060 Ti | Vulkan）：delay `0.016958` / gain `0.01891650`
+          与手算**逐位同屏**，六段全过；七条声学探针一起复跑也全过。
+          ⚠️ CI 同样不覆盖（`--exclude vxl-phys-gpu`）；⚠️ 探针内**不能**调 CPU 的 `bounce.rs` 当参照
+          （`vxl-phys-gpu` dev-depend `vxl-phys-acoustics` 会撞 `dag-gate` —— 后端不许依赖领域，见文档 §9 坑 #4）。
+      - id: a7_reverb_tail
+        note: >-
+          **A7「统计混响尾巴」已落地（2026-10-12）**：早期声仍由显式路径给（A1–A6），**晚期**
+          （密反射）用统计模型补 —— `crates/vxl-phys-acoustics/src/reverb.rs` + `audio::mix_reverb_tail`（尾巴 = 干信号 ⊛ **稀疏衰减核**。`n        —— 2026-10-12 两次迭代：先修"高频限带"（电锯味），再改成**卷积**（"包络 × 白噪"的旧法把干信号的内容换成噪声 ⇒ 听感是"气声/呼吸声"）；判据 ⑧ 用纯正弦钉住"弦进、弦出"。）。
+          **只有 RT60 是物理的**：`RT60_b = 0.161·V/(S·ᾱ_b)`（Sabine）—— `V` = 声学几何围出的体积
+          （散度定理逐三角求和）、`S` = 总表面积、`ᾱ_b` = **面积加权**平均吸声，三个量都来自
+          `AcousticGeometry` 自己的表（不看碰撞体、不看 `World`，纯函数 ⇒ 同输入逐位同输出）。
+          **干湿比是工程常数**（`MIX = 0.2` ≈ −14 dB，与"直达/混响能量比" `16πd²/(c·S·ᾱ)` 在
+          `d ≈ 3 m`、`S ≈ 120 m²`、`ᾱ ≈ 0.25` 下的量级对得上）。
+          **尾巴起点** = 平均自由程 / 声速（`4V/(S·c)`）。
+          ⚠️ 几何不闭合（开场景 / 只建了参与显式路径的那几面）⇒ **关掉尾巴**；要尾巴就
+          `reverb_params_from(geo, cfg, V, S)` **声明包络**（与 `Portal`/`Edge` 同一条"显式拓扑"思路），
+          声明表面积里没建出来的面按**零吸声**算（保守 ⇒ 尾巴偏长）。
+          合成是**确定性的能量包络跟随**（不做真卷积：10 s × 2 s @ 48 kHz ≈ 1e10 次乘加不值得上 FFT；
+          冲激情形与真卷积同形）：定种 LCG 噪声（**种子随发声时刻变** ⇒ 多声事件不相干叠加）+ 递归
+          能量包络 + `sqrt(1−keep)` **归一化**（不归一化的话持续声源的尾巴会长出 ~40× —— 实测踩到：
+          一段素材渲出来峰值 2.87、归一化后早期声被压掉 9 dB）+ 噪声**逐带限带/逐带归一**（同一段
+          噪声过同一套分频器、带 b 只用带 b 的那一份 ⇒ 尾巴的频谱**跟着干信号走**；不这么做高频会
+          是干信号的 **7 倍** —— "电锯烤铁"那个听感就是它，2026-10-12 实测并修：6k+12k 占比
+          64.1% → 0.15%）。
+          判据 `crates/vxl-phys-acoustics/tests/a7_reverb.rs` 9 条（新增 ⑧ **尾巴是混响不是噪声**：纯正弦进 ⇒ 尾巴在周期上的自相关 ≥ 0.8，旧法在这里 ≈ 0）：鞋盒 `4×3×2.5 m` 的 Sabine 绝对值
+          （`RT60 = 0.161·30/(59·0.2) = 0.40932 s`、`onset = 5.931 ms`、`mix = 0.2·0.8`）/ 逐带
+          `RT60 ∝ 1/α`（0.1/0.2/0.4 ⇒ 4:2:1）/ 吸声**面积加权**（半边 0.1 半边 0.5 ⇒ ᾱ = 0.3）/
+          不闭合 ⇒ 没尾巴 / **相隔一个 RT60 的两个同宽窗能量密度差 −60 dB**（±3 dB）/ 声明包络
+          （拆了一面墙仍能算，且 `V`/`S` 非正 ⇒ 关）/ 边界与确定性 / 零干扰（`state_hash` 不变）。
+          CLI：`vxl-phys audio ... --reverb`（演示房间是声明的半开放几何 ⇒ 按**听者那间屋**的声明包络
+          `8×6×2.5 m` 算，实测 `RT60 0.55/0.46/0.44 s`；尾巴比干信号低 ~12 dB）。
+          ⚠️ **这是统计尾巴**，不是"第 2..N 次镜像反射逐个展开"（那要指数爆炸 + 可见性剪枝）。
+      - id: a8_multibounce
+        note: >-
+          **A8「多次反射」（二阶镜像展开）已落地（2026-10-12）**：`crates/vxl-phys-acoustics/src/bounce.rs`
+          + `AcousticConfig::reflection_order`（默认 `1` = A1–A7 的行为，逐位不变；`2` 才做二阶；
+          `>2` 按 2 处理）。口径四条：① **展开（unfolding）**——把听者沿链上各面逐面镜像得 `L₁`，
+          折线长 = `|src − L₁|`、各反射点 = 逐段与对应面求交（与一次反射的镜像源法同构造）；
+          ② **有效性**——每个反射点必须落在三角**内部**、两两之间的子段都不能被挡
+          （⚠️ 检查时**跳过链上的面**：子段本来就在那些面上起落 —— 低阶镜像展开的常用取舍，
+          代价是"同一面被穿过两次"这类路径可能多算一条，2 阶下可接受）；
+          ③ **能量** = `Π_k (1−α_{f_k,b}) · Π_k (1−s_{f_k,b}) · 介质逐段衰减 / L²`（与一次反射同口径）；
+          ④ **预算与确定性**——链上**每阶段**最多试 `max_reflections` 张面（超了如实进 `dropped_budget`）、
+          按三角索引序、同一张面连续出现两次的链跳过（原路返回，退化）⇒ 同输入逐位相同。
+          ⚠️ 成本 ≈ `max_reflections²` 条链（每条 3 段遮挡检查）⇒ **只建议离线档开**（实时档预设不动）。
+          判据 `tests/a8_bounces.rs` 6 条：两块水平面（地板 `y=0` / 天花板 `y=3`）的**闭式**对拍
+          （一阶 `√(Δx²+(y_s+y_l)²+Δz²)`、二阶 `√(Δx²+(y_s−y_l+6)²+Δz²)` 等四条，能量 = `Π(1−α)/L²`）/
+          `order = 1` 时两条二阶**都不在** / **有效性否证**（地板换成装不下反射点的小三角 ⇒ 所有碰
+          地板的链全消失、只剩天花板那条）/ **遮挡否证**（挡死二阶中段 ⇒ 二阶全没、一阶还在，非空洞）/
+          预算（每阶段 1 面 ⇒ 只剩一条二阶且 `dropped_budget` 如实上报；`= 0` ⇒ 一条反射都没有）/
+          确定性 + `state_hash` 不变 + `order > 2` 按 2 处理。
+          **口径已上卡（2026-10-16）**：GPU 档 M6 的 `reflect2` 入口 + `src/acoustic/reflect2.rs`，
+          见 `a5_gpu_reflect2_kernel`（卡上**全枚举不截断** ⇒ 与这条同解带 `max_reflections ≥ n_tris`
+          的前提；CPU 的 `dropped_budget` 在卡上没有对应信号）。
+          CLI：`acoustic` / `audio` 加 `--order2`。实测（本机，`voxel` 场景单声撞击）：默认 5 条 cue
+          （透射 9.431 / 门洞 9.934 / 绕射 11.885 / 反射 32.576 / 漫反射 34.023 ms），`--order2` 多一条
+          **34.187 ms 的二阶反射（能量 0.00182，比一阶那条 0.00323 更晚更弱）** —— 多一次弹跳 = 更长的
+           路 + 多一份吸声，方向是对的。
+      - id: a9a_fresnel_utd_landed
+        note: >-
+          **A9a「刀刃（半平面）真 Fresnel 绕射」已落地（2026-10-16）**：`crates/vxl-phys-acoustics/src/utd.rs`
+          —— 真 Fresnel 积分 `C(x)/S(x)`（**两段式**：`x < 2.5` 幂级数、`x ≥ 2.5` 渐近展开；**全 f32**
+          （SPEC §5「严格 f32」，实测两段最坏误差 ~1.4e-5，渐进段按**项比递推**避 `(4m±1)!!` 溢出）；
+          `ν = 2√(Δ/λ)`，`Δ` = Fermat 折线超出直连的**多余路程**、`λ = c/band_hz`；
+          能量比 `|E_d/E₀|² = ½[(½−C(ν))²+(½−S(ν))²]`。**逐带显式频率**
+          `AcousticConfig::band_hz: [f32; BANDS]`（⚠️ **口径变更**：默认 `[0.0;BANDS]` = 不给绝对频率 ⇒
+          逐带退回 A4 旧口径 `(1+cosθ)/2`、**逐位不变**；`band_hz[b] > 0` 该带才切真 Fresnel）。
+          ⚠️ **口径修正（设计内 loud change）**：阴影边界 `ν = 0` ⇒ 能量比恰 `1/4` = **−6.02 dB**
+          （旧口径掠射 `D → 1`）；给绝对频率的那一带会相对旧值变化 —— 这是"真 Fresnel"的应有结果。
+          判据 `tests/a9_utd.rs` 8 条：表值（对独立 Python Simpson 积分 `n=20000`）/ 导数据恒等式 /
+          奇对称 `C(−x)=−C(x)` 逐位 / 阴影边界 −6.02 dB 且严格单调 / `ν` 与经典刀口
+          `ν = h√(2(s+s')/(λ·s·s'))` 等价 / 默认无频率 = 旧口径 / 显式频率切真 Fresnel 对独立积分 /
+          逐字确定性 + `state_hash`。
+          ⚠️ **一般楔角 UTD 系数**已由 A9b 补上（2026-10-16，见 `a9b_wedge_landed`）。
+      - id: a9b_wedge_landed
+        note: >-
+          **A9b「一般楔角 UTD 修正」已落地（2026-10-16）**：`crates/vxl-phys-acoustics/src/utd.rs`
+          —— `Edge::wedge: Option<Wedge>`（`Wedge { interior_angle, face0: Vec3 }`；**默认 `None` = 刀口
+          ⇒ A9a/A4 逐位不变**）。`Some(Ω)` 时按 **Kouyoumjian–Pathak 软边界系数** `D_soft`
+          （`cot(·)·F(·)` 两项、过渡函数 `F(χ)` 由 `C/S` 闭环求值；**全 f32**）算**楔角修正因子**
+          `fac = min(|D_n|²/|D_2|², WEDGE_FACTOR_MAX=4)`（`n = 2 − Ω/π`）——
+          口径 = **分母地板 + 钳位**（实测 `|D_n|²/|D_2|²` 中位 ~1、长尾到 1e6；比值在参考刀刃系数
+          趋零处发散，故钳到 4），乘到 A9a 的刀刃口径上：`df = knife_gain(ν) · fac`。
+          **`n = 2`（`Ω = 0`，刀口）⇒ `fac` 恰 `1`（逐位回到 A9a）；`n = 1`（`Ω = π`，平壁）⇒ `0`**。
+          口径备注：`β⁻ = φ − φ'` 无需参考向、`β⁺ = φ + φ'` 需 `face0` 定向；源/听者应在楔**外场区**。
+          判据 `tests/a9b_wedge.rs` 10 条：`n=2` 恰 `1` / 平壁恰 `0`（内角越界钳）/ **有界 `[0,4]` 且非 `NaN`**
+          + 方向性 / **互易**逐位 / 对**独立 KP（Python `f64`）**数值一致 / 端到端 `Ω=0` 与 `None` **逐位相同**
+          （含 `Ω=π` 把路径能量**清零**）/ 默认（不给频率）忽略楔角 / 有界 / 只读 + `state_hash`。
+      - id: a9b_wedge_kernel
+        note: >-
+          **A9a/A9b 上卡（2026-10-16）**：`crates/vxl-phys-gpu/src/acoustic.{rs,wgsl}` 的 M3 绕射核
+          从**旧口径** `D(θ) = (1+cosθ)/2` 升到 **A9a 真刀刃 Fresnel × A9b 一般楔角修正**（与 CPU
+          `utd.rs` 同式，**全 f32**）。宿主 `acoustic::upload(.., wedges, band_hz)` 多传一份**逐棱
+          楔角表**（每棱 1 个 `vec4` = `Ω|face0.xyz`；空表补非零长哑缓冲）与**绝对频带**；
+          `λ = max(speed,1e-3)/band_hz` 在宿主算好写进 `Params.lambda`（`Params` 仍是 8 字段 / 32 B：
+          原 `_pad` 换成了 `lambda`）。**两条 lane（按 `band_hz` 切）**：
+          `band_hz ≤ 0` ⇒ `lambda = 0` ⇒ 核内整段不跑 ⇒ **旧口径逐位不变**（`diffracted_on_adapter`
+          保留为薄壳，与 `diffracted_wedge_on_adapter(.., &[], 0.0)` 逐位相同）；`band_hz > 0` ⇒
+          `gain = coeff·knife_gain(ν)·fac/(d₁·d₂)`，`ν = 2√(Δ/λ)`、`fac` = 楔角修正
+          （`Ω ≤ 0` ⇒ `fac = 1` 逐位回刀口；`Ω = π` ⇒ `fac = 0` ⇒ 整对不产出）。
+          探针 `crates/vxl-phys-gpu/tests/acoustic_wedge_probe.rs`（一条测试五段顺序跑，避"一文件两设备"
+          死锁）：参照是**在测试里另写的一份 `f64` + `C/S` 走 Simpson 数值积分**的独立实现
+          （**不能** dev-depend `vxl-phys-acoustics` —— `dag-gate` 禁止后端 crate 依赖领域 crate）——
+          刀刃 `0.0070336973` vs 参照 `0.0070336955`、楔角 `0.02813479` vs `0.028134782`
+          （差 ~`3e-7` = f32 舍入）；另测旧口径**逐位不变**（三处）/ `Ω=π` 不产出 / 楔角表长度不符报错。
+          ⚠️ CI 同样不覆盖（`--exclude vxl-phys-gpu`）。
+      - id: a10_portal_autodetect_landed
+        note: >-
+          **A10「体素空洞自动识别」已落地（2026-10-16）**：`crates/vxl-phys-acoustics/src/portal.rs` ——
+          **从占据位找连通孔**（设计文档 §8 待裁项①、"显式图元优先、自动兜底"里的兜底那一半）。
+          口径：**空 = `!占据`**（`VoxelOccupancy { origin, step, dims, occupied }`，行主序
+          `ix + nx·(iy + ny·iz)`、越界/短表按实心）；先按**切比雪夫半径 `neck_cells`**（默认 1）
+          **腐蚀**空域断掉窄颈，再按 **6 连通**把剩下的空域标成**房间**，多源 BFS 把标签**填回**
+          （每格取最近房间），两房标签**相接**的那层空格就是**开口**，按法向分组、
+          给每扇 `Portal { quad, open = 1, regions: Some([小,大]) }`（`regions` = 两侧房间 id，升序）。
+          顺序按格索引 ⇒ 逐位可复现；`Portal` 从 `lib.rs` 挪进本模块并加 `regions: Option<[u32;2]>`
+          （作者手标的默认 `None` ⇒ A2 既有口径逐位不变）。
+          判据 `tests/a10_portals.rs` 6 条：一格窄门在墙上 ⇒ 恰好两房 + 1 扇 portal（`regions = [0,1]`、
+          法向轴居中）/ 墙封死 ⇒ 0 / 宽于 `2·neck` 的开口把两房并成一房 ⇒ 0 / `neck_cells = 0` 永不分裂 ⇒ 0 /
+          两跑逐位一致 / **识别出的 portal 直接驱动 A2 的穿孔路径**（同平面墙挡住直线、门心在墙上 ⇒
+          `portals ≥ 1`；撤掉 portal ⇒ 0）。⚠️ 边界：只吃**占据位**（不读 `World`、不看碰撞体），
+          `neck_cells` 是唯一旋钮（宽/窄语义由它定）。
+      - id: cli_wired
+        note: >-
+          **工具链已接（2026-10-11）**：`vxl-phys-cli acoustic <voxel> [ticks]` 打声学路径流（JSONL，
+          与感官域的 `cue` 同款 ⇒ 直接进 `record / replay` 的跨机器对拍）；声学几何是**声明的"房间"**
+          （地板 + `z = 1.5` 的墙 + 门洞），与碰撞体无关；听者站墙外侧 ⇒ 门洞路径 vs 墙透射约 **40×**。
+          判据 `crates/vxl-phys-cli/tests/cli.rs`。
+    required_evidence:
+      - implementation_path
+      - tests
+    decision_id: null
+    owner: maintainer
+    notes: >-
+      落点 = 新 crate `vxl-phys-acoustics`（门面之上、纯只读，API 走扩展 trait）。
+      **A1–A9b + A10 已落**（直达/一次反射/遮挡、portal 穿孔 + 透射泄漏、频带、介质、折射、衍射、
+      散射、自动认边、音频渲染、混响尾巴、多次反射、刀刃真 Fresnel、一般楔角 UTD 修正、体素空洞自动识别）——
+      低频波动效应**不承诺**（几何声学的边界，写进文档 §7）；**仍未做**：卡上（GPU 档）的
+      多次反射与 Fresnel 积分 / 一般楔角系数。
 
   - id: PHY-SCOPE-HULL
     title: 多边形（凸体外壳）作为刚体形状
@@ -401,3 +1111,194 @@ capabilities:
     decision_id: null
     owner: maintainer
     notes: 用户 2026-10-08 点名"多边形…这些也是要搞的"。
+
+  # ── 验证能力：真实性基准不是"某个物理域"，但同样是本仓要长期守的能力 ──
+  - id: PHY-SCOPE-REALISM-BENCH
+    title: 真实性基准（R1–R10：能量 / 弹性 / 接触力 / 穿透 / 质量比 / 关节 / 流体体积 / 睡眠位置 / 破坏触发 / 堆叠载荷）
+    scope: included
+    implementation: implemented
+    implementation_path: bench/realism-probe/src/bin/probe/main.rs
+    evidence:
+      - id: why_in_ci
+        note: >-
+          七个量初看是浮点量（不该进 CI），但实跑证明它们**跨 OS / CPU / 编译器逐字一致**
+          （Windows 开发机与 Linux 沙箱双环境、rustc 1.97→1.99）⇒ 判据不依赖参考硬件，
+          才收进 CI。顺序不可反：先在本机逐字复现外部基线，再拿它当基线；复现不了只能当报告项。
+      - id: two_tiers
+        note: >-
+          不变量档（28 项阈值，守真实性不退化）进 PR 门；逐字档（--strict，与基线逐行相等）
+          既做复现验证、又是"机器无关"这条前提的持续体检。计时类基准（bench/sweep_scale.py）
+          不进 CI —— 那是 E-REF 报告项，与 gate_scale.sh 的 SCALE_TIME_REPORT 同口径。
+      - id: gate
+        note: >-
+          scripts/gate_bench.sh（不变量 + 逐字）+ bench/baselines/realism.jsonl 基线；
+          已接入 gate_all.sh 与 ci.yml 的 realism-bench job（进汇总门）。
+      - id: quantified_defects
+        note: >-
+          这组量把三条**已量化**的真实性缺陷钉成可回归数字：R2 e=1 首弹能量保留（2026-10-09
+          已修，0.7247 → 0.9531）；R5 高质量比静默互穿（2026-10-09 已修：first_fail_ratio
+          20 → 1000，零换代）；R7 溃坝 Σm/ρ 体积偏 68.7%（2026-10-09 口径已分离：溃坝全程
+          interior=0 ⇒ 全部是自由面核截断的口径，非引擎真误差；探针加 R7i 分报，零换代）。
+          R2/R5 修掉后基线换代；R7 降级为已解释口径（OPEN-PROBLEMS P16）。
+          另加 **R8 睡眠的位置代价**（2026-10-10，评审「方向 14」的真实性半边）：仓库此前只测
+          入睡率/唤醒率、不测"睡眠把体冻在哪儿"；R8 两档同输入（睡眠开 / `sleep_time=+∞`）
+          比末态逐体位置与姿态，并**要求 32 体全部入睡**（非空洞）。实测 32/32 入睡、
+          max 9.66 mm / 0.214°。
+          **R9 破坏触发的步精度与子步不变性**（2026-10-10，修的是一处真缺陷）：`impacts`
+          旧实现每子步 `clear` 重记 ⇒ tick 级快照只剩**最后一个子步**，而快撞在第 1 个子步就
+          被解掉 ⇒ 默认 2 子步下 12 m/s 撞击**一块碎块都挖不出**（1 子步档却挖 108 块——
+          破坏结果取决于子步数）。改为**按 tick 取峰值**；R9 钉"解析触发 tick 对得上 +
+          两档子步逐值相同 + 都挖得出 + 亚阈不触发"四条。
+          **R10 多体堆叠的层间载荷方差**（2026-10-10，评审 §1.5 的 MISSING）：逐点冲量不暴露，
+          改用"逐盒净力（速度差分）+ 逐层望远镜求和"拿层间载荷 ⇒ 稳住的 3 层堆均值误差
+          0.0033%、波动 0.161%，而预热只给 2 s 时波动 12.79%（沉降时间这条特征一并钉住）。
+    required_evidence:
+      - implementation_path
+      - ci_verification_path
+    decision_id: null
+    owner: maintainer
+    notes: >-
+      这不是"某个物理域"，而是跨域的验证能力；放在本表是为了让"真实性有没有自动门"这件事
+      只有一个事实源。R1–R10 的定义与逐条读数见 bench/realism-probe（R8–R10 在
+      `src/bin/probe/`）与 docs/KNOWLEDGE.md §M（R8/§R、R9/§T、R10/§U）。
+
+  # ── 运动学体（M2 · PLAN-kinematic.md）：K1/K2 落地，K4 取 A 档（并岛），K5+ 未做 ──
+  - id: PHY-SCOPE-KINEMATIC-BODY
+    title: 运动学体（电梯 / 传送带 / 移动地形：宿主驱动的位置或速度 + 进岛的接触相对速度）
+    scope: included
+    implementation: partial
+    implementation_path: crates/vxl-phys-core/src/body.rs
+    evidence:
+      - id: impl_site
+        note: >
+          BodyType::Kinematic + 谓词三分（is_dynamic / is_kinematic / is_dynamic_or_kinematic）；
+          push_kinematic 与 push_static / push_dynamic 共用一个私有 push_raw（质量与惯量恒零）；
+          门面 World::add_kinematic / set_kinematic_velocity（速度驱动）/ set_kinematic_target
+          （位移驱动：按 config.dt 反算速度，tick 末落在目标处）。两者对非运动学体显式 assert 拒绝。
+      - id: landings
+        note: >
+          宽相三处实现（bvh_phase / grid_phase / lib 的暴力参照）把运动学体归入"会动的那一半"
+          （AABB 刷新、树代理移动、参与查询）；积分器推进其位置；岛规则放宽为"非静态 × 非静态"
+          （A 档并岛，用户 2026-10-12 裁决）；sleep_pass 对运动学体直接跳过（引擎永不让它入睡）；
+          CCD 目标集带上它的速度；软体代理的角速度带上它；health 的活跃计数含它。
+      - id: tests
+        note: >
+          crates/vxl-phys/tests/kinematic_contracts.rs 八条：C1 传送带（Δx 0.5700 m、vx 0.6047）、
+          C2 慢速电梯（相对位移 −0.0000、vy 0.6000）、C3 快速电梯不吞载荷（埋入 0.0003 m）、
+          C4 载荷链随动、C5 瞬移（运动学体与静态体外部换位均接得住）、C6 睡堆被唤醒带走
+          （Δy 1.2005 m）、C7 岛划分（静态 7 / 运动学 1 = A 档代价）、C8 下行分离（慢 0.0000 /
+          快 −4.7533 vs 解析 −4.77）。另 crates/vxl-phys-core/tests/kinematic_body.rs 两条核心不变式；crates/vxl-phys/tests/kinematic_wake.rs 两条（K3 唤醒风暴判据，2026-10-19）：W1 静置支撑 × 睡堆 10 s 0 翻转（唤醒风暴 = 0）、W2 慢速支撑 8 cm/s 不穿过睡熟载荷（Δy 0.8014、残留埋入 0.0037；修前穿过 1.6 m 且 0 唤醒，见 OPEN-PROBLEMS P24）。
+      - id: zero_generation
+        note: >
+          零换代（无运动学体的场景逐位不变）：determinism FINAL_HASH
+          0x655cdbf40ed7e800b5f46785f94fec1e（**本片落地当时**的值；此后已多次换代，
+          现行基线见 RECIPES.md 的「行为门」表） 与 m0_gates 压力哈希
+          0xc23b81902a74b977c8e74e114cf9737a 均与基线相同；5 个 vxl 金样
+          （m3_collapse / m4_cantilever / m4_flag / m5_dam_break / m5_float_box）与
+          3 个 Rapier 对照金样（col45 / pile5 / tower25）全部 PASS。
+      - id: not_done
+        note: >
+          K4 的 A/B 档开关未做（当前恒为 A 档并岛）；
+          K3 的定向唤醒旋钮/迟滞取值未单列（唤醒靠既有 SUBISLAND_WAKE_MULT 阈值规则 + 运动学支撑的深度门达成；风暴判据已立 = kinematic_wake.rs W1/W2）；
+          运动学体不触发破坏（destruction 仍只认动态体）；静态体外部换位由精确外写变更集刷新宽相（C5 同测）。
+      - id: load_capacity
+        note: >
+          K6（大载荷）已量：crates/vxl-phys/tests/kinematic_load_contracts.rs —— 10×10 盒阵列
+          （间距 1.06、互不接触）随平台上行 1 s ⇒ 100 体全部 Δy ∈ [0.5999, 0.6000]、
+          埋入 0.1 mm、末态 |v| = 平台速度；**岛数 100 → 1**（A 档代价，静态平台对照 100 岛），
+          而 tick 成本只 +4.4%（100 体）/ +15.5%（400 体，本机 270K）⇒ 不需要另设大岛降级档。
+    required_evidence:
+      - implementation_path
+      - tests
+    decision_id: null
+    owner: maintainer
+    notes: >
+      三条断链（体类型 / 接触速度恒零 / 宽相代理不移动）与修复前的 ①–⑦ 实测见
+      docs/SURVEY-RIGID-HARD-CASES.md §2 与 docs/SURVEY-EXTREMES-AND-BORROW.md §1；
+      选型与分片见 docs/PLAN-kinematic.md（P1 已裁 = A 档并岛，代价 = C7 钉住的"岛数 7 → 1"）。
+
+  # ── 各向异性摩擦的方向应用 + 传送带（K5，SPEC §4.4 的另一半） ──
+  - id: PHY-SCOPE-ANISOTROPIC-FRICTION
+    title: 各向异性摩擦的方向应用 + 传送带切向目标速度
+    scope: included
+    implementation: implemented
+    implementation_path: crates/vxl-phys-solver/src/constraint.rs
+    evidence:
+      - id: impl_site
+        note: >
+          constraint.rs 的 friction_frame：把各向异性那一侧的 μ1 轴（体局部 XZ 面 + angle）
+          投影到接触面当切向基 t1（t2 = n × t1），逐轴按 √(μ_axis·μ_other) 组合；island.rs 的
+          切向锥改成"对齐基里两轴独立上钳"（沿 t1 的 μ1、沿 t2 的 μ2）。
+          FrictionModel::Anisotropic 增加 belt 字段（m/s，沿 μ1 轴）= 传送带切向目标速度：
+          带面在滑 ⇒ 该约束**不做锚点漂移回拉**（回拉与带速对着干，实测稳态只能到 0.37/0.6）。
+      - id: tests
+        note: >
+          crates/vxl-phys/tests/friction_anisotropy_contracts.rs 四条：A1 两轴摩擦极限
+          （μ_eff = 0.9488 / 0.3163，解析 √0.9 / √0.1）；A2 静止带面把载荷拖到带速 0.6000
+          （垂直带向 Δz < 5 mm）+ belt = 0 零拖动金丝雀；A3 各向同性等效（μ1 == μ2 且 belt == 0）
+          与 Coulomb{μ} 末态**逐位相同**；A4 地表转 90° ⇒ 主轴互换（0.3163 / 0.9488）。
+      - id: pitfall
+        note: >
+          第一版用"共享预算的椭圆锥"（(a1/μ1)² + (a2/μ2)² ≤ pn²）：四个接触角点带着**净和相消的
+          扭转分量**（为满足不注入力矩），共享预算把这些互相抵消的分量也记在账上 ⇒ 沿 μ1 的实测
+          极限从 0.95 掉到 0.49。两轴独立上钳是各向异性摩擦的通行口径，沿两主轴**精确**、对角保守。
+      - id: zero_generation
+        note: >
+          零换代：默认材质是 Coulomb / StaticKinetic，且**没有任何金样/确定性场景**用 Anisotropic
+          预设（只有 config 自己的单测与 config_entry_guard 构造它）⇒ 新代码路径不被触达：
+          determinism FINAL_HASH 0x655cdbf40ed7e800b5f46785f94fec1e（**本片落地当时**的值；此后已多次换代，现行基线见 RECIPES.md 的「行为门」表） 与 m0_gates 压力哈希
+          0xc23b81902a74b977c8e74e114cf9737a 与基线相同；5 个 vxl 金样 + 3 个 Rapier 对照金样全 PASS。
+      - id: not_done
+        note: >
+          履带的"方向应用在体局部"已有（A4 钉住），但**带速的体局部化**只到"轴 + 带速沿轴"这一层
+          （带速本身是标量）；各向异性 × 静+动（Stribeck）叠加未做；对角方向用的是盒近似（保守）。
+    required_evidence:
+      - implementation_path
+      - tests
+    decision_id: null
+    owner: maintainer
+    notes: >
+      SPEC §4.4 的"各向异性：两主轴 μ1/μ2 + 方向角（传送带/履带用）"到此闭环；
+      "传送带"的两条路都通了：① 运动学体移动（C1，摩擦携带）；② 静止带面 + belt（A2，切向目标速度）。
+
+  # ── 滚动阻力（摩擦列收口的第二刀；扭转摩擦按物理边界有意不做） ──
+  - id: PHY-SCOPE-ROLLING-RESISTANCE
+    title: 滚动阻力（球/圆柱在坡上减速与停住）+ 扭转摩擦的有意不做
+    scope: included
+    implementation: implemented
+    implementation_path: crates/vxl-phys-solver/src/island.rs
+    evidence:
+      - id: impl_site
+        note: >
+          PhysConfig::roll_resistance（单位米 = 等效力臂，0 = 关，默认 0 ⇒ 零换代）；
+          island.rs::solve_rolling 是接触面上绕"当前滚动方向"（ω_rel 的切向分量）的一维角约束，
+          上限 roll_res · Σpn（与 Rapier 的 twist 行同构，只是轴取滚动方向）；
+          不做跨帧暖启动（阻尼项，暖数据布局不划算），累加器寿命 = 一个子步；
+          调用点在 roll_res > 0 时才进（默认档零成本）。
+      - id: tests
+        note: >
+          crates/vxl-phys/tests/rolling_resistance_contracts.rs 五条：R1 关档 = 纯滚动
+          a = 1.2091（解析 5g·sinθ/7 = 1.2168，θ=10°）；R2 开档 μ_r = 0.02 m、r = 0.3
+          ⇒ a = 0.7912（解析 0.7567）；R3 1° 缓坡被按住（关档对照滚出 0.99 m）；
+          R4 开着阻力时静置/纯滑动盒的角速度保持 0（不注入寄生角冲量）；
+          R5 扭转摩擦**有意不做**的边界：多接触点自转盒 300 tick 后 |ω| = 0（关/开档都一样
+          —— 点摩擦提供力臂），单点接触绕法向无力臂（物理事实）。
+      - id: zero_generation
+        note: >
+          零换代：默认 roll_resistance = 0 ⇒ 调用点不进、行为逐位不变 ——
+          determinism FINAL_HASH 0x655cdbf40ed7e800b5f46785f94fec1e（**本片落地当时**的值；此后已多次换代，现行基线见 RECIPES.md 的「行为门」表） 与 m0_gates 压力哈希
+          0xc23b81902a74b977c8e74e114cf9737a 与基线相同；5 个 vxl 金样 + 3 个 Rapier 对照金样全 PASS。
+      - id: not_done
+        note: >
+          逐材质版（沙/海绵 vs 钢的差异）未做（现为场景级全局档，与 PhysConfig.friction 同族的先例）；
+          滚动阻力 × 各向异性的叠加未做；扭转摩擦按 R5 的物理边界**不做**（多接触点已由点摩擦覆盖，
+          单点接触物理上无扭转力臂）。
+    required_evidence:
+      - implementation_path
+      - tests
+    decision_id: null
+    owner: maintainer
+    notes: >
+      口径来源：Rapier 0.35.3（本机 vendored）的 ContactWithTwistFriction —— 借它的"角约束 + 上限
+      = μ·Σ(pn·力臂)"结构，轴从法向换成滚动方向；它没有通用滚动阻力（只在车辆控制器里），
+      所以滚动阻力是本仓自定口径（等效力臂 μ_r，单位米）。

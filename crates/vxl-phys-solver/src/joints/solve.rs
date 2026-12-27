@@ -16,11 +16,18 @@ pub(crate) fn params(cfg: &PhysConfig, dt: f32) -> JointParams {
 impl JointSet {
     pub fn add(&mut self, j: Joint) -> u32 {
         self.joints.push(j);
+        // 断裂状态按需对齐（与 `joints` 同索引）。
+        self.breakage.broken.push(false);
+        self.breakage.impulse.push(0.0);
+        self.breakage.forces.push(0.0);
         (self.joints.len() - 1) as u32
     }
 
     pub fn clear(&mut self) {
         self.joints.clear();
+        self.breakage.broken.clear();
+        self.breakage.impulse.clear();
+        self.breakage.forces.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -55,6 +62,8 @@ impl JointSet {
         if self.joints.is_empty() {
             return;
         }
+        // 断裂状态按需对齐 `joints`（`joints` 是 pub 字段，可能被直接 push 过），并清零冲量。
+        self.breakage.prepare(self.joints.len());
         self.wake(bodies);
         let sp = params(config, dt);
         // 关节独立迭代预算（接触档是标定过的接触预算；关节链的敏感度不同，
@@ -62,17 +71,23 @@ impl JointSet {
         let iters = config.joint_iterations.max(1);
         for it in 0..iters {
             let mut resid = 0.0f32;
-            for j in self.joints.iter_mut() {
+            for (i, j) in self.joints.iter_mut().enumerate() {
+                if self.breakage.broken[i] {
+                    continue;
+                }
                 let (a, b) = (j.a as usize, j.b as usize);
                 if !joint_active(bodies, a, b) {
                     continue;
                 }
-                resid = resid.max(solve_joint(j, bodies, &sp));
+                let imp = solve_joint(j, bodies, &sp);
+                self.breakage.impulse[i] = self.breakage.impulse[i].max(imp);
+                resid = resid.max(imp);
             }
             if it + 1 >= sp.min_iters && resid < sp.eps {
                 break;
             }
         }
+        self.check_break(dt);
     }
 }
 
@@ -115,11 +130,7 @@ fn linear_rows(
                 let bias = -(len - j.rest) * sp.bias_inv_dt;
                 let v = rel_vel(bodies, ai, bi, ra, rb);
                 let k = row_mass(bodies, ai, bi, ra, rb, n);
-                let lambda = if k > 1e-9 {
-                    -(v.dot(n) + bias) / k
-                } else {
-                    0.0
-                };
+                let lambda = if k > 1e-9 { (bias - v.dot(n)) / k } else { 0.0 };
                 apply_pair(bodies, ai, bi, ra, rb, n * lambda);
                 lambda.abs()
             }
@@ -157,49 +168,6 @@ fn linear_rows(
             }
         }
     }
-}
-
-/// 角行：固定/棱柱锁 3 轴、转动锁垂直于自由轴的 2 轴；返回更新后的最大修正。
-fn angular_rows(
-    j: &Joint,
-    bodies: &mut BodySet,
-    qa: Quat,
-    ai: usize,
-    bi: usize,
-    mut max_dv: f32,
-) -> f32 {
-    let k_ang = ang_k(bodies, ai, bi);
-    match j.kind {
-        JointKind::Fixed | JointKind::Prismatic => {
-            let wrel = bodies.angvel(bi) - bodies.angvel(ai);
-            if let Some(lambda) = solve3(k_ang, -wrel) {
-                apply_ang_pair(bodies, ai, bi, lambda);
-                max_dv = max_dv.max(lambda.length());
-            }
-        }
-        JointKind::Revolute => {
-            let axis_w = Mat3::from_quat(qa).mul_vec3(j.axis_a).normalize();
-            let [t1, t2] = perp_basis(axis_w);
-            let wrel = bodies.angvel(bi) - bodies.angvel(ai);
-            let (k11, k12, k22) = (
-                proj(k_ang, t1, t1),
-                proj(k_ang, t1, t2),
-                proj(k_ang, t2, t2),
-            );
-            let det = k11 * k22 - k12 * k12;
-            if det.abs() >= 1e-12 {
-                let r1 = -wrel.dot(t1);
-                let r2 = -wrel.dot(t2);
-                let l1 = (r1 * k22 - r2 * k12) / det;
-                let l2 = (r2 * k11 - r1 * k12) / det;
-                apply_ang_pair(bodies, ai, bi, t1 * l1 + t2 * l2);
-                max_dv = max_dv.max(l1.abs().max(l2.abs()));
-            }
-        }
-        _ => {}
-    }
-
-    max_dv
 }
 
 /// 马达行（速度级）：把自由轴上的相对速度驱到 `motor_target`，冲量按 `max_force·dt` 上钳。
@@ -365,7 +333,7 @@ pub(crate) fn solve_joint(j: &mut Joint, bodies: &mut BodySet, sp: &JointParams)
     let mut max_dv = linear_rows(j, bodies, ai, bi, qa, ra, rb, err, sp);
 
     // ---- 角行（固定/棱柱锁 3 轴；转动锁垂直于 `axis_a` 的 2 轴）----
-    max_dv = angular_rows(j, bodies, qa, ai, bi, max_dv);
+    max_dv = angular_rows(j, bodies, ai, bi, sp, max_dv);
     // ---- 马达行（转动/棱柱；`motor_max_force <= 0` 直接跳过 ⇒ 无马达时逐位不变）----
     // 速度级马达：把自由轴上的相对速度驱到 `motor_target`，冲量按 `max_force·dt` 上钳。
     // **必须排在限位行之前**：限位是更硬的约束，要最后说话——否则马达会把限位刚

@@ -20,6 +20,9 @@ iy = "iy"
 iz = "iz"
 # 二次惯性矩记号（面积惯性积/转动惯量，工程力学习用）。
 Iy = "Iy"
+# 帧数缩写（感官/震动档）：fpt = frames per tick（`haptic.rs` 的 `frames_per_tick()`，
+# 文档里写 `frame = tick × fpt + k`）。typos 想改成 ftp（文件传输协议）——语义不同。
+fpt = "fpt"
 
 # 词级豁免（注释与文档正文里出现同形词时一并放行）。
 [default.extend-words]
@@ -44,9 +47,14 @@ Shepard = "Shepard"
 # Causin = 姓氏（P. Causin 等 2005，分区流固耦合 added-mass 不稳定性的经典文献；
 # 被 `PLAN-COUPLING.md` §7 引用）。typos 默认想改成 Cousin —— 人名，按术语豁免。
 Causin = "Causin"
+# Musil = 姓氏（G. B. Musil 1970 冰雹增长方程；Dennis & Musil 1973；HAILCAST 谱系的冰雹增长方程
+# 沿用这两篇，见 `docs/SURVEY-WEATHER-EXTREME.md` §4.1）。typos 默认想改成 Muscle/Mussel —— 人名，按术语豁免。
+Musil = "Musil"
 # Fle = NVIDIA FleX 的前缀（统一粒子物理引擎，Macklin 2014）；typos 按键名拆分
 # （`FleX` → `Fle` + `X`）⇒ 豁免键必须写 `Fle`，否则它想把 `Fle` 改成 `File`。
 Fle = "Fle"
 # preCICE = 耦合库名（分区耦合/子迭代的工程参考，PLAN-COUPLING §7 引用其文档）。
 # typos 想改成 precise —— 专有名词，按术语豁免。
 precice = "precice"
+# fpt = frames per tick（同 extend-identifiers）：文档正文里也大量出现，词级也要放行。
+fpt = "fpt"

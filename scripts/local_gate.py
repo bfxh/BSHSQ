@@ -7,10 +7,10 @@ CI 的 ratchet 作业只调本文件；本文件列出全部门禁步骤。改�
 
 硬判（存量须为 0）：dag-gate / rayon-gate / cpp-gate / fastmath-gate / f64-gate /
 asm-gate / staticmut-gate / license-gate / dbg-gate / print-gate / memfind-core-gate /
-engine-dep-gate。
+engine-dep-gate / fidelity-gate。
 棘轮（存量进基线，只准减，新增即红）：unwrap / unsafe / linelen / glob / todo / god /
 cyc / nest / args / clone。
-元门：gate-selftest（门禁自检）/ gate-probe（逐门注入验证是真门）。
+元门：gate-selftest（门禁自检）/ gate-probe（逐门注入验证是真门）/ slice-gate（分片↔原文逐字节）。
 
 注意：子进程一律用 sys.executable，避免「python」不在子进程 PATH 上导致静默失败。
 
@@ -35,7 +35,7 @@ STEPS = [
     ("dag-gate",     ["scripts/dag_gate.py"]),
     ("rayon-gate",   ["scripts/rayon_gate.py"]),
     ("cpp-gate",     ["scripts/cpp_gate.py"]),
-    ("fastmath-gate",["scripts/fastmath_gate.py"]),
+    ("fastmath-gate",["scripts/fastmath_gate.py"]), ("fidelity-gate",["scripts/fidelity_gate.py"]),
     ("f64-gate",     ["scripts/f64_gate.py"]),
     ("asm-gate",     ["scripts/asm_gate.py"]),
     ("staticmut-gate",["scripts/staticmut_gate.py"]),
@@ -48,18 +48,21 @@ STEPS = [
     ("unwrap-gate",  ["scripts/unwrap_gate.py", "--git-tracked"]),
     ("unsafe-gate",  ["scripts/unsafe_gate.py", "--git-tracked"]),
     ("linelen-gate", ["scripts/linelen_gate.py", "--git-tracked"]),
+    # 「先转 usize 再算」的窄类型算术（安全审计 S2 的 lint 侧；零存量硬判，不是棘轮）。
+    ("usize-gate",   ["scripts/usize_gate.py", "--git-tracked"]),
     ("glob-gate",    ["scripts/glob_gate.py", "--git-tracked"]),
     ("todo-gate",    ["scripts/todo_gate.py", "--git-tracked"]),
-    # 本仓 god_gate 是可移植那版（配置驱动 + 棘轮基线 + --selftest 金丝雀），不认
-    # --git-tracked ⇒ 按它自己的口径调 --root，自检金丝雀单列一步。
+    # 本仓 god_gate 是可移植那版（配置驱动 + 棘轮基线 + --selftest 金丝雀），不认 --git-tracked ⇒ 按它自己的口径调 --root，自检金丝雀单列一步。
     ("god-gate",         ["scripts/god_gate.py", "--root", "."]),
     ("god-gate-selftest",["scripts/god_gate.py", "--selftest"]),
-
     ("cyc-gate",     ["scripts/cyc_gate.py", "--git-tracked"]),
     ("nest-gate",    ["scripts/nest_gate.py", "--git-tracked"]),
     ("args-gate",    ["scripts/args_gate.py", "--git-tracked"]),
-    ("gate-selftest",["scripts/gate_selftest.py"]),
-    ("gate-probe",   ["scripts/gate_probe.py"]),
+    # 本地 Python 面：评审 .codex-local-python/ 下的脚本；门自身可用性单列一步（照 god-gate 先例）。
+    ("security-gate",["scripts/security_review.py"]),
+    ("security-gate-selftest",["scripts/security_review.py", "--selftest"]),
+    # 分片 ↔ 原文逐字节一致性（2026-10-21 新增；此前 docs/slices/ 无任何机器校验 ⇒ 改原文忘同步会悄悄漂移）。--check 只校验不写盘，覆盖 5 份大文档。
+    ("slice-gate",   ["scripts/reslice_docs.py","--check"]), ("gate-selftest",["scripts/gate_selftest.py"]), ("gate-probe",   ["scripts/gate_probe.py"]),
 ]
 
 

@@ -4,15 +4,14 @@
 //!
 //! 1. **渲染桥**：`Splat` 直存渲染器要的字段（中心/各向异性尺度/姿态/不透明度/颜色），
 //!    导出经 `export_splats` 一次拷贝（`StateBridge` 的喷溅侧形态）。
-//! 2. **物理代理**：`GaussianSplatField` 实现 `ProviderColliders`——刚体（盒/球/外壳）
+//! 2. **物理代理**：`GaussianSplatField` 实现 `ProviderColliders`（`provider.rs`）——刚体（盒/球/外壳）
 //!    与喷溅体经 `contacts_point`/`contacts_box`/`contacts_sphere` 接触，**不引入新形状**。
 //! 3. **隐式场**：密度 σ(p) = Σ wᵢ·exp(−½·αᵢ(p))（各向异性二次型），等值面 σ = τ；
 //!    距离用一阶隐式近似 `f = (σ − τ)/|∇σ|`（f < 0 = 内部），法线 = −∇σ/|∇σ|。
 //!    —— 与 SPH 核同形（都是各向同性/异性核叠加），故该场可直接复用作介质采样源。
 //!
 //! 确定性：全部遍历按 splat 注册序；无 HashMap/无浮点归约顺序变化。
-//! 性能边界：点查询 O(#splats·cut)（√cut·σ 外截断）；加速结构（均匀网格/BVH）见
-//! CATALOG「待办」——当前档位面向演示与中等规模（≤ 数千颗）。
+//! 性能边界：无网格时点查询 O(#splats)；`rebuild_grid` 后只扫所在格候选——收益取决于**局部性**（判据见 `tests/splat_grid_parity.rs` / KNOWLEDGE §I）。
 //!
 //! ## 截断半径的**余量规则**（2026-09-21，P6 根因修复；`cut` 是基础参数，别单独改它）
 //!
@@ -25,23 +24,22 @@
 //! ⇒ **规则**：`σ·(√cut − 1.31) ≳ 最大查询偏移`（球半径 / 盒半长 + 皮肤带），
 //! 默认据此取 `cut = 16`（4σ ⇒ σ=0.5 时余量 0.69 m）。
 //! **耦合面**（改 `cut` 必须同时改这三处，否则网格会漏核、界盒会截断场）：
-//! ① `density_grad` 的逐核截断；② `rebuild_grid` 的 bin 与逐核登记范围；
-//! ③ `world_bounds` 的外包盒。三者都按 `√cut·σ` 计算。
+//! ① `density_grad` 的逐核截断；② `rebuild_grid` 的 bin 尺度与逐核登记范围（bin = 中位 σ·√cut，
+//! 登记 = 每核自己的 √cut·σ，覆盖前提只靠后者）；③ `world_bounds` 的外包盒。三者都按 `√cut·σ` 计算。
 
 #![forbid(unsafe_code)]
 
-use vxl_phys_core::interop::{InteropContact, ProviderColliders};
 use vxl_phys_core::{Aabb, Mat3, Vec3};
 
 mod flow;
 // **状态桥**（`StateBridge` 实现）单开文件：本文件在 god 门 file_lines 基线上（695 行），
 // 加模块声明这一行的账由 `rebuild_grid` 的循环不变量外提（截断半径 `r` 每核只算一次）换回。
-/// **高斯粒子域的运动步**（②物理代理第一片）：重力积分 + 世界碰撞的非弹性投影。
+// ②物理代理四件（运动步 / 自场压力 / 自场黏性 / 动力学档）：各自的模块头有完整口径。
+pub mod dynamics;
 pub mod particles;
-/// **高斯粒子的自场压力**（②物理代理第二片）：Tait 斥力 + 逐对反对称（动量守恒）。
 pub mod pressure;
+mod provider;
 mod splat_access;
-/// **高斯粒子的自场黏性**（②物理代理第三片）：XSPH 对称平滑（只耗散）。
 pub mod viscosity;
 
 /// `sdf()` 的**近场细化带**（米）：一阶值的绝对值超过它就直接返回一阶值、不做牛顿投影。
@@ -131,7 +129,7 @@ impl Splat {
 struct Grid {
     origin: Vec3,
     inv_bin: f32,
-    dims: (u32, u32, u32),
+    dims: [u32; 3],
     bins: Vec<Vec<u32>>,
 }
 
@@ -139,6 +137,8 @@ struct Grid {
 #[derive(Clone, Debug)]
 pub struct GaussianSplatField {
     splats: Vec<Splat>,
+    #[doc(hidden)]
+    pub dynamics: Option<crate::dynamics::SplatDynamics>, // 见 dynamics.rs：None = 纯提供者（默认）
     /// 等值面阈值：σ > iso ⇒ 内部。
     pub iso: f32,
     /// 截断（α 超过该值不再计入）。**默认 16.0 = 4σ**（`new` 里设；⚠️ 2026-09-27 更正原"9 = 3σ"——P6 已把默认从 3σ 抬到 4σ）。
@@ -186,9 +186,9 @@ impl GaussianSplatField {
     pub fn new(iso: f32) -> Self {
         Self {
             splats: Vec::new(),
+            dynamics: None,
             iso,
-            // 4σ 截断（模块头"余量规则"）：3σ 时等值面上方只剩 0.19·σ 余量，
-            // 撑不住常见体半径 ⇒ 体心落进死区、永不静置（实测见 P6/splat_rest_probe）。
+            // 4σ 截断（模块头"余量规则"）：3σ 时上方余量不足 0.19·σ ⇒ 体心落进死区、永不静置（P6/splat_rest_probe）。
             cut: 16.0,
             grid: None,
             grid_min_splats: 64,
@@ -215,53 +215,53 @@ impl GaussianSplatField {
         self.grid = None; // 脏（下次查询退回全扫；需要时重建）
     }
 
-    /// 建/重建均匀网格（格边长 = 3·max(尺度)；超限或核数不足则建空）。
-    /// 幂等：重复调用结果相同（确定性）。
+    /// 建/重建均匀网格（格边长 = √cut·**中位**核半径；超限或核数不足则建空）。
+    /// **覆盖前提**：核 k 的 AABB = `center ± √cut·σ_k`，登记覆盖到的**所有**格 ⇒ 被 k 覆盖的查询点所在格必已登记 k（与单格查询配对 ⇒ 不丢核、逐位一致）。幂等；bin 只影响表密度。
     pub fn rebuild_grid(&mut self) {
         self.grid = None;
-        let n = self.splats.len();
-        if n < self.grid_min_splats {
+        if self.splats.len() < self.grid_min_splats || self.splats.is_empty() {
             return;
         }
-        let mut max_s = 0.0f32;
-        for s in &self.splats {
-            max_s = max_s.max(s.scale.x).max(s.scale.y).max(s.scale.z);
-        }
-        // bin 与登记半径都跟 `cut` 走（模块头"耦合面"②）：bin = 最大截断半径 ⇒
-        // 单格查询即可覆盖"覆盖查询点"的核；逐核登记 `center ± √cut·σ` 的盒子。
-        let bin = max_s * self.cut.sqrt();
-        if bin <= 1e-6 {
+        let rc = self.cut.sqrt();
+        let mut s: Vec<f32> = self.splats.iter().map(|k| k.max_radius()).collect();
+        s.sort_by(|a, b| a.total_cmp(b));
+        let bin = s[s.len() / 2] * rc;
+        if !bin.is_finite() || bin <= 1e-6 {
             return;
         }
         let b = self.world_bounds();
-        let dims = (
-            ((b.max.x - b.min.x) / bin).ceil() as u32 + 1,
-            ((b.max.y - b.min.y) / bin).ceil() as u32 + 1,
-            ((b.max.z - b.min.z) / bin).ceil() as u32 + 1,
-        );
-        let n_bins = dims.0 as u64 * dims.1 as u64 * dims.2 as u64;
+        // 饱和运算：核飞散时 `world_bounds` 到天文数字 ⇒ `as u32` 饱和上限 ⇒ `+1`/三轴相乘会在 debug 档 panic（release 下 wrap）；溢出给 `u64::MAX` > 上限 ⇒ 退回全扫。
+        let d = |v: f32| ((v / bin).ceil() as u32).saturating_add(1);
+        let dims = [
+            d(b.max.x - b.min.x),
+            d(b.max.y - b.min.y),
+            d(b.max.z - b.min.z),
+        ];
+        let n_bins = dims.iter().fold(1u64, |a, &x| a.saturating_mul(x as u64));
         if n_bins == 0 || n_bins > GRID_MAX_BINS {
             return;
         }
         let mut bins: Vec<Vec<u32>> = vec![Vec::new(); n_bins as usize];
-        let inv_bin = 1.0 / bin;
+        let (inv_bin, d1, d2) = (1.0 / bin, dims[1] as usize, dims[2] as usize);
         for (i, s) in self.splats.iter().enumerate() {
-            let lo = s.center - Vec3::splat(bin);
-            let hi = s.center + Vec3::splat(bin);
+            // 逐核半径（各轴不同）：登记范围必须用**核自己的**半径，否则大核会漏。
+            let r = Vec3::new(s.scale.x, s.scale.y, s.scale.z) * rc;
+            let lo = (s.center - r - b.min) * inv_bin;
+            let hi = (s.center + r - b.min) * inv_bin;
             let c0 = (
-                (((lo.x - b.min.x) * inv_bin).floor().max(0.0)) as u32,
-                (((lo.y - b.min.y) * inv_bin).floor().max(0.0)) as u32,
-                (((lo.z - b.min.z) * inv_bin).floor().max(0.0)) as u32,
+                lo.x.floor().max(0.0) as u32,
+                lo.y.floor().max(0.0) as u32,
+                lo.z.floor().max(0.0) as u32,
             );
             let c1 = (
-                (((hi.x - b.min.x) * inv_bin).ceil() as u32).min(dims.0 - 1),
-                (((hi.y - b.min.y) * inv_bin).ceil() as u32).min(dims.1 - 1),
-                (((hi.z - b.min.z) * inv_bin).ceil() as u32).min(dims.2 - 1),
+                (hi.x.ceil() as u32).min(dims[0] - 1),
+                (hi.y.ceil() as u32).min(dims[1] - 1),
+                (hi.z.ceil() as u32).min(dims[2] - 1),
             );
             for cx in c0.0..=c1.0 {
                 for cy in c0.1..=c1.1 {
                     for cz in c0.2..=c1.2 {
-                        let idx = ((cx * dims.1 + cy) * dims.2 + cz) as usize;
+                        let idx = (cx as usize * d1 + cy as usize) * d2 + cz as usize;
                         bins[idx].push(i as u32);
                     }
                 }
@@ -417,8 +417,7 @@ impl GaussianSplatField {
         (self.iso - s) / gl // 内部 σ > iso ⇒ 负 ✓（外层负号在 caller 展开）
     }
 
-    /// 场外包盒（`√cut·σ + margin`；空场 = 退化盒）。
-    /// 注意与 `ProviderColliders::bounds(id)` 同名不同签名 ⇒ 这里用独立名避免遮蔽。
+    /// 场外包盒（`√cut·σ + margin`；空场 = 退化盒）。注意与 `ProviderColliders::bounds(id)` 同名不同签名 ⇒ 用独立名避免遮蔽。
     pub fn world_bounds(&self) -> Aabb {
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = Vec3::splat(f32::NEG_INFINITY);
@@ -441,149 +440,6 @@ impl GaussianSplatField {
     }
 }
 
-impl ProviderColliders for GaussianSplatField {
-    fn bounds(&self, id: u32) -> Option<Aabb> {
-        let _ = id;
-        Some(self.world_bounds())
-    }
-
-    /// 点查询（探针半径 = skin）：`depth = skin − sdf(p)`；法线 = −∇σ/|∇σ|（外向）。
-    fn contacts_point(&self, id: u32, p: Vec3, skin: f32, out: &mut Vec<InteropContact>) -> bool {
-        let _ = id;
-        let (s, g) = self.density_grad(p);
-        let gl = g.length();
-        let f = if gl > 1e-6 {
-            (self.iso - s) / gl
-        } else if s > self.iso {
-            -(s - self.iso).sqrt().min(1.0)
-        } else {
-            (self.iso - s).sqrt().min(1.0)
-        };
-        // depth = 穿透量（正 = 点已在等值面里侧）；带内判据 `depth > −skin`（等价 `f < skin`）
-        // ⇒ 面外 skin 内仍生成**预期接触**。与体素（`−sdf`）、网格（2026-09-21 起 `−sd`）、
-        // 体素的盒查询（`−d`）**同一口径**。
-        //
-        // **偏置修正**（2026-09-21，P5 ⑳/㉑ 同族）：旧式 `depth = skin − f` 在**外侧**也给正
-        // depth ⇒ 盒（14 点采样走本函数）被顶到 `f ≈ skin` ⇒ 实测在平场上**悬空 ~1 cm**
-        // （`splat_rest_probe`：半高 0.25/0.35 的最小离面间隙 +0.0086/+0.0115）。
-        // 流体不读 `depth`（自算 sdf、按管道半径过滤）⇒ 该修正如体素那次一样无损。
-        let depth = -f;
-        if depth < -skin {
-            return true; // 支持查询；该点不在带内
-        }
-        let gl = g.length();
-        let n = if gl > 1e-6 {
-            (-g) * (1.0 / gl)
-        } else {
-            Vec3::Y
-        };
-        out.push(InteropContact {
-            point: p,
-            normal: n,
-            depth,
-            feature: 0,
-        });
-        true
-    }
-
-    /// 盒查询：盒表面采样（6 面 × 中心 + 4 角，与体素盒路径同构）。
-    fn contacts_box(
-        &self,
-        id: u32,
-        half: Vec3,
-        pos: Vec3,
-        rot: vxl_phys_core::Quat,
-        skin: f32,
-        out: &mut Vec<InteropContact>,
-    ) -> bool {
-        let r = Mat3::from_quat(rot);
-        let axes = [
-            r.mul_vec3(Vec3::X),
-            r.mul_vec3(Vec3::Y),
-            r.mul_vec3(Vec3::Z),
-        ];
-        let hs = [half.x, half.y, half.z];
-        for i in 0..3 {
-            let (u, hu) = (axes[(i + 1) % 3], hs[(i + 1) % 3]);
-            let (v, hv) = (axes[(i + 2) % 3], hs[(i + 2) % 3]);
-            for &side in &[-1.0f32, 1.0] {
-                let face_center = pos + axes[i] * (side * hs[i]);
-                self.contacts_point(id, face_center, skin, out);
-                for &(su, sv) in &[(-1.0f32, -1.0f32), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
-                    let corner = face_center + u * (su * hu) + v * (sv * hv);
-                    self.contacts_point(id, corner, skin, out);
-                }
-            }
-        }
-        true
-    }
-
-    /// 球查询：中心 SDF 解析深度（球面最近点方向 ≈ SDF 梯度）。
-    fn contacts_sphere(
-        &self,
-        id: u32,
-        center: Vec3,
-        radius: f32,
-        skin: f32,
-        out: &mut Vec<InteropContact>,
-    ) -> bool {
-        let _ = id;
-        let f = self.sdf(center);
-        let depth = radius - f;
-        if depth < -skin {
-            return true;
-        }
-        let (_, g) = self.density_grad(center);
-        let gl = g.length();
-        let n = if gl > 1e-6 {
-            (-g) * (1.0 / gl)
-        } else {
-            Vec3::Y
-        };
-        out.push(InteropContact {
-            point: center - n * (radius.min(f.max(0.0))),
-            normal: n,
-            depth,
-            feature: 1,
-        });
-        true
-    }
-}
-
-impl vxl_phys_core::interop::MediumField for GaussianSplatField {
-    /// 采样：密度 ∝ σ(p)（每单位 σ 的 `medium_density`）、速度 = 场流速、
-    /// 占用率 = σ/iso 钳到 0..1（iso 外为自由空间）。
-    /// `medium_density == 0` 时直接返回真空（零成本短路）。
-    fn sample(&self, x: Vec3) -> vxl_phys_core::interop::MediumSample {
-        use vxl_phys_core::interop::MediumSample;
-        if self.medium_density <= 0.0 || self.splats.is_empty() {
-            return MediumSample::VACUUM;
-        }
-        let (sigma, _) = self.density_grad(x);
-        if sigma <= 0.0 {
-            return MediumSample::VACUUM;
-        }
-        MediumSample {
-            density: sigma * self.medium_density,
-            // 速度项：two_way 关 ⇒ 常值；开 ⇒ 核速度的 e 加权插值（flow.rs）。
-            velocity: self.flow_velocity(x),
-            viscosity: sigma * self.medium_viscosity,
-            temperature: 0.0,
-            occupied: if self.iso > 0.0 {
-                (sigma / self.iso).clamp(0.0, 1.0)
-            } else {
-                0.0
-            },
-        }
-    }
-
-    /// 沉积（体→介质反作用）：`two_way` 开 ⇒ 按核权重分摊动量驱动场演化（`flow.rs`）；
-    /// 关 ⇒ 空操作（旧"单向"语义，逐位不变）。
-    fn deposit(&mut self, x: Vec3, momentum: Vec3, mass: f32, pressure_work: f32) {
-        self.deposit_flow(x, momentum, mass, pressure_work);
-    }
-}
-
 /// **渲染桥**：导出喷溅参数（中心/尺度/姿态/透明度/颜色）——不经物理表示往返。
 pub fn export_splats(field: &GaussianSplatField, out: &mut Vec<(Vec3, Vec3, Mat3, f32, [f32; 3])>) {
     out.clear();
@@ -595,6 +451,8 @@ pub fn export_splats(field: &GaussianSplatField, out: &mut Vec<(Vec3, Vec3, Mat3
 #[cfg(test)]
 mod tests {
     use super::*;
+    // `ProviderColliders` 的实现已搬到 `provider.rs` ⇒ trait 不再从 crate 根导入，判据自行引入。
+    use vxl_phys_core::interop::ProviderColliders;
 
     fn one_splat() -> GaussianSplatField {
         let mut f = GaussianSplatField::new(0.5);
@@ -692,6 +550,10 @@ mod tests {
         // 全扫基线（未建网格）
         let brute: Vec<(f32, Vec3)> = pts.iter().map(|&p| f.density_grad(p)).collect();
         f.rebuild_grid();
+        assert!(
+            f.grid.is_some(),
+            "网格必须真建起来（否则逐位一致是平凡成立）"
+        );
         for (i, &p) in pts.iter().enumerate() {
             let g = f.density_grad(p);
             assert_eq!(g.0.to_bits(), brute[i].0.to_bits(), "σ 不一致 @{i}");

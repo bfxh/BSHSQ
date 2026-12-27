@@ -5,6 +5,7 @@
 //! `chain-hinge` / `hanging-tower` 已在 `probes_b`（640 步锚点分离版），不在此重复。
 //! arena 的 `spring` 关节（软距离）在本仓按**刚性距离**落地（与 wasm 桥同口径），
 //! 逐场景在注册表注记里写明。
+use super::*;
 use super::{
     add_ball, add_box_r, add_dyn_shape, add_static_box, ground, ground_mu, mat, rng32, rot_axis,
     s2, Joint, JointKind, PhysConfig, Shape, Vec3, World, ARENA_DEFAULT,

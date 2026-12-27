@@ -1,0 +1,9 @@
+[package]
+name = "vxl-phys-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "vxl_phys 模拟器上层：后端无关的场景、固定步时钟与帧快照"
+
+[dependencies]
+vxl-phys-core = { workspace = true }

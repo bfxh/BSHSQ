@@ -3,6 +3,7 @@
 //!
 //! 拆自 `probes_joint.rs`（2026-10-08：避免单文件超 god 门 800 行）；另一半
 //! （绳桥/布娃娃/曲柄滑块/车轮/弹簧网）在 `probes_joint.rs`。
+use super::*;
 use super::{
     add_ball, add_box_r, add_dyn_shape, add_static_box, ground_mu, rng32, rot_axis, s2, Joint,
     JointKind, PhysConfig, Shape, Vec3, World, ARENA_DEFAULT,

@@ -77,6 +77,13 @@ gh run list --limit 5                       # 分不清"排队"还是"在跑"时
   "自旋不返回"**（实测 14 个测试二进制跑到第 14 个卡死、CPU 100%、零断言失败；`timeout` 掐掉后
   再单跑同一个仍会卡），**CI 侧无适配器本来就跳过** ⇒ 默认跳过（口径与 CI 对齐），要跑就
   `GPU_TESTS=1 bash scripts/gate_all.sh`（带 `timeout 300` + 重试 ≤3）。详见 issue #30。
+- **"静态 (文档/强化 lint)" 偶发红 = bin 与 lib 抢同一份 doc 目录**（2026-10-12 定根）：报错形如
+  `error: ".../target/doc/vxl_phys/struct.X.html": No such file or directory` +
+  `couldn't generate documentation: I/O error`，且它前面**一定有**
+  `warning: output filename collision at .../doc/vxl_phys/index.html`。根因：`vxl-phys-cli` 的
+  **bin** 名 `vxl-phys` 与 `vxl-phys` 的 **lib** 目标落点同名 ⇒ 两个 rustdoc 同时写同一个
+  `target/doc/vxl_phys/`，谁先删谁先写看调度（本机同样的 warning，只是竞争没输）。已用
+  `crates/vxl-phys-cli/Cargo.toml` 的 `[[bin]] doc = false` 根治；再看见这个报错，先查那行还在不在。
 
 ## 规模档门（2026-09-22 新增；**10 万+10 万档的唯一自动门**；2026-10-06 起**在 CI 里**）
 
@@ -109,6 +116,11 @@ bash scripts/gate_gold.sh          # 一条命令；逐项打印退出码，失�
 脚本做的就是下面四步（内部 `CARGO_TARGET_DIR` 默认 `C:/vxl-wl-target-gold`，可用
 `CARGO_TARGET_DIR_GOLD` 覆盖；日志落 `/tmp/g_*.log`，可用 `GOLD_LOG_DIR` 覆盖）：
 
+**CI 侧入口（2026-10-16 起两处，配方单一来源就是本脚本）**：`determinism` 档（三编译器
+跑 m3/m4/m5 等冻结自检）+ **`gold-sample` job**（真化后**直接调 `scripts/gate_gold.sh`**、
+push 与 PR 都跑、去掉 `continue-on-error`、并接进 `gates-summary.needs`）—— 此前的 CI 内联
+配方（`… 0.01 4 …`）已删，不再与本地脚本漂移。
+
 ```bash
 cd "/d/KF/BSHSQ/gold-sample"
 export CARGO_TARGET_DIR=C:/vxl-wl-target-gold
@@ -131,15 +143,24 @@ cargo run --release -q -- tower25 2400 16 0.01 1 3.0 30 16; echo "gold_tower=$?"
 **冻结基线（2026-09-21 复测；全部为确定性读数——塔的 Δpos 已在 600/1200/2400/4800 tick
 四点同值核过）**：
 
-| 场景 | 配方 | 入睡 | 超阈（线/角/双） | Δpos max / mean |
-|---|---|---|---|---|
-| col45 | `600 16 0.01 4 3.0 30 4` | 45/45 | 0 / 0 / 0 | 0.0034 / 0.0016 m |
-| pile5 | `600 16 0.01 4 3.0 30 4` | 2000/2000 | 0 / 0 / 0 | 0.0041 / 0.0020 m |
-| tower25 | `2400 16 0.01 1 3.0 30 16` | 2396/2500 | 0 / 1 / 0 | 0.0950 / 0.0572 m |
+| 场景 | 配方 | 入睡 | 超阈（线/角/双） | 横向 `max|Δxz|` | 末态穿透（深 / 超 slop 点） | 历史 Δpos max / mean |
+|---|---|---|---|---|---|---|
+| col45 | `600 16 0.01 4 3.0 30 4` | 45/45 | 0 / 0 / 0 | 0.0016 m | 0.0000 m / 0 | 0.0034 / 0.0016 m |
+| pile5 | `600 16 0.01 4 3.0 30 4` | 2000/2000 | 0 / 0 / 0 | 0.0032 m | 0.0000 m / 0 | 0.0041 / 0.0020 m |
+| tower25 | `2400 16 0.01 1 3.0 30 16` | 2396/2500 | 0 / 1 / 0 | 0.0422 m | **0.0063 m / 383** ⚠️ | 0.0950 / 0.0572 m |
 
 **换代规则（同 ADR-0004）**：有意改引擎而动了这些数 ⇒ 在 `OPEN-PROBLEMS.md` T5 记录
 旧值/新值/理由，并同步改 `gold-sample/src/main.rs` 的 `frozen_baseline`（一处常量；
 `Δpos` 用 1e-4 容差，入睡与超阈逐计数比对）。
+**判据拆轴（2026-10-16）**：旧口径只有一条 `max|Δpos| ≤ min(0.1, 1%×场景高)`，而它的两项量的不是一件事——
+竖向项量的是「**和参照一样软不软**」（Rapier 自己每层沉 ~7 mm、最深穿透 25 mm），横向项才是真·位置保真。
+故 harness 现在**分三轴报告**：① **横向** `max|Δxz| ≤ tol`（保真，判据同上）；② **竖向** 末态最深穿透 ≤
+`PhysConfig::linear_slop`（5 mm，**引擎自身契约**；穿透 > slop ⇒ 去穿透偏置恒不为 0 ⇒ 体永不入睡 = P20）；
+③ **历史** `max|Δpos|`（只做漂移追踪，不再作判据）。`Frozen` 相应新增 `max_dxz` / `deep` / `n_over` 三个字段。
+⚠️ **tower25 的竖向轴在当前口径下未达契约**（0.0063 m、383 个接触点超 slop）⇒ 判据行照打「⚠️ 超（已知 P20 债务）」、
+**基线如实记录该读数**：本门管的是**漂移**（读数变了就红），不是阈值（P20 未修前不假装达标）。
+⚠️ **2026-10-16 换代（回退）**：选点对称化变体 B/C 试过并**回退**（理由与全矩阵见 `EXPERIMENTS.md`「静置叠体」节末），
+表格读数即回退后的原口径值（与 2026-09-21 那版逐位相同，仅新增拆轴列）；选点口径未变 ⇒ **三哈希不动**。
 ⚠️ 塔的 `Δpos` 口径＝**与 rapier 的位姿分歧**（只覆盖 n=16 参照体），且**与 tick 无关**
 （四点同值）⇒ 是稳定的冻结基线，不是"越大越糟"的信号。
 ⚠️ 跑金样时**别同时跑其它构建**：Windows 会锁 `gold-sample.exe`，`cargo run` 报
@@ -169,8 +190,8 @@ bash scripts/ab_perf.sh HEAD~1 5 'ns/点' \
 
 | 场景 | 命令 | 基线（2026-09-15 立；两条哈希值 2026-10-06 随 **#6** 换代刷新 —— `#107` 的各轴独立 fat 盒是**逐位中性**，只动了 `gate_scale` 的峰值候选，见下方换代链） |
 |---|---|---|
-| 门槛 + 压力 | `cargo run --release -p vxl-phys --example m0_gates` | 门槛 `0x6536fa7211a315187180182438237dda`、末态活跃 **5**、PASS；压力 `0xc23b81902a74b977c8e74e114cf9737a`（report-only） |
-| 确定性 | `cargo run --release -p vxl-phys --example determinism` | `FINAL_HASH=0x655cdbf40ed7e800b5f46785f94fec1e`（10 轮逐位一致） |
+| 门槛 + 压力 | `cargo run --release -p vxl-phys --example m0_gates` | 门槛（只判 PASS + 双跑一致，**哈希未进门链**）现值 `0x05f06bcbd50dcf74873c136f76b6b177`、末态活跃 12；压力 `0xbc8a7d25bbedbcee4abf8ec398ae930c`（report-only，`gate_all.sh` grep 的就是它） |
+| 确定性 | `cargo run --release -p vxl-phys --example determinism` | `FINAL_HASH=0x8c5c8fc941281fd6563ad7fdc7cf8b6c`（10 轮逐位一致；**2026-10-14 换代**：陀螺项，旧值 `0x655cdbf4…`，见换代链） |
 | T4 碎片雨 | `cargo run --release -p vxl-phys --example m1_islands` | 解算扩展 ≥3×（实测 4.39×）+ 串行/并行末态哈希逐位一致。**别加 `--` 参数**：会被当成第一个位置参数（clusters），4000 会跑到 ticks 上 |
 | **默认档长跑稳定性**（新增 2026-09-20） | `cargo test --release -p vxl-phys --test default_tier_stability` | 两个测试：① 冻结读数 `top_y 2.7285 / Σv² 1.8124 / awake 216 / manifolds 919`（6×6×6、3000 步、默认档，两次连跑逐位一致；**2026-09-21 换代**，旧世代 `2.7223 / 2.1488 / 216 / 835`）；② **金丝雀**——降到 4 扫掠必须明显不同（实测流形 919→455、Σv²→2.2089、清醒→188、top_y→2.7347），否则场景不灵敏、门无效。**为什么要它**：金样配方自带 `16` 迭代 ⇒ 默认档（6 扫掠）的改动**金样门看不见**（`EXPERIMENTS` 记过的覆盖缺口）。改动默认档时更新那四个冻结值并按 ADR 0004 记换代理由；`--nocapture` 可读实际读数 |
 
@@ -197,10 +218,25 @@ cargo test -p vxl-phys-fluid --test wind_surface    # 单粒解析对拍 + 内�
 cargo test -p vxl-phys        --test wind_liquid    # 门面 A/B：顺风档 vs 零风档 + 表面领先内部
 cargo test -p vxl-phys-splat --test splat_mass      # 核质量 = 场的积分质量（144³ 中点法对拍）
 cargo test -p vxl-phys-splat --test splat_particles # 粒子域运动步：自由落体闭式 + 贴面静置 + 穿地金丝雀
-cargo test -p vxl-phys-splat --test splat_pressure  # 自场压力：互斥 + 动量守恒（不等质量也成立）+ 关档空操作
+cargo test -p vxl-phys-splat --test splat_pressure  # 自场压力：互斥/动量守恒/关档 + 扫距 + **内聚**（平衡点对拍）
 cargo test -p vxl-phys-splat --test splat_viscosity # 自场黏性：等速度逐位不动 + 只耗散 + 动量守恒
-cargo test -p vxl-phys-splat --test splat_grid_parity # 候选网格 vs 全扫逐位一致（+ 拐点扫描，只报数）
+cargo test -p vxl-phys-splat --test splat_grid_parity # 候选网格 vs 全扫逐位一致（含混合尺度对抗 + 动力学档；稠密/局部两场景扫描只报数）
+cargo test -p vxl-phys --lib splat_dynamics          # 门面接线：真体素地板静置 + 关档逐位不动 + 确定性
+cargo test -p vxl-phys-terrain --test voronoi_parity # 快速销毁：归属图 vs 朴素逐位一致 + 成本扫描（只报数）
+cargo test -p vxl-phys --test determinism_flag_inert # §4.14 契约：strict_determinism=false 不改变行为
 ```
+
+**真实性基准（R1–R7，2026-10-09 落地；机器无关 ⇒ 进 CI 判据）**：
+
+```bash
+bash scripts/gate_bench.sh .            # 15 项不变量判据（CI 同款；首次编译后每次约 2 s）
+bash scripts/gate_bench.sh . --strict   # 与 bench/baselines/realism.jsonl 逐字对拍（跨机复现验证）
+python3 bench/sweep_scale.py target/release/examples/m1_scale 1 600 16 20 \
+        10 50 100 500 1000 2500 5000    # 体数扫描 10→5000（E-REF 报告项，不判红）
+```
+
+⚠️ 基线换代必须成对改 `bench/baselines/realism.jsonl`，并在 PR 里写清"旧值 → 新值 + 原因"
+（这七个量是**真实性回归门**，基线静默漂移等于门失效）。
 
 ⚠️ 阈值口径（`SurfaceDrag::surface_ratio = 0.9`）是**实测标定**的：内部残差亏 ≤1e-4·ρ0、
 表面亏 ≥0.4·ρ0；严格 `ρ < ρ0` 会把整块当表面（实测退化成整体拖拽 0.108 m/60 tick）。
@@ -280,6 +316,45 @@ provider 通道"这条形状已被 `#105` 否证 —— `World::terrain` 是**�
 三哈希**一字未动**、金样三场景数值逐项相同；只改了 `gate_scale.sh` 的确定性冻结值 ——
 **峰值候选 `1040623` → `401415`（−61.4%）**。记账口径：哈希不变也要记录，但必须写清"**这是
 中性改动**"，别混进哈希换代链（本仓 2026-09-15 关节族落地同款先例）。
+
+**2026-10-13 换代：CCD 旋转扫掠（检出 + 采样 + 姿态钳位；转动响应有意留白）**：
+`determinism` `0x655cdbf4…` **未变** · 压力 `0xc23b8190…` → **`0x8e53107f…`**（健康读数一字未动）
+· 门槛档 `0xe5e3bcbe…` → **`0x7f97f4af…`**（末态活跃 13 → 19、深穿透 tick 80 → 97、最大深穿透
+0.659 → **0.409**；⚠️ 门槛档哈希**从来不在门链 grep 里**，所以它此前的文档值 `0x6536fa72…`
+（2026-09-21，「末态活跃 = 5」）**早已过期**，本次按实测刷新）· 5 个 vxl 金样 + 3 个 Rapier
+金样（col45/pile5/tower25）**读数相同** · `bench/realism-probe` 只动 R6 `sep_max`
+`0.01368 → 0.01222`（`sep_p99`/`>5cm` 未变）。动因与实测全文见 `OPEN-PROBLEMS.md` P18；
+`scripts/gate_all.sh` 两处 grep 已重钉。
+
+**2026-10-13 换代（同日第二笔）：CCD 薄壳 TOI（扫掠 AABB 覆盖体体积 + 命中后二分细化**贴合时刻**）**：
+`determinism` `0x655cdbf4…` **未变** · 压力 `0x8e53107f…` → **`0xbc8a7d25…`**（健康读数一字未动）
+· 门槛档 `0x7f97f4af…` → **`0x05f06bcb…`**（与更早基线比：末态活跃 19 → **12**、深穿透 tick
+97 → 85、最大深穿透 0.409 → 0.501、**唤醒翻转 9 → 7**）· 5 个 vxl 金样 + 3 个 Rapier 金样
+（col45/pile5/tower25）**读数相同** · `bench/realism-probe` **两处**：R6（`sep_p50`
+0.00331→0.00334、`sep_p99` 0.00984→**0.01057**（门 ≤0.012 仍过）、`sep_max` 0.01368→**0.01307**、
+`>1cm` 0.750→1.900%、**`>5cm` 仍 0**）与 R9（触发 tick 5→**4**，仍在探针 ±1 容差内；碎块
+108→**100**，且 **1 子步与 2 子步逐字相同**）。动因见 `OPEN-PROBLEMS.md` P18/P19；
+`scripts/gate_all.sh` 的 grep 已重钉。
+⚠️ **同日中间版的教训留档**：把停位收在**皮肤带边缘**（而不是贴合面）会让体骑在"窄相生成接触"
+的阈值上 ⇒ 睡-醒抖动 `max_wake_flips` 9 → **13**（速率 0.9 → 1.3 **越线**，CI 三档确定性 + ASan 判红）
+⇒ 改成二分到"表面真的贴上"（`depth ≥ 0`）后回到 **7**。**别再把 CCD 的停位放在接触带的边界上。**
+
+**2026-10-14 换代：自由旋转的陀螺项 `ω × (Iω)`**（`crates/vxl-phys-integrate/src/gyro.rs`：
+陀螺项 + **隐式中点** + 三条早退 —— 各向同性惯量 / 退化惯量 / **自由进动率快过 `dt` 能分辨的尺度**）：
+`determinism` `0x655cdbf4…` → **`0x8c5c8fc9…`** · 门槛档 `0x05f06bcb…`、压力 `0xbc8a7d25…`、
+`m3_collapse` `0x22ca32fb…` **三档一字未动**，门槛/压力**健康读数也一字未动**（末态活跃 12、
+唤醒翻转 7、最大深穿透 0.50137）；门槛档 p50 0.548 ms、压力报告档 95.3 ms（都在前值噪声内）。
+⚠️ **换代面为什么这么小**：早退①"**各向同性惯量**（球/立方体）⇒ `ω × (Iω) ≡ 0` ⇒ 与旧式逐位相同"
+正好覆盖那几档场景里的体（都是立方体）⇒ 它们一字未动。
+**读数**（`examples/free_rotation_probe.rs` + `tests/free_rotation.rs`，1200 步自由旋转）：
+不对称盒 `max|ΔL|/|L|` **0.622 → 0.0232**（KE 漂 5e-6）、对称陀螺进动率 **0.000 → 3.600 rad/s**
+（解析 `ω₃(I₃−I₁)/I₁` = 3.6 ✓）。
+⚠️ **两条实测教训**：① **动能读数抓不到这个缺口**（`ω` 恒定 ⇒ KE 恒定）⇒ 判据必须看 **L 矢量**
+（首版探针只量 `|L|` 模长，读数全 0）；② **显式格式被否证**（不对称盒动能 +323% 发散）⇒ 必须隐式中点；
+③ **已知缺口**：极各向异性（细杆/薄板）+ 自旋偏离主轴时进动率 ≫ `1/dt`，两种格式都解不动 ⇒
+按可分辨性**退回旧式**（`tests/ccd_energy.rs` ③ 的自旋细杆顶墙读数因此**保持 ×1.092 不变**，
+不引入回归；`tests/free_rotation.rs` ④ 把它钉成缺口金丝雀）。全文见
+`SURVEY-RIGID-HARD-CASES §1.2/§1.5`；`scripts/gate_all.sh` 的 determinism grep 已重钉。
 
 **2026-10-07 补标准出口（非换代；不动任何哈希）**：`scripts/gate_scale.sh` 的分相位块加
 **稳态尾窗**读数（口径 #1 说的"性能门窗口"此前没有出口）；新增 `scripts/gate_sparse.sh` =
@@ -392,7 +467,7 @@ cargo run --release -q -p vxl-phys --example arena_bench pyramid
 ```bash
 cd /d/KF/physarena
 npm run build:vxl && cp public/vendor/vxl/vxl_phys_wasm.wasm out/new.wasm   # 新构建
-cd "/d/KF/BSHSQ" && git stash push -- crates/vxl-phys-solver/src/lib.rs crates/vxl-phys/examples/arena_bench.rs
+cd "/d/KF/BSHSQ" && git stash push -- crates/vxl-phys-solver/src/lib.rs crates/vxl-phys/examples/arena_bench/main.rs
 cd /d/KF/physarena && npm run build:vxl && cp public/vendor/vxl/vxl_phys_wasm.wasm out/old.wasm  # 旧构建
 cd "/d/KF/BSHSQ" && git stash pop
 cd /d/KF/physarena && node scripts/vxl-simd-ab.mjs out/old.wasm out/new.wasm   # 3 轮交替 + 位指纹
@@ -798,3 +873,124 @@ cargo test --release -p vxl-phys-narrow
 # simd_matches_scalar_bitwise：4000 组正交基盒对，SIMD 与标量孪生逐位一致
 # simd_tail_lanes_are_ignored：尾 lane 无效值不泄漏
 ```
+
+
+## 听一间屋子（A6 离线音频渲染，2026-10-12 加）
+
+`vxl-phys audio <voxel> [ticks] <出.wav> [干信号.wav]` —— 把声学 cue 流渲成**能听的 WAV**
+（16 bit PCM 单声道 48 kHz）。干信号不给 = 确定性的**一记闷响**（低通激励；2026-10-12 起，之前的宽带"拍手"叠上尾巴像电锯）；给了就用它（**只认 WAV**）。
+
+```bash
+# 默认：6 s 里 214 声撞击（盒子落地）在一间带门洞的屋子里
+cargo run --release -q -p vxl-phys-cli -- audio voxel 240 room.wav
+# 单声撞击 = 房间的冲激响应（能听出 5 条腿：透射 / 门洞 / 绕射 / 反射 / 漫反射）
+cargo run --release -q -p vxl-phys-cli -- audio voxel 27 ir.wav
+# 用自己的素材（单声道；多声道会降混）
+cargo run --release -q -p vxl-phys-cli -- audio voxel 27 out.wav my_material.wav
+# 叠上 A7 的统计混响尾巴（Sabine 逐带 RT60；开场景按声明的包络算）
+cargo run --release -q -p vxl-phys-cli -- audio voxel 27 out.wav my_material.wav --reverb
+# 开 A8 的二阶镜像展开（多一次弹跳 ⇒ 多几条更晚更弱的早反射；候选 ≈ 面数²，慢）
+cargo run --release -q -p vxl-phys-cli -- audio voxel 27 out.wav my_material.wav --order2
+# 听者挪进屋里（默认在墙外，只能听到门洞/绕射/透射）——"屋里"那版才像房间
+cargo run --release -q -p vxl-phys-cli -- audio voxel 27 out.wav my_material.wav --reverb --order2 --inside
+```
+
+- **压缩素材先转 WAV**（本仓**不解码** mp4/m4a/mp3：引解码器要背编解码器与许可）：
+  `ffmpeg -i in.mp4 -vn -ac 1 -ar 48000 -c:a pcm_s16le dry.wav` —— CLI 见到这些扩展名会直接把
+  这条命令打出来（别猜"为什么读不了"）。
+- 本机工具：`C:\vxl-wl-tools\ffmpeg.exe`（7.1 essentials build，含 AAC/HE-AAC；**CI 不需要它**，
+  只在本地转素材用）⇒ Git Bash 里是 `/c/vxl-wl-tools/ffmpeg.exe`。
+- **IR 是给宿主的**：`audio voxel 27 ir.wav` 出的就是冲激响应（尖峰位置 = 时延、尖峰高 =
+  `sqrt(能量)`），拿它做卷积就是宿主侧的用法，例如
+  `ffmpeg -i dry.wav -i ir.wav -filter_complex "[0:a][1:a]afir=gtype=none" out.wav`。
+- 边界：**单声道**、不做 HRTF/多普勒、**没有混响尾巴**（只渲显式路径）；时延量化到整数采样；
+  输出窗长按**干信号自己的长度**留（至少 2 s）—— 长素材不会被截尾。
+- 确定性：同输入两跑逐位一致（含 WAV 字节），渲染不碰 `state_hash`。
+
+## 批量改文档的脚本必须自己校验输出形状（2026-10-18）
+
+改多个 markdown 里的同一类表述时，**不要**写成"找到就替换、找不到就算了"。
+`str.replace` 找不到锚点会**静默返回原文**——脚本退出码 0、你看到"改完了"，文件其实没动。
+
+**最小可靠形态**（本仓一直在用，这次写下来）：
+
+```python
+for old, new in edits:
+    n = t.count(old)
+    assert n == 1, f"anchor count={n}: {old[:48]}"   # 0 = 没找到；>1 = 会连坐改错地方
+    t = t.replace(old, new, 1)
+p.write_text(t, encoding="utf-8", newline="\n")
+```
+
+两条断言各查一类事故：
+
+- `n == 0` ⇒ 锚点写错了（缩进、全角标点、被换行拆开）。本仓踩过：锚点写成 4 空格缩进，
+  实际文件是别的缩进 ⇒ 静默零改动。
+- `n > 1` ⇒ 锚点太短，会**连坐**改到别处。改成 `n == 1` 就要求锚点唯一。
+
+**改完要回头看**：再跑一次 `grep` 确认新串在、旧串计数为 0。本仓踩过：替换成功，
+但新串里的中文句号写成半角，`grep` 旧串确实为 0，可读起来是断的。
+
+**为什么不用 `sed -i` / PowerShell `-replace`**：两者都是"尽力而为"语义，没有"必须命中一次"
+的表达能力；而这个仓里文档表述高度相似（同一个词出现在十几处），少了锚点唯一性检查，
+一次批量改就能把不该动的地方一起改掉。
+
+⚠️ 与本节配套的另一条：**基线数值变化必须带理由注释**（见 `docs/EXPERIMENTS.md`
+与 `docs/PLAN-gpu.md` 的既有约定）。批量改成数字时，脚本里也要同时插理由注释，
+不能只改数字。
+
+## 文档说的判据 ≠ 代码做的判据（2026-10-18；四例实测）
+
+写金样/契约/门禁文档时最容易犯的错**不是写错物理**，而是**描述了一个代码并不做的判定**。
+这类错误纯文本审不出来——推理链条往往自洽，读起来毫无破绽，只有拿文档的说法去 grep 代码才露馅。
+
+**扫法**（每次改文档或审金样时跑）：
+
+```powershell
+# 对**单个**文件用，不要对 crates/**/examples/*.rs 批量扫
+Select-String -Path crates/vxl-phys/examples/m4_rope.rs -Pattern "^//! .*判据"
+Select-String -Path crates/vxl-phys/examples/m4_rope.rs -Pattern "let ok|assert!|frozen\(|\.to_bits\(\)"
+```
+
+差异就是嫌疑。
+
+### ⚠️ 这个扫法有适用边界（2026-10-18 实测，别当通用工具）
+
+**只对「模块头用 `「1」「2」「3」` 编号列出判据」的金样有效。**
+
+试过全仓批量扫 56 个 example，**误报一片**：`判据` 这个词在注释里太常见，正则无法区分
+
+- 「**本档的**判据是 X」（该查代码），与
+- 「**判据在** `tests/deep_penetration.rs`」（本来就指向别处，查代码当然对不上）
+
+扫出来的 10 多个"嫌疑"逐个看下来全是后者。**批量扫的结果不可信，只能定向查。**
+
+真正能批量做的是另一件事：**数一数模块头声称了几条判据、代码里有几个判定结构**，两者
+差得离谱（比如声称 4 条、代码里一个 `let ok` 都没有）才值得人眼去看。数量对不上是信号，
+数量对上不代表对。2026-10-18 一轮扫出四例：
+
+| 文档原文 | 实际 |
+|---|---|
+| `m4_rope`「球速必须 `< 1e-3`」 | 代码里**没有**这条判据；注释还明写"不要断言球速 ≈ 0" |
+| `m4_cantilever`「重力下垂到**稳态**」 | 垂度 600→3000 tick 从 `0.3129` 涨到 `0.4001`，一路在涨 |
+| `PHYSICS-INVARIANTS` §2.4「收敛型：浮体、布、绳索」 | 绳 1200 tick 球速 `6.6e-2`（600 tick 是 `6.2e-2`，**变大**） |
+| `m6_float_mooring`「`rest` 形同虚设，已登记」 | `922e685` 早修了，缺陷不存在 |
+
+**四例的共性：代码全对，全是文档在描述代码不做的事。**
+
+### 第三类最危险：归因错了，不是描述不准
+
+`m6_float_mooring` 那个做法（浮体从绳长处起步）在修复前是**绕开 bug**，修复后是
+**选了更稳的判据**。文档如果只改"修没修"而不改归因，下一个人会以为缺陷还在，
+甚至"顺手"把更稳的写法改回原来那个更脆的。
+
+**判据：凡文档里出现"已登记 / 未修 / 已知缺陷"，先 grep 回归测试确认它现在是否还成立。**
+
+### 另一条：软体「收敛」这个词要慎用
+
+"收敛到平衡"和"末态逐位可复现"是两件事。实测浮体（`m5_float_box` 的 `v_y` 恰为
+`0.000000000`）会收敛；绳索、布料、悬臂带**都不会**——重力在供能，阻尼只把速度限在
+一个量级上。它们照样能做位模式基线，因为**扰动被耗散**，不是因为**系统停下来**。
+
+配方取哪个 tick 数的理由永远是"**那一点可复现**"，与"是否收敛"无关。
+

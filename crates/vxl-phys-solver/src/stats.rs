@@ -112,6 +112,52 @@ pub(crate) static DA_PTS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 pub(crate) static DA_SEP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub(crate) static DA_SPEC: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub(crate) static DA_BIAS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static MS_DEPTH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static MS_DIST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static MS_JUMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 一组解算的本地统计累加器：热路径只写栈上计数，每组结束一次性并入全局。
+/// 覆盖解算记账（4 项）与 warm 匹配/回退/未匹配归因（12 项），避免每点原子竞争。
+#[derive(Default)]
+pub(crate) struct SolveAcc {
+    pub da: [u64; 4],
+    pub warm_exact: u64,
+    pub warm_fallback: u64,
+    pub warm_miss: u64,
+    pub wn_flip: u64,
+    pub wn_same: u64,
+    pub wb_side: u64,
+    pub wb_clip: u64,
+    pub wb_hash: u64,
+    pub wb_same: u64,
+    pub ms_depth: u64,
+    pub ms_dist: u64,
+    pub ms_jump: u64,
+}
+
+impl SolveAcc {
+    /// 把本组累加器并入全局（每组一次；16 次 relaxed 原子加）。
+    pub(crate) fn flush(self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let a = self;
+        DA_PTS.fetch_add(a.da[0], Relaxed);
+        DA_SEP.fetch_add(a.da[1], Relaxed);
+        DA_SPEC.fetch_add(a.da[2], Relaxed);
+        DA_BIAS.fetch_add(a.da[3], Relaxed);
+        WARM_EXACT.fetch_add(a.warm_exact, Relaxed);
+        WARM_FALLBACK.fetch_add(a.warm_fallback, Relaxed);
+        WARM_MISS.fetch_add(a.warm_miss, Relaxed);
+        WN_FLIP.fetch_add(a.wn_flip, Relaxed);
+        WN_SAME.fetch_add(a.wn_same, Relaxed);
+        WB_SIDE.fetch_add(a.wb_side, Relaxed);
+        WB_CLIP.fetch_add(a.wb_clip, Relaxed);
+        WB_HASH.fetch_add(a.wb_hash, Relaxed);
+        WB_SAME.fetch_add(a.wb_same, Relaxed);
+        MS_DEPTH.fetch_add(a.ms_depth, Relaxed);
+        MS_DIST.fetch_add(a.ms_dist, Relaxed);
+        MS_JUMP.fetch_add(a.ms_jump, Relaxed);
+    }
+}
 
 /// 读取并清零解算记账：`(点总数, 分离点数, spec 和 ×1000, bias 和 ×1000)`。
 pub fn solve_accounting_take() -> (u64, u64, u64, u64) {
@@ -129,3 +175,70 @@ pub fn solve_accounting_take() -> (u64, u64, u64, u64) {
 /// 触发画像 = 留缝角点间歇接触，见 OPEN-PROBLEMS P1）；而塔的承重腿是持续
 /// 正深度接触、不受影响。**非距离判别式**（距离类门已实测分不开有害/必需匹配）。
 pub(crate) const FB_DEPTH_MIN: f32 = 0.0;
+
+// ---------------------------------------------------------------------------
+// **CCD 扫掠的亚步内记账**（2026-10-13，`OPEN-PROBLEMS.md` P20）：
+// 动-动一类的差异**从外部看不见**——tick 末端的埋深正好被皮肤带（离散接触允许的重叠）吃满。
+// 这组计数由 `vxl-phys` 的 `world_ccd/sweep.rs` 在扫掠里写、**只计数不参与决策 ⇒ 逐位中性**。
+// 放在本文件（本仓统计出口的家）⇒ `crates/vxl-phys/src/lib.rs` 不必新增一行 re-export。
+//
+// ⚠️ **必须是线程局部**（`thread_local!`，不是全局原子）：测试二进制里各用例**并行**跑（CI 的
+// debug 档就是这么跑的），全局计数会被邻居污染 —— 实测过：关档用例读到别的用例留下的
+// `(采样 316, 命中 7, 二分 56)`，两个用例一起红。扫掠本身在**调用 `step` 的那条线程**上跑
+// （CCD 不开岛级并行）⇒ 线程局部既隔离又完整。
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    // 收口：`clippy::missing_const_for_thread_local` 对本行**误报**（已经写成显式 `const { … }`
+    // 仍报"can be made const"；rust-1.99）。计数是测试器械、不进 sim 决策路径 ⇒ 直接放行。
+    #[allow(clippy::missing_const_for_thread_local)]
+    static CCD_SWEEP: std::cell::Cell<(u64, u64, u64, u32, u64)> = const {
+        std::cell::Cell::new((0, 0, 0, 0, 0))
+    };
+}
+
+/// 读取并清零扫掠记账：`(采样数, 命中数, 二分迭代数, 命中样本最深穿透 m, 命中段号之和)`。
+pub fn ccd_sweep_stats_take() -> (u64, u64, u64, f32, u64) {
+    CCD_SWEEP.with(|c| {
+        let (s, h, r, d, st) = c.replace((0, 0, 0, 0, 0));
+        (s, h, r, f32::from_bits(d), st)
+    })
+}
+
+/// 记一次采样（扫掠热路径：只累加，不参与任何决策）。
+#[inline]
+pub fn ccd_note_sample() {
+    CCD_SWEEP.with(|c| {
+        c.set({
+            let mut v = c.get();
+            v.0 += 1;
+            v
+        })
+    });
+}
+
+/// 记一次命中（段号 + 命中样本的最深穿透）。
+#[inline]
+pub fn ccd_note_hit(step: u32, depth: f32) {
+    CCD_SWEEP.with(|c| {
+        let mut v = c.get();
+        v.1 += 1;
+        v.4 += step as u64;
+        if depth >= 0.0 && depth.to_bits() > v.3 {
+            v.3 = depth.to_bits();
+        }
+        c.set(v);
+    });
+}
+
+/// 记一次二分迭代。
+#[inline]
+pub fn ccd_note_refine() {
+    CCD_SWEEP.with(|c| {
+        c.set({
+            let mut v = c.get();
+            v.2 += 1;
+            v
+        })
+    });
+}

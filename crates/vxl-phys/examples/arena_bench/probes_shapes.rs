@@ -1,6 +1,7 @@
 //! probes_shapes：PhysArena「碰撞形状」（`shapes.ts`）复刻批。
 //!
 //! `trimesh-terrain` 已在 `probes_b`（`scene_trimesh_terrain`），不在此重复。
+use super::*;
 use super::{
     add_ball, add_box_r, add_dyn_shape, ground_mu, heightfield_mesh, icosa_points, mat, rng32,
     rock_points, s2, spawn_compound, spawn_hull, CompoundChild, PhysConfig, Shape, Vec3, World,

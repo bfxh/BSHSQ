@@ -1,12 +1,12 @@
-//! **求解器/CCD/确定性与杂项判据** —— `tests` 的子模块。
-//!
-//! 2026-10-05 从 967 行的 `tests.rs` 按域拆出（纯搬移，只补显式 `use`）。
+//! **求解器/CCD/确定性与杂项判据** —— `tests` 的子模块。 2026-10-05 从 967 行的 `tests.rs` 按域拆出（纯搬移，只补显式 `use`）。
 
 use super::ground_world;
-use crate::{FrictionModel, HeightField, Material, PhysConfig, Quat, Shape, Vec3, World};
+use crate::{
+    BodyBuildExt, DiagExt, FrictionModel, HeightField, Material, PhysConfig, Quat, Shape, Vec3,
+    World,
+};
 
-/// **CCD 回归**（本轮修复）：开启 CCD 后，**贴地滑行**的体不得被锁死。
-/// 修前：每个扫描采样都有地面接触 ⇒ 判「命中」⇒ 钳回起点、原地停住。
+/// **CCD 回归**（本轮修复）：开启 CCD 后，**贴地滑行**的体不得被锁死。 修前：每个扫描采样都有地面接触 ⇒ 判「命中」⇒ 钳回起点、原地停住。
 /// 修后：只有「沿法向接近」的采样才算命中 ⇒ 切向滑行不受影响。
 #[test]
 fn ccd_does_not_lock_sliding_body() {
@@ -257,8 +257,9 @@ fn ccd_stops_fast_sphere_at_thin_wall() {
 }
 
 #[test]
-fn ccd_disabled_by_default_keeps_slow_scene_unchanged() {
-    // 默认阈值 INFINITY：确定性场景与 M0 行为一致（回归守门）。
+fn ccd_selective_default_keeps_slow_scene_unchanged() {
+    // 默认档 = 选择性（10 m/s）：本场景所有体都远低于阈值（2 m 高落体 ⇒ ~6 m/s）
+    // ⇒ 扫掠不跑、与 M0 行为逐位一致（回归守门）。
     let run = || {
         let mut w = ground_world();
         for k in 0..6 {

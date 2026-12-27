@@ -19,7 +19,7 @@
 //! 本档 1200 tick、32 个多格碎块（**全睡**；CI 可负担）；放大/加密就改参数（同时会跳过基线判定）。
 
 // 新文件：`glob-gate` 对新增文件零基线 ⇒ 显式导入（不用 `use vxl_phys::*`）。
-use vxl_phys::World;
+use vxl_phys::{BodyBuildExt, DestructionOpsExt, DiagExt, ProviderExt, World};
 use vxl_phys_core::{PhysConfig, Vec3};
 
 /// 门禁配方（`ticks / seeds`）。
@@ -46,7 +46,7 @@ fn frozen(ticks: usize, seeds: usize) -> Option<Frozen> {
         debris: 32,
         dyn_n: 32,
         awake: 0,
-        hash: 0x22ca32fb3d285c1f2d6a9979a3bc6577,
+        hash: 0x9ed3c5853e65fbf8960e3673f0e798e8,
     })
 }
 

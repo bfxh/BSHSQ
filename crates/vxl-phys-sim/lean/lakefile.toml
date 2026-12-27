@@ -1,0 +1,6 @@
+name = "vxl_phys_sim_lean"
+version = "0.1.0"
+defaultTargets = ["VxlPhysSim"]
+
+[[lean_lib]]
+name = "VxlPhysSim"

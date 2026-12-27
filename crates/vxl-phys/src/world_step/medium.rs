@@ -12,8 +12,7 @@
 //! "收集→提交"同型。**关档不收集/不提交 ⇒ 与旧单向逐位一致**。
 //! （显式导入，不用 `use super::*`——glob-gate：新文件零通配。）
 use crate::props::cross_section_area;
-use crate::world_step::coupling;
-use crate::{Aabb, ProviderEntry, Providers, Vec3, World};
+use crate::{world_step::coupling, Aabb, ProviderEntry, Providers, Vec3, World};
 
 /// 段①阻力系数（与 `medium_pass` 段②同值；分开声明以免跨函数依赖）。
 const DRAG_CD: f32 = 1.0;
@@ -147,6 +146,14 @@ impl Providers {
         }
     }
 
+    /// **是否存在需要逐 tick 推进的介质场**（喷溅）。它们不在 `BodySet` 里，
+    /// 所以 `World::step` 的全睡早退必须单独排除 —— 否则介质会跟着世界一起冻结。
+    pub fn has_medium(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|e| matches!(e, ProviderEntry::Splat(_)))
+    }
+
     /// **介质域推进**（每 tick 一次，域轮次的一格；D3 切片 1）：逐喷溅场 `advance`。
     /// `two_way` 关的场在 `advance` 首行布尔短路 ⇒ 未开启时零额外成本。
     pub fn advance_medium(&mut self, dt: f32) {
@@ -161,6 +168,7 @@ impl Providers {
 #[cfg(test)]
 mod tests {
     use super::{cross_section_area, splat_body_drag, Vec3, World, DRAG_CD};
+    use crate::BodyBuildExt;
     use vxl_phys_core::{PhysConfig, Quat, Shape};
 
     /// 单核场（原点、σ=0.5）+ 一枚动态盒（`(0, 0.2, 0)`）：`p` 处 ∇σ 精确 ∥ −y（轴上）。

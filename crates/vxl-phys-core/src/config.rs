@@ -25,8 +25,19 @@ pub enum FrictionModel {
     Coulomb { mu: f32 },
     /// 静+动（μs, μk）+ 临界速度 v_crit（Stribeck 线化）。
     StaticKinetic { mu_s: f32, mu_k: f32, v_crit: f32 },
-    /// 各向异性：两主轴 μ1/μ2 + 方向角（弧度，体局部 XZ 面；传送带/履带用）。
-    Anisotropic { mu1: f32, mu2: f32, angle: f32 },
+    /// 各向异性：两主轴 μ1/μ2 + 方向角（弧度，体局部 XZ 面；传送带/履带用）
+    /// + **传送带切向速度 `belt`**（m/s，沿 μ1 轴；0 = 关）。
+    ///
+    /// 方向应用（K5，2026-10-12 落地）：接触面内把 μ1 轴**投影**成切向基 `t1`，
+    /// 两轴在**对齐基**里独立上钳（沿 t1 的 μ1、沿 t2 的 μ2，取同一条 √(μ·μ) 组合律）；
+    /// `belt` 把该方向的**切向目标速度**钉到带速 ⇒ 静止的"跑步机面"也能拖动载荷。
+    /// `μ1 == μ2 且 belt == 0` 按各向同性处理（走原路径，**逐位不变**）。
+    Anisotropic {
+        mu1: f32,
+        mu2: f32,
+        angle: f32,
+        belt: f32,
+    },
 }
 
 impl FrictionModel {
@@ -115,12 +126,49 @@ pub struct PhysConfig {
     /// §4.3 GJK 收敛容差（M0 SAT 路径仅存档）。
     pub gjk_tolerance: f32,
     /// §4.12 CCD 触发速度阈值（m/s）；`INFINITY` = 关。
+    ///
+    /// **默认 = 10 m/s（选择性开启，2026-10-13）**：与 §4.3 的"碰撞精度四档"**成对** ——
+    /// skin `0.02 / 0.01 / 0.005 / 0.002` ↔ CCD 阈值 `10 / 5 / 2 / 1`（默认档 skin = 0.02 ⇒ 10）。
+    /// §4.12 一直写的是"默认选择性"，而实现曾是默认关（`INFINITY`）—— 这里把应然落成实然。
+    /// ⚠️ 与阈值**同时**要满足的还有尺寸比判据（`ccd_extent_ratio`：单帧位移 ≥ 0.5×最小半长），
+    /// 所以真正触发的是"又快又小"的体（大块低速不白付扫掠成本）。
+    /// ⚠️ 首次落它被 `OPEN-PROBLEMS.md` **P17** 挡下（CCD 钳位不看关节 ⇒ R6 球链分离 13×）；
+    /// P17 已修（`vxl-phys-solver/src/joints/project.rs`：钳后按关节连通分量做位置级投影）⇒ 现在过。
+    /// 显式 `INFINITY` = 关档（**无穿透保证**，取决于采样相位）。
     pub ccd_speed_threshold: f32,
     /// §4.12 CCD 尺寸比判据：单帧位移 / 最小半长 ≥ ratio 时启用（M1 与速度阈值
     /// 两判据 + 「仅动体对静态/沉睡」共同构成选择性 CCD）。
     pub ccd_extent_ratio: f32,
     /// §4.12 CCD 单 tick 最大扫描段数（确定性上限）。
     pub ccd_max_steps: u32,
+    /// **细采样档（默认关，A/B）**：每采样位移压到 `min(0.5·最小半长, skin)` ⇒ 薄目标的首个
+    /// 闭合采样不再整段跳过皮肤带（P21）；代价是快速体段数 ×(ext/skin)，默认关 ⇒ 逐位不变。
+    pub ccd_fine_sample: bool,
+    /// **快转目标子步化（默认开，2026-10-21）**：运动学体每子步角位移 > `skin` 时，姿态按
+    /// `N = ceil(角位移/skin)` 份推进，每份后跑一趟窄相 + 位置级推出 ⇒ 重叠不再在两次解算
+    /// 之间形成（P18/P21；deepest 0.15948 → 0.01711；**只在 CCD 开档时生效** ⇒ 详见 SPEC §4.12）。
+    pub ccd_target_substep: bool,
+    /// **滚动阻力系数**（单位**米** = 等效力臂，0 = 关；默认 0 ⇒ 零换代）。
+    ///
+    /// 口径：接触面上绕**滚动方向**的一维阻力矩，上限 `roll_resistance · Σpn`
+    /// （与 Rapier 的 twist 行同构，只是轴取"当前滚动方向"而不是法向）。
+    /// 量纲说明：滚动阻力矩 `τ = μ_r·N`，`μ_r` 即"等效力臂"（真实材料 0.1–10 mm 量级）；
+    /// 球在倾角 θ 的坡上停住的条件是 `μ_r > r·tanθ`（半径越小越容易停）。
+    /// 逐材质版（沙/海绵 vs 钢）登记为后续片（`PHY-SCOPE-ROLLING-RESISTANCE`）。
+    pub roll_resistance: f32,
+    /// **油膜/润滑的切向黏性系数**（单位 **N·s/m** = 每接触点的切向黏性导纳，0 = 关；默认 0）。
+    ///
+    /// 口径（`SURVEY-RIGID-HARD-CASES §4.2③`）：把**切向黏性**从**库仑摩擦**里分出来 ——
+    /// 库仑是"上限 `μ·pn`"（与法向压力相关、与速度无关），油膜是"与切向相对速度成正比"
+    /// （`F_t = −k·v_t`，**与压力无关**）⇒ 能表达"黏着油膜"（`μ_coulomb = 0` + 油膜仍能停住）。
+    /// 等效关系：真实薄膜 `k = μ_film·A_contact/h`（Pa·s / m / m ⇒ N·s/m），本字段是它的集总值。
+    /// **逐接触点**施加（4 点接触 ⇒ 总阻力 4×k）。
+    pub film_drag: f32,
+    /// **附加质量系数 `C_m`**（无量纲，0 = 关、默认 0）：浸没体在介质里加速时等效惯性
+    /// `m + m_a`、`m_a = C_m·ρ_med·V·frac_sub`（球 0.5 / 平板 ≈ 1 / 长柱 ≈ 0.2）。
+    /// 实现 = 把**已累加的力**乘 `m/(m+m_a)`（等价于换有效质量，见 `world_step/added_mass.rs`；
+    /// 只作用于重力/浮力/介质阻力这一批，**接触与关节冲量不含**）。
+    pub added_mass_coeff: f32,
     /// §4.4 摩擦模型（默认材质；逐材质见 BodySet::materials）。
     pub friction: FrictionModel,
     /// §4.5 恢复系数 e ∈ `[0,1]`（默认材质；材质对取 max）。
@@ -189,10 +237,10 @@ pub struct PhysConfig {
     /// ⚠️ 默认 0 = 与旧行为**逐位一致**（不走这条路径，无任何算术语义改动）。
     /// 实测读数与取舍见 `docs/EXPERIMENTS.md`。
     pub settled_hold_iterations: u32,
-    /// §4.14 确定性模式：true = 禁一切重排/LOD 降档（sim 路径按索引有序归约，
-    /// 本仓全程如此）；false = 允许性能模式重排（并行/LOD 落地后生效）。
-    /// 注：并行各相按「离散槽位 + 有序归并」契约执行，与串行 bit 级一致，
-    /// 严格模式下同样允许（不属于被禁的浮点重排，§4.14）。
+    /// §4.14 确定性模式**预留位**：本仓只实现严格模式（sim 路径按索引有序归约；并行各相按
+    /// 「离散槽位 + 有序归并」与串行 bit 级一致）⇒ **置 `false` 不改变任何行为**（无读取点）。
+    /// 契约判据：`crates/vxl-phys/tests/determinism_flag_inert.rs`（true/false 末态哈希逐位一致）
+    /// ——将来真去实现性能模式时它会红，改动者必须同步更新 SPEC §4.14 与本注释。
     pub strict_determinism: bool,
     /// §6/§4.7 worker 线程数（含主线程）；1 = 串行（默认，回归对照基准）。
     /// 并行实现 = 作用域分块（schedule::ScopedPool），结果与串行 bit 级一致。
@@ -216,12 +264,17 @@ impl Default for PhysConfig {
             shock_iterations: 0,
             contact_skin: 0.02,
             gjk_tolerance: 1e-5,
-            ccd_speed_threshold: f32::INFINITY,
+            ccd_speed_threshold: 10.0,
             ccd_extent_ratio: 0.5,
             ccd_max_steps: 64,
+            ccd_fine_sample: false,
+            ccd_target_substep: true,
             friction: FrictionModel::Coulomb { mu: 0.5 },
             restitution: 0.0,
             restitution_threshold: 1.0,
+            roll_resistance: 0.0,
+            film_drag: 0.0,
+            added_mass_coeff: 0.0,
             baumgarte: 0.2,
             linear_slop: 0.005,
             contact_freq_hz: 30.0,
@@ -253,12 +306,14 @@ impl PhysConfig {
                 c.velocity_iterations = 4;
                 c.substeps = 1;
                 c.contact_skin = 0.02;
+                c.ccd_speed_threshold = 10.0; // §4.3 成对：skin 0.02 ↔ CCD 10 m/s
                 c.friction = FrictionModel::Coulomb { mu: 0.7 };
             }
             Preset::Balanced => {
                 c.velocity_iterations = 8;
                 c.substeps = 2;
                 c.contact_skin = 0.01;
+                c.ccd_speed_threshold = 5.0; // §4.3 成对：skin 0.01 ↔ CCD 5 m/s
                 c.friction = FrictionModel::StaticKinetic {
                     mu_s: 0.7,
                     mu_k: 0.5,
@@ -269,20 +324,24 @@ impl PhysConfig {
                 c.velocity_iterations = 16;
                 c.substeps = 4;
                 c.contact_skin = 0.005;
+                c.ccd_speed_threshold = 2.0; // §4.3 成对：skin 0.005 ↔ CCD 2 m/s
                 c.friction = FrictionModel::Anisotropic {
                     mu1: 0.7,
                     mu2: 0.5,
                     angle: 0.0,
+                    belt: 0.0,
                 };
             }
             Preset::Extreme => {
                 c.velocity_iterations = 32;
                 c.substeps = 8;
                 c.contact_skin = 0.002;
+                c.ccd_speed_threshold = 1.0; // §4.3 成对：skin 0.002 ↔ CCD 1 m/s
                 c.friction = FrictionModel::Anisotropic {
                     mu1: 0.8,
                     mu2: 0.6,
                     angle: 0.0,
+                    belt: 0.0,
                 };
             }
         }

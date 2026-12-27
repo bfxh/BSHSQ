@@ -1,4 +1,5 @@
 //! probes_stress：PhysArena「极端工况」（`stress.ts`）复刻批。
+use super::*;
 use super::{
     add_ball, add_box_r, add_dyn_shape, add_static_box, ground, ground_mu, rng32, s2, Joint,
     JointKind, PhysConfig, Shape, Vec3, World, ARENA_DEFAULT,

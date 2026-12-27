@@ -5,6 +5,7 @@
 //! 在注册表注记里显式标注：
 //!   ① 本仓**无逐体阻尼**（arena 的 `linearDamping`/`angularDamping` 一律略过）；
 //!   ② 本仓**无 kinematic 体、无 sensor**（对应场景给等效物或省略，见注记）。
+use super::*;
 use super::{mat, CompoundChild, Shape, Vec3, World};
 
 /// arena `kit.ts::make` 的默认材质（未给 opts 时）：friction 0.5 / restitution 0.05。

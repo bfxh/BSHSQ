@@ -16,23 +16,39 @@
 //!   姿态偏置时，旧姿态的累积冲量打到新姿态上会注入能量。要热启动必须先给
 //!   角行加姿态偏置 + 位姿突变门（接触通道的热启动正是靠特征匹配 + 距离门
 //!   才成立）；
-//! - 角行**无姿态偏置**（只消相对角速度，不修正相对转角漂移）；
+//! - 角行**有姿态偏置**（2026-10-10）：相对旋转的旋转向量按 `β/dt·e` 进 RHS
+//!   ⇒ 消相对角速度的同时修正相对转角的**漂移**（此前只消角速度，转角误差只靠
+//!   速度级间接收敛）。转动关节只投影到两个锁定轴。这条同时是上面"热启动"的前置件。
+//! - ⚠️ **热启动二次复核（2026-10-10）：前置件补齐后仍不是净胜，继续关**。角行有了
+//!   姿态偏置 + 加了**方向门**（缓存的冲量必须仍大致沿"解除违例"方向）之后，只对
+//!   **无角行**的球形/距离两族试了一版：40 环球形链（8 迭代）典型收敛**大幅变好**
+//!   （分离 p50 0.0077→0.0010 m、p99 0.048→0.010 m、">1 cm"样本 41.2%→1.1%），
+//!   但**单个最差样本变差**（max 0.119→0.188 m，2.4 万个样本里的 1 个、出现在自由端
+//!   快速摆动的相位）。试过收紧方向门（120°/150°）与"只在准静态热启动"两条更保守的
+//!   门：前者不动这个尖峰、后者把收益一起关掉。⇒ **判据是"最坏帧不许变差"**，故不落
+//!   地（读数见 `EXPERIMENTS.md` 同日段）。**别再照"补上姿态偏置就能开热启动"重做**——
+//!   要真正开它，先设计出**能挡住那个尾部样本**的机制（例如按首迭代修正量拒收缓存），
+//!   而不是继续调门的松紧。
 //! - 轴的定义为**体局部轴对**（`axis_a`/`axis_b`），转动/棱柱的"自由轴"
 //!   即该轴；其余 5 个自由度按类型锁死。
 //!
 //! 每帧结构：`solve()` = 计算锚点/轴（世界系）→ N 次迭代（每迭代：点行 →
 //! 角行 → 距离行），偏置项 `β/dt·e`（β 由 `PhysConfig::baumgarte` 档给定）。
-
 use vxl_phys_core::{BodySet, Mat3, PhysConfig, Vec3};
-
 // ── 按域拆出的子模块（子目录 joints/）
+mod ang;
+mod breakage;
+mod builders;
 mod linalg;
 mod solve;
 mod types;
+pub(crate) use self::ang::angular_rows;
 pub(crate) use self::linalg::*;
+mod project;
+mod snapshot_api;
+pub use self::snapshot_api::{joint_break_force, set_joint_broken};
 pub use self::types::*;
 // ↑ 子模块顶层条目再导出（impl-only 模块不入 glob，避免 unused）
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,11 +422,10 @@ mod tests {
                 bodies.linvel[1].y -= 9.81 * dt; // 重力与限位/马达同向，加严
                 set.solve(&mut bodies, &cfg, dt);
                 integrate(&mut bodies, dt);
-                let (pa, qa) = bodies.pose(0);
+                let pa = bodies.pose(0).0; // 锚点偏移 = ZERO ⇒ 世界锚点 = 体心
                 let (pb, qb) = bodies.pose(1);
-                let wa = pa + Mat3::from_quat(qa).mul_vec3(Vec3::ZERO);
                 let wb = pb + Mat3::from_quat(qb).mul_vec3(Vec3::new(0.0, 0.4, 0.0));
-                let s = (wb - wa).y;
+                let s = (wb - pa).y;
                 let over = (lo - s).max(s - hi);
                 worst = worst.max(over);
                 last_over = over;

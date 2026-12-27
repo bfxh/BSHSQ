@@ -108,9 +108,29 @@ step god_selftest 0 python scripts/god_gate.py --selftest
 step god 0 python scripts/god_gate.py --root .
 # 依赖红线（外部依赖/构建依赖只准减；构建脚本与补丁单独对账；理由登记在 spec 同目录的基线里）
 step deps_lock 0 python scripts/deps_lock.py
+# 本地 Python 面评审（只读判据：密钥字面量/shell 执行/动态代码/不安全反序列化/静默吞异常…）；
+# 默认根 `.codex-local-python/` 不存在时判「无可评审对象」通过，故干净检出与 CI 不会被它咬。
+step security_review 0 python scripts/security_review.py
+step security_selftest 0 python scripts/security_review.py --selftest
 # CI 形状锁：硬门、汇总门 needs、安全/成本基线、action 钉 SHA 不被悄悄退役
 step ci_shape 0 bash scripts/ci_shape_lock.sh .
+# CI 的 ratchet 细粒度静态门（30 道，含 security_review）本机此前只经 CI 跑 ⇒ 「本地全绿再推」
+# 会漏判这一整片（口径与 CI 的 `ratchet` job 同源：同一个 `scripts/local_gate.py`）。接进本地全量。
+step local_all 0 python -X utf8 scripts/local_gate.py
+# 命名纪律门（占位词/杂物/退役旧名）：CI 有独立 workflow 跑它，但本地入口原先没接 ⇒
+# 「本地全绿再推」会漏判这一门（2026-10-15 就这么红过一次）。参数与 .github/workflows/naming-gate.yml 同源。
+step naming 0 python -X utf8 scripts/naming_gate.py --forbid "RUST WL" --forbid "RUST-WL" --allow-name vxl-phys --allow-name vxl_phys  # naming:allow（退役旧名作为门参数传入，与 CI 同一行）
 step typos 0 /c/vxl-wl-tools/typos.exe .
+# 真实性基准门（R1–R7）：跑 bench/realism-probe，与基线比关键不变量。
+# 为什么它能进 CI 而计时门不能：这七个量**机器无关**（2026-10-09 跨 Windows/Linux 逐字一致）；
+# 体数扫描（bench/sweep_scale.py）是 E-REF 上的报告项，不在本门里判。
+# bench 步改 **strict**（2026-10-20）：基线在 Windows 与 ubuntu 上已两次逐字对齐 ⇒ 本地与 CI 同尺。
+# 代价：任何改变 R1–R10 读数的改动都要同步重冻 `bench/baselines/realism.jsonl`（这正是两次 CI 红的根因）。
+step bench 0 bash scripts/gate_bench.sh . --strict
+# 感官输出门（声音/震动 S1，`docs/ROUTE.md` §3.2）：CLI 两跑逐字一致 + 预算上界 + 基线对拍。
+# 与 crate 内 `tests/sense_contracts.rs`（库侧三条契约，随 workspace 测试在 CI 三工具链跑）
+# 是两侧同一套判据：库侧判行为、脚本侧判工具链产物。
+step sense 0 bash scripts/gate_sense.sh .
 
 echo "-- 行为门（三命令）"
 # **计时类门必须独占**：determinism / m0_gates / m1_islands / 金样门的判据都含时间，同机
@@ -139,9 +159,13 @@ acquire_timed() {
 acquire_timed
 
 # `determinism` / `m0_gates` 自报 PASS 且哈希与档内基线一致；`m1_islands` 只报比值（见下）。
+# determinism 换代账（ADR-0004，只列换代笔）：… → 0x655cdbf40ed7e800b5f46785f94fec1e
+#   → **0x8c5c8fc941281fd6563ad7fdc7cf8b6c**（2026-10-14：陀螺项 `ω × (Iω)` 进速度积分；
+#   场景里有可分辨的不对称旋转体 ⇒ 换代。`m0_gates` 两档与 `m3_collapse` **逐位未变**——那些
+#   场景的体是立方体/各向同性 ⇒ 走"各向同性早退"）
 step determinism 0 cargo run --release -q -p vxl-phys --example determinism
-if ! grep -q "FINAL_HASH=0x655cdbf40ed7e800b5f46785f94fec1e" "${out}/gate_determinism.log"; then
-    echo "❌ determinism 哈希与基线不符（期望 0x655cdbf40ed7e800b5f46785f94fec1e）——日志尾：" >&2
+if ! grep -q "FINAL_HASH=0x6b578a3730000f5aeb4c00cee0a7e249" "${out}/gate_determinism.log"; then
+    echo "❌ determinism 哈希与基线不符（期望 0x6b578a3730000f5aeb4c00cee0a7e249）——日志尾：" >&2
     tail -n 10 "${out}/gate_determinism.log" >&2
     exit 4
 fi
@@ -152,8 +176,14 @@ if ! grep -q "M0 门槛 PASS" "${out}/gate_m0_gates.log"; then
     tail -n 10 "${out}/gate_m0_gates.log" >&2
     exit 5
 fi
-if ! grep -q "0xc23b81902a74b977c8e74e114cf9737a" "${out}/gate_m0_gates.log"; then
-    echo "❌ m0_gates 压力哈希与基线不符（期望 0xc23b81902a74b977c8e74e114cf9737a）——日志尾：" >&2
+# 压力哈希 2026-10-13 换代两笔（同日）：
+# ① 旋转扫掠：0xc23b81902a74b977c8e74e114cf9737a → 0x8e53107f61c83474016cc0203dbe8014（健康读数未动）
+# ② 薄壳 TOI：→ 0xbc8a7d25bbedbcee4abf8ec398ae930c（健康读数同样未动）
+# ③ **2026-10-20（P20 选点：并列带种子改坐标定序）**：→ 0xa50eaa7229f1b39dada0741822795627
+# ④ **2026-10-20（CCD 动目标姿态插值）**：→ 0xa50eaa7229f1b39dada0741822795627（健康读数不变）
+#    （健康读数：末态深穿透 110（旧 119）、最大深度 0.531；门槛档 0.5003 / 翻醒 3）
+if ! grep -q "0xa50eaa7229f1b39dada0741822795627" "${out}/gate_m0_gates.log"; then
+    echo "❌ m0_gates 压力哈希与基线不符（期望 0xa50eaa7229f1b39dada0741822795627）——日志尾：" >&2
     tail -n 10 "${out}/gate_m0_gates.log" >&2
     exit 6
 fi

@@ -4,12 +4,20 @@
 //! 加速：均匀网格（桶边长 = max(均边, `MIN_BIN`)，**三角形按其 AABB 登记进所有覆盖桶**
 //! ⇒ 单桶查询即可覆盖「覆盖查询点」的三角形；再查 3×3×3 邻域覆盖「近而不覆盖」的）。
 //!
-//! 接触模型（薄壳，与体素 SDF 不同的语义，文档内明示）：
-//! - `depth = −sd`，`sd = (p − q)·n` 为**带符号**面距离（q = 最近三角形上的最近点）
-//!   ⇒ **depth = 穿透量**（正 = 已在面里侧）；带内判据 `depth > −skin` ⇒ 地表上方 skin 内
-//!   也给出**预期接触**（speculative margin）。与高度场路径（`depth = h − v.y`）**同一口径**。
-//!   法线 = 该三角形**面法线**（朝向由三角形顶点序决定 ⇒ 关卡导出时朝外，与 glTF/OBJ 惯例一致）。
-//! - 无内外判定（薄壳语义）：远离面即无接触；穿到面背后会被面法线推出（单向屏障）。
+//! 接触模型（`MeshSemantics`，逐网标记；默认 `Solid`）：
+//! - **`Solid`（默认 = 历史口径，零换代）**：`depth = −sd`，`sd = (p − q)·n` 为**带符号**
+//!   面距离（q = 最近三角形上的最近点）⇒ **depth = 穿透量**（正 = 已在面里侧）；带内判据
+//!   `depth > −skin` ⇒ 面外 skin 内也给出**预期接触**（speculative margin），与高度场路径
+//!   （`depth = h − v.y`）**同一口径**。法线 = 该三角形**面法线**（朝向由顶点序决定 ⇒ 关卡
+//!   导出时朝外，与 glTF/OBJ 惯例一致）⇒ 里侧 = 实体内、推出方向 = 环绕法线。
+//! - **`Shell`（薄壳：单页布片/薄板/碎片，无厚、无内外）**：`sd < 0` 那侧来的查询把法线折向
+//!   自己那一侧、距离取 `|sd|` ⇒ **推回来处**。当前**生效面 = 球查询族**（`contacts_sphere`
+//!   ⇒ `Sphere` 与 `Capsule` 的逐轴球采样）；点/盒查询仍走环绕法线口径，它们各自的"体心在哪
+//!   一侧"折法在**采样层**（`ring_provider_contacts` / `mesh_cross.rs`）——两条路**互斥**，
+//!   别同时折（会折回去）。为什么必须逐网标记而不是一律折：同一局部几何（球心在面背后）在
+//!   实体下要**顶出去**（`rest_height_contract::mesh_sphere_inside_is_ejected`）、在薄壳下要
+//!   **推回来**，方向相反（P19 裁决：`docs/OPEN-PROBLEMS.md`）。
+//! - 两条语义都**无内外判定**：远离面即无接触；只是"面背后"那一侧的推出方向相反。
 //!
 //! 精度前提：查询只保证「距离 ≤ `bin/2` 的最近面」正确 ⇒ 皮肤带应 < `bin/2`
 //! （默认 `skin ≈ 0.02`、`bin ≥ 0.5` 时余量充足）。确定性：顶点/三角形序决定一切，
@@ -17,8 +25,12 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use vxl_phys_core::interop::{InteropContact, ProviderColliders};
-use vxl_phys_core::{Aabb, Mat3, Quat, Vec3};
+use vxl_phys_core::{Aabb, Vec3};
+
+#[path = "mesh_cross.rs"]
+mod mesh_cross;
+#[path = "mesh_provider.rs"]
+mod mesh_provider;
 
 /// **三角网查询的内部计数**（剖析用，`docs/EXPERIMENTS.md`「第三刀」）。全局原子、**按
 /// 1/256 采样**内外层（原子自增在大网格上会自己淹没被测段——本相 ~3.4k 次 closest/步）：
@@ -90,13 +102,28 @@ pub struct TriMesh {
     tri_lo: Vec<Vec3>,
     tri_hi: Vec<Vec3>,
     grid: Option<MeshGrid>,
+    /// **薄壳 / 实体语义**（P19 裁决出口；默认 `Solid` = 历史口径 ⇒ 零换代）。
+    semantics: MeshSemantics,
+}
+
+/// 三角网接触语义：`Solid`（默认，里侧 = 真穿透）| `Shell`（薄壳，两侧对称、无内外）。
+///
+/// 生效面 = **球查询族**（`Solid`/`Shell` 在 `contacts_sphere` 里选法线口径；`Capsule` 逐轴走
+/// 同一查询 ⇒ 一并生效）。点/盒查询不受影响（理由见模块头注第三条）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MeshSemantics {
+    /// 实体：`sd` 用环绕法线定符号（历史口径）；里侧为正深度、推出方向 = 环绕法线。
+    #[default]
+    Solid,
+    /// 薄壳：法线折向**查询点那一侧** + 距离取 `|sd|` ⇒ 推回来处（单页布片/薄板/碎片）。
+    Shell,
 }
 
 #[derive(Clone, Debug)]
 struct MeshGrid {
     origin: Vec3,
     bin: f32,
-    dims: (u32, u32, u32),
+    dims: (usize, usize, usize),
     /// 桶 → 三角形索引（按三角形序登记 ⇒ 桶内升序 ⇒ 确定性）。
     bins: Vec<Vec<u32>>,
 }
@@ -105,6 +132,29 @@ struct MeshGrid {
 const GRID_MAX_BINS: u64 = vxl_phys_core::grid::GRID_MAX_BINS as u64;
 
 impl TriMesh {
+    /// 逐网标记接触语义（默认 `Solid` ⇒ 与历史逐位一致）。
+    pub fn set_semantics(&mut self, s: MeshSemantics) {
+        self.semantics = s;
+    }
+
+    /// 当前语义。
+    pub fn semantics(&self) -> MeshSemantics {
+        self.semantics
+    }
+
+    /// `(环绕法线, 带符号距离) → (推出方向, 深度用距离)`。
+    ///
+    /// `Solid`（默认）**原样返回** ⇒ 与历史逐位一致（有反证：`m0_gates`/`determinism` 三道哈希
+    /// 在 ⑥ 标 `Shell` 后仍逐位未变 —— 默认档一行不走下面那支）。
+    /// `sd == 0`（查询点恰在面平面上）无"哪一侧"可言 ⇒ 按 `Solid` 原样返回（确定性、无歧义）。
+    #[inline]
+    fn oriented(&self, n: Vec3, sd: f32) -> (Vec3, f32) {
+        if self.semantics == MeshSemantics::Solid || sd == 0.0 {
+            return (n, sd);
+        }
+        (n * if sd > 0.0 { 1.0 } else { -1.0 }, sd.abs())
+    }
+
     /// 建网（顶点 + 三角索引；索引越界的三角形被跳过——不 panic，如实丢弃）。
     pub fn new(verts: Vec<Vec3>, tris: Vec<[u32; 3]>) -> Self {
         let n = verts.len() as u32;
@@ -136,6 +186,7 @@ impl TriMesh {
             tri_lo,
             tri_hi,
             grid: None,
+            semantics: MeshSemantics::Solid,
         }
     }
 
@@ -210,9 +261,9 @@ impl TriMesh {
         let bin = mean_edge.max(MIN_BIN);
         let b = self.world_bounds();
         let dims = (
-            ((b.max.x - b.min.x) / bin).ceil() as u32 + 1,
-            ((b.max.y - b.min.y) / bin).ceil() as u32 + 1,
-            ((b.max.z - b.min.z) / bin).ceil() as u32 + 1,
+            (((b.max.x - b.min.x) / bin).ceil() as usize).saturating_add(1),
+            (((b.max.y - b.min.y) / bin).ceil() as usize).saturating_add(1),
+            (((b.max.z - b.min.z) / bin).ceil() as usize).saturating_add(1),
         );
         let n_bins = dims.0 as u64 * dims.1 as u64 * dims.2 as u64;
         if n_bins == 0 || n_bins > GRID_MAX_BINS {
@@ -229,19 +280,19 @@ impl TriMesh {
             let lo = a.min(c).min(d);
             let hi = a.max(c).max(d);
             let b0 = (
-                (((lo.x - b.min.x) * inv_bin).floor().max(0.0)) as u32,
-                (((lo.y - b.min.y) * inv_bin).floor().max(0.0)) as u32,
-                (((lo.z - b.min.z) * inv_bin).floor().max(0.0)) as u32,
+                (((lo.x - b.min.x) * inv_bin).floor().max(0.0)) as usize,
+                (((lo.y - b.min.y) * inv_bin).floor().max(0.0)) as usize,
+                (((lo.z - b.min.z) * inv_bin).floor().max(0.0)) as usize,
             );
             let b1 = (
-                (((hi.x - b.min.x) * inv_bin).ceil() as u32).min(dims.0 - 1),
-                (((hi.y - b.min.y) * inv_bin).ceil() as u32).min(dims.1 - 1),
-                (((hi.z - b.min.z) * inv_bin).ceil() as u32).min(dims.2 - 1),
+                (((hi.x - b.min.x) * inv_bin).ceil() as usize).min(dims.0 - 1),
+                (((hi.y - b.min.y) * inv_bin).ceil() as usize).min(dims.1 - 1),
+                (((hi.z - b.min.z) * inv_bin).ceil() as usize).min(dims.2 - 1),
             );
             for bx in b0.0..=b1.0 {
                 for by in b0.1..=b1.1 {
                     for bz in b0.2..=b1.2 {
-                        let i = ((bx * dims.1 + by) * dims.2 + bz) as usize;
+                        let i = (bx * dims.1 + by) * dims.2 + bz;
                         bins[i].push(ti as u32);
                     }
                 }
@@ -337,32 +388,16 @@ impl TriMesh {
                             if x < 0 || y < 0 || z < 0 {
                                 continue;
                             }
-                            let (x, y, z) = (x as u32, y as u32, z as u32);
+                            let (x, y, z) = (x as usize, y as usize, z as usize);
                             if x >= g.dims.0 || y >= g.dims.1 || z >= g.dims.2 {
                                 continue;
                             }
-                            let i = ((x * g.dims.1 + y) * g.dims.2 + z) as usize;
+                            let i = (x * g.dims.1 + y) * g.dims.2 + z;
                             if g.bins[i].is_empty() {
                                 continue;
                             }
-                            // 桶级剪枝：桶 AABB 到查询点的距离 > max_d ⇒ 整桶跳过
-                            // （桶内任一三角形只会更远）。
-                            if max_d.is_finite() {
-                                let lo = Vec3::new(
-                                    g.origin.x + x as f32 * g.bin,
-                                    g.origin.y + y as f32 * g.bin,
-                                    g.origin.z + z as f32 * g.bin,
-                                );
-                                let hi = lo + Vec3::splat(g.bin);
-                                let d2 = Vec3::new(
-                                    (lo.x - p.x).max(p.x - hi.x).max(0.0),
-                                    (lo.y - p.y).max(p.y - hi.y).max(0.0),
-                                    (lo.z - p.z).max(p.z - hi.z).max(0.0),
-                                )
-                                .length_squared();
-                                if d2 > max_d * max_d {
-                                    continue;
-                                }
+                            if self.bin_is_far(g, x, y, z, p, max_d) {
+                                continue;
                             }
                             if sampled {
                                 TRI_BINS.fetch_add(1, Ordering::Relaxed);
@@ -391,6 +426,27 @@ impl TriMesh {
                 best
             }
         }
+    }
+
+    /// 桶级剪枝：桶 AABB 到 `p` 的距离 > `max_d` ⇒ 整桶跳过（桶内任一三角形只会更远）。
+    /// 抽成助手是为了让 `closest` 留在函数长硬阈内（同 `probe_candidate_far`）。
+    fn bin_is_far(&self, g: &MeshGrid, x: usize, y: usize, z: usize, p: Vec3, max_d: f32) -> bool {
+        if !max_d.is_finite() {
+            return false; // 不剪枝（测试里的精确对照走这支）
+        }
+        let lo = Vec3::new(
+            g.origin.x + x as f32 * g.bin,
+            g.origin.y + y as f32 * g.bin,
+            g.origin.z + z as f32 * g.bin,
+        );
+        let hi = lo + Vec3::splat(g.bin);
+        let d2 = Vec3::new(
+            (lo.x - p.x).max(p.x - hi.x).max(0.0),
+            (lo.y - p.y).max(p.y - hi.y).max(0.0),
+            (lo.z - p.z).max(p.z - hi.z).max(0.0),
+        )
+        .length_squared();
+        d2 > max_d * max_d
     }
 }
 
@@ -437,114 +493,14 @@ fn closest_on_tri(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     a + ab * v + ac * w
 }
 
-impl ProviderColliders for TriMesh {
-    fn bounds(&self, _id: u32) -> Option<Aabb> {
-        Some(self.world_bounds())
-    }
-
-    /// 点查询：`depth = −sd`（**带符号**面距离 `sd = (p − q)·n`：外侧 sd>0、面里侧 sd<0），
-    /// 即 **depth = 穿透量**（正 = 点已在面里侧）；法线 = 面法线。
-    /// 带内判据 `depth > −skin`（等价 `sd < skin`）⇒ 地表上方 skin 内仍产生**预期接触**
-    /// （speculative margin，与高度场路径 `depth = h − v.y` + `depth > −skin` 同一口径）。
-    ///
-    /// **符号修正**（2026-09-15）：旧式用无符号距离 `d`，体穿到面里侧时 `depth = skin − d`
-    /// 仍为**负**（被求解器当间隙）⇒ 单向屏障失效、体一路下沉（实测 arena 三角网场景
-    /// 穿透 0.17 m）。改用带符号 `sd`：内侧变正 ⇒ 正常顶出。
-    ///
-    /// **偏置修正**（2026-09-21，P5）：上式一度写成 `depth = skin − sd`——它在**外侧**也给出
-    /// 正 depth（点到面之间还差 skin 时就算"穿透"），求解器据此把体顶到 `sd ≈ skin`
-    /// ⇒ **静置时体比地表高约一个 skin**（实测：平地三角网上盒体高 3.5 cm、起伏网 1.4–2.0 cm；
-    /// 而同档的高度场路径贴住 ⇒ 两条地形路口径不一致）。改成 `depth = −sd` 后
-    /// **外侧 depth ≤ 0**（不再有虚假穿透），内侧仍为正 ⇒ 可恢复性不变（见 `shape-trimesh-sunk`）。
-    fn contacts_point(&self, _id: u32, p: Vec3, skin: f32, out: &mut Vec<InteropContact>) -> bool {
-        let Some((_, q, n, ti)) = self.closest(p, skin) else {
-            return true;
-        };
-        let sd = (p - q).dot(n);
-        let depth = -sd;
-        if depth < -skin {
-            return true; // 支持查询；不在带内
-        }
-        TRI_PUSHES.fetch_add(1, Ordering::Relaxed);
-        if self.tri_aabb_lb2(ti, p) > skin * skin {
-            TRI_PUSH_FAR.fetch_add(1, Ordering::Relaxed);
-        }
-        out.push(InteropContact {
-            point: q,
-            normal: n,
-            depth,
-            feature: (ti as u32) + 1,
-        });
-        true
-    }
-
-    /// 球查询：`depth = r − sd(球心)`（**带符号**面距离；同点查询的符号修正）。
-    fn contacts_sphere(
-        &self,
-        _id: u32,
-        center: Vec3,
-        radius: f32,
-        skin: f32,
-        out: &mut Vec<InteropContact>,
-    ) -> bool {
-        let Some((_, q, n, ti)) = self.closest(center, radius + skin) else {
-            return true;
-        };
-        let sd = (center - q).dot(n);
-        let depth = radius - sd;
-        if depth < -skin {
-            return true;
-        }
-        TRI_PUSHES.fetch_add(1, Ordering::Relaxed);
-        if self.tri_aabb_lb2(ti, center) > (radius + skin) * (radius + skin) {
-            TRI_PUSH_FAR.fetch_add(1, Ordering::Relaxed);
-        }
-        out.push(InteropContact {
-            point: q,
-            normal: n,
-            depth,
-            feature: (ti as u32) + 1,
-        });
-        true
-    }
-
-    /// 盒查询：8 顶点 + 6 面心（14 点采样；多点面接触稳定）。
-    fn contacts_box(
-        &self,
-        id: u32,
-        half: Vec3,
-        pos: Vec3,
-        rot: Quat,
-        skin: f32,
-        out: &mut Vec<InteropContact>,
-    ) -> bool {
-        let m = Mat3::from_quat(rot);
-        let mut any = false;
-        for sx in [-1.0f32, 1.0] {
-            for sy in [-1.0f32, 1.0] {
-                for sz in [-1.0f32, 1.0] {
-                    let w = pos + m.mul_vec3(Vec3::new(sx * half.x, sy * half.y, sz * half.z));
-                    any |= self.contacts_point(id, w, skin, out);
-                }
-            }
-        }
-        for axis in 0..3 {
-            let h = match axis {
-                0 => Vec3::new(half.x, 0.0, 0.0),
-                1 => Vec3::new(0.0, half.y, 0.0),
-                _ => Vec3::new(0.0, 0.0, half.z),
-            };
-            for s in [-1.0f32, 1.0] {
-                any |= self.contacts_point(id, pos + m.mul_vec3(h * s), skin, out);
-            }
-        }
-        any
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 这两个只被本模块的测试用到：`contacts_point` 是 trait 方法，`Query` 收四元数
+    // ⇒ 随测试一起引入，别在文件作用域留下未用导入（编译警告会红）。
+    use vxl_phys_core::interop::ProviderColliders;
+    use vxl_phys_core::Quat;
 
     /// 水平地面：2×2 的四边形（y = 0，法线 +Y），中心在原点。
     fn ground() -> TriMesh {

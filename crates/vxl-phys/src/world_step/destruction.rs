@@ -10,7 +10,7 @@
 //! **与默认路径并存**：`World::apply_impact_destruction`（定半径球弹坑）**一字未动**；本文件是
 //! **opt-in 的另一条**，所以默认档逐位不变（四哈希门都不走这条路径）。
 
-use crate::{Quat, Shape, Vec3, VoxelConversionExt, World};
+use crate::{ProviderExt, Quat, Shape, Vec3, VoxelConversionExt, World};
 
 use vxl_phys_destruction::impact_tiers::{
     budget_cap, depth_rounds, impulse_level, sites_within_budget, TierCurve, REF_IMPULSE,
@@ -86,7 +86,7 @@ impl DestructionExt for World {
         let rounds = depth_rounds(cfg.depth);
         // 先在**只读**扫描里收集「挖点」（按记录序 ⇒ 确定性）：(球心, 半径, 每轮 site, 轮数)。
         let mut digs: Vec<(Vec3, f32, u32, u32)> = Vec::new();
-        for rec in &self.impacts {
+        for rec in self.impacts.current() {
             if rec.provider != id || !self.bodies.is_dynamic(rec.body as usize) {
                 continue;
             }
@@ -126,7 +126,12 @@ impl DestructionExt for World {
                     per_round as usize,
                     SEED_JITTER,
                 );
-                total += self.fracture_voronoi(id, min, max, &seeds, density);
+                // 走**带预算**的同一条实现（`DestructionConfig::budget` 决定 site 上限），
+                // 而不是公开路径的默认档——策略侧的预算就是这里生效的（审计 F-14 的另一半）。
+                let domain = vxl_phys_core::Aabb { min, max };
+                total += crate::world_body::voronoi_fracture::extract(
+                    self, id, domain, &seeds, density, cfg.budget,
+                );
             } else {
                 total +=
                     fracture_voronoi_hier(self, id, center, r, (per_round, rounds_eff), density);

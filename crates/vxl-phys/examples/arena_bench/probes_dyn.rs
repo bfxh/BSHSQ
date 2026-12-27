@@ -2,6 +2,7 @@
 //!
 //! 体数/尺寸/出生位姿/材质逐字取自 arena 的 `defaultBodies` 档；`ball-pit`
 //! 已在 `probes_a`（`scene_ballpit`），不在此重复。
+use super::*;
 use super::{
     add_ball, add_box_r, add_dyn_shape, add_static_box, ground, ground_ex, ground_mu, rng32,
     rot_axis, rot_y, s2, Joint, JointKind, PhysConfig, Shape, Vec3, World, ARENA_DEFAULT,
