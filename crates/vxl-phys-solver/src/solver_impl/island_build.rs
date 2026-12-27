@@ -15,7 +15,11 @@ impl ImpulseSolver {
     ///    代价已实测并被接受：一部平台会把它托着的所有塔并成**一个**岛
     ///    （探针⑦：静态支撑 7 个岛 → 动态/运动学支撑 1 个岛），而本仓并行是岛级。
     ///    缓冲跨帧复用（`self.parent`），避免每帧 20 万级 alloc/fill。
-    pub(crate) fn build_union_find(&mut self, bodies: &BodySet, manifolds: &[Manifold]) -> Vec<u32> {
+    pub(crate) fn build_union_find(
+        &mut self,
+        bodies: &BodySet,
+        manifolds: &[Manifold],
+    ) -> Vec<u32> {
         let n = bodies.len();
         let mut parent = std::mem::take(&mut self.parent);
         if parent.len() < n {
@@ -147,5 +151,4 @@ impl ImpulseSolver {
         self.island_root_stamp = root_stamp;
         (pool, islands_used)
     }
-
 }
