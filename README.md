@@ -1,11 +1,34 @@
-# BSHSQ —— vxl_phys 自研 Rust 物理引擎
+# BSHSQ · Rust 物理引擎 vxl_phys
 
-> 依据：[`docs/SPEC.md`](docs/SPEC.md)（引擎权威规格，V1.3）+ 上游总架构
-> `VoxelForge-V3/docs/PHYS-ENGINE-VOXELPHYS-V2.md`（v2 权威，Rust 路线；施工分解见
-> `VoxelForge-V3/docs/SPEC-VOXELPHYS-M0-V1.md`）；M0 实测记录见
-> [`docs/M0-GATES.md`](docs/M0-GATES.md)。
-> 定位：**独立商业级 Rust 物理引擎**，纯 Rust、确定性优先、模块化 crate DAG，
-> 与任何消费工程零关联；仓库目录名「BSHSQ」= **Rust 物理（WuLi）**。
+给定物体的形状、位置和速度，模拟它们接触后怎样运动。这个仓库提供可独立使用的 Rust 物理模块和命令行示例，不需要先接入某个游戏工程。
+
+[![vxl_phys 刚体、软体与流体同场演示](docs/media/physics-preview.gif)](docs/media/physics.mp4)
+
+[查看静帧](docs/media/physics.png)
+
+[物理模拟 · 9 秒 MP4](docs/media/physics.mp4) · [原始动图](docs/demo/showcase_full.gif) · [与 Rapier 同屏对照](docs/demo/compare_full.gif)
+
+视频保留原动图的 300 帧和播放速度，裁去了缺字的上下信息栏。画面用于观察运动过程，性能数据请看 [M0 实测记录](docs/M0-GATES.md)。
+
+## 从一辆车开始
+
+在仓库根目录运行示例：
+
+```bash
+cargo run --release -p vxl-phys --example m6_wheeled_car -- 180
+```
+
+[车辆示例](crates/vxl-phys/examples/m6_wheeled_car.rs)展示怎样组合物体与约束。要检查重复运行是否给出相同结果，再看[确定性示例](crates/vxl-phys/examples/determinism.rs)。这两个例子回答的问题不同：运动看起来合理，不代表把同样的输入再跑一次就能逐位复现。
+
+## 碰撞、求解和复现
+
+- **碰撞检测**找出哪些形状接触，以及接触发生在哪里。盒体、圆柱和高度场是不同的形状表示。
+- **约束求解**计算接触和连接怎样改变物体的运动。互相影响的一组物体称为一个“岛”，求解时要考虑它们之间的联系。
+- **确定性**关注同一初始状态、输入顺序和配置能否重现相同结果。比较性能时还要固定物体数量、场景与机器。
+
+[引擎规格](docs/SPEC.md) · [M0 实测记录](docs/M0-GATES.md) · [构建与测试](#快速开始)
+
+早期设计还参考了仓外的 `VoxelForge-V3/docs/PHYS-ENGINE-VOXELPHYS-V2.md` 和 `VoxelForge-V3/docs/SPEC-VOXELPHYS-M0-V1.md`。下表按原测量日期保留。
 
 ## 状态（2026-10-17 实测刷新）
 
